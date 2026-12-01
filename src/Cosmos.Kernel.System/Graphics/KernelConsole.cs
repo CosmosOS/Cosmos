@@ -272,7 +272,7 @@ public class KernelConsole
     }
 
     /// <summary>
-    /// Gets and sets the background color as an unsigned integer.
+    /// Gets and sets the background color as <see cref="Color"/>.
     /// </summary>
     internal Color BackgroundColor
     {
@@ -281,7 +281,7 @@ public class KernelConsole
     }
 
     /// <summary>
-    /// Gets and sets the foreground color as an unsigned integer.
+    /// Gets and sets the foreground color as <see cref="Color"/>.
     /// </summary>
     internal Color ForegroundColor
     {

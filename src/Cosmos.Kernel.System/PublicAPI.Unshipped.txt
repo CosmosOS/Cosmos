@@ -6,6 +6,16 @@ abstract Cosmos.Kernel.System.Audio.AudioStream.SampleRate.get -> uint
 abstract Cosmos.Kernel.System.Audio.SeekableAudioStream.Length.get -> uint
 abstract Cosmos.Kernel.System.Audio.SeekableAudioStream.Position.get -> uint
 abstract Cosmos.Kernel.System.Audio.SeekableAudioStream.Position.set -> void
+Cosmos.Kernel.System.ConsoleExtensions
+static Cosmos.Kernel.System.ConsoleExtensions.GetForegroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.GetBackgroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.SetForegroundColor(System.Drawing.Color color) -> void
+static Cosmos.Kernel.System.ConsoleExtensions.SetBackgroundColor(System.Drawing.Color color) -> void
+Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!)
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).GetForegroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).GetBackgroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetForegroundColor(System.Drawing.Color color) -> void
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetBackgroundColor(System.Drawing.Color color) -> void
 abstract Cosmos.Kernel.System.Graphics.Rendering3D.Canvas3D.ClearScene(System.Drawing.Color color, float depth = 1) -> void
 abstract Cosmos.Kernel.System.Graphics.Rendering3D.Canvas3D.CreateMeshCore(System.ReadOnlySpan<System.Numerics.Vector3> positions, System.ReadOnlySpan<uint> colors, System.ReadOnlySpan<System.Numerics.Vector2> uvs, Cosmos.Kernel.System.Graphics.Rendering3D.Texture? texture, System.ReadOnlySpan<ushort> indices, Cosmos.Kernel.System.Graphics.Rendering3D.MeshTopology topology) -> Cosmos.Kernel.System.Graphics.Rendering3D.Mesh!
 abstract Cosmos.Kernel.System.Graphics.Rendering3D.Canvas3D.CreateTexture(Cosmos.Kernel.System.Graphics.Image! image) -> Cosmos.Kernel.System.Graphics.Rendering3D.Texture!
