@@ -44,4 +44,45 @@ public class KeyboardLayoutTest
             return layout.ScanCodeMatchesKey(KeyboardLayout.RightAltScanCode, Key.AltGr);
         }
     }
+
+    [TestFixture]
+    public class GermanLayout : KeyboardLayoutTest
+    {
+        private static readonly DEStandardLayout s_layout = new();
+
+        [TestCase((byte)0x29, false, false, ExpectedResult = '^')]
+        [TestCase((byte)0x2B, false, false, ExpectedResult = '#')]
+        [TestCase((byte)0x2B, true, false, ExpectedResult = '\'')]
+        [TestCase((byte)0x56, false, false, ExpectedResult = '<')]
+        [TestCase((byte)0x56, true, false, ExpectedResult = '>')]
+        [TestCase((byte)0x33, false, true, ExpectedResult = ',')]
+        [TestCase((byte)0x34, false, true, ExpectedResult = '.')]
+        [TestCase((byte)0x35, false, true, ExpectedResult = '-')]
+        [TestCase((byte)0x1B, false, true, ExpectedResult = '+')]
+        [TestCase((byte)0x33, true, true, ExpectedResult = ';')]
+        [TestCase((byte)0x1E, false, true, ExpectedResult = 'A')]
+        [TestCase((byte)0x53, false, false, ExpectedResult = '\0')]
+        public char WhenKeyPressed_TypesTheCharacterPrintedOnAGermanKey(byte scanCode, bool shift, bool capsLock)
+        {
+            return s_layout.ConvertScanCode(scanCode, false, shift, false, false, capsLock)!.KeyChar;
+        }
+
+        [Test]
+        public void WhenAltGr_LessThanKeyTypesPipe()
+        {
+            Assert.That(s_layout.ConvertScanCode(0x56, true, false, true, false, false)!.KeyChar, Is.EqualTo('|'));
+        }
+
+        [Test]
+        public void WhenAltGr_FourTypesNothing()
+        {
+            Assert.That(s_layout.ConvertScanCode(0x05, true, false, true, false, false)!.KeyChar, Is.EqualTo('\0'));
+        }
+
+        [Test]
+        public void WhenNumLock_NumpadDeleteTypesComma()
+        {
+            Assert.That(s_layout.ConvertScanCode(0x53, false, false, false, true, false)!.KeyChar, Is.EqualTo(','));
+        }
+    }
 }
