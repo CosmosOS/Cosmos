@@ -116,7 +116,7 @@
   <Target Name="ResolveNAOTRuntimePack" BeforeTargets="CustomizeReferences" DependsOnTargets="ResolvePackageAssets">
     <ItemGroup>
       <NAOTRuntimePack Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)">
-        <NuGetPackageVersion>$(BundledNETCoreAppPackageVersion)</NuGetPackageVersion>
+        <NuGetPackageVersion>$(DOTNET_VERSION)</NuGetPackageVersion>
         <NuGetPackageId>Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)</NuGetPackageId>
       </NAOTRuntimePack>
     </ItemGroup>
@@ -130,7 +130,7 @@
     
     <ItemGroup>
       <ReferencePack Include="Microsoft.NETCore.App.Ref">
-        <NuGetPackageVersion>$(BundledNETCoreAppPackageVersion)</NuGetPackageVersion>
+        <NuGetPackageVersion>$(DOTNET_VERSION)</NuGetPackageVersion>
         <NuGetPackageId>Microsoft.NETCore.App.Ref</NuGetPackageId>
       </ReferencePack>
     </ItemGroup>

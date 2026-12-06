@@ -117,14 +117,14 @@
   <!-- Ensure AOT Reference and ILCompiler are present in nuget cache -->
   <ItemGroup>
     <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
+                     Version="[$(DOTNET_VERSION)]"
                      Condition="'$(RuntimeIdentifier)' != ''" />
     <!-- ILC tool must match the host (build machine) architecture, not the target architecture, for cross-compilation support -->
     <PackageDownload Include="runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
+                     Version="[$(DOTNET_VERSION)]"
                      Condition="'$(HostRuntimeIdentifier)' != ''" />
     <PackageDownload Include="Microsoft.NETCore.App.Ref"
-             Version="[$(BundledNETCoreAppPackageVersion)]" />
+             Version="[$(DOTNET_VERSION)]" />
   </ItemGroup>
 
   <!-- Library initializers, run by the ILC startup code before Main.
