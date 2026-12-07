@@ -26,6 +26,10 @@
 
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" Condition=" '$(_ImportMicrosoftNETSdkFromCosmosSdk)' == 'true' " />
 
+  <PropertyGroup>
+    <DOTNET_VERSION Condition="'$(DOTNET_VERSION)' == ''">$(BundledNETCoreAppPackageVersion)</DOTNET_VERSION>
+  </PropertyGroup>
+
   <!-- Default startup object for Cosmos kernels -->
   <PropertyGroup>
     <StartupObject Condition="'$(StartupObject)' == ''">Cosmos.Kernel.System.Internal.CosmosEntryPoint</StartupObject>
