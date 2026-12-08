@@ -114,18 +114,9 @@
     <HostRuntimeIdentifier Condition="'$(HostRuntimeIdentifier)' == '' and '$(HostRuntimeOs)' != ''">$(HostRuntimeOs)-$(HostRuntimeArch)</HostRuntimeIdentifier>
   </PropertyGroup>
  
-  <!-- Ensure AOT Reference and ILCompiler are present in nuget cache -->
-  <ItemGroup>
-    <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
-                     Condition="'$(RuntimeIdentifier)' != ''" />
-    <!-- ILC tool must match the host (build machine) architecture, not the target architecture, for cross-compilation support -->
-    <PackageDownload Include="runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
-                     Condition="'$(HostRuntimeIdentifier)' != ''" />
-    <PackageDownload Include="Microsoft.NETCore.App.Ref"
-             Version="[$(BundledNETCoreAppPackageVersion)]" />
-  </ItemGroup>
+  <!-- The NativeAOT runtime pack, the ILCompiler and the reference pack are
+       downloaded by ResolveCosmosRuntimePackVersion (Sdk.targets), at the
+       version the installed SDK knows for the project's target framework. -->
 
   <!-- Library initializers, run by the ILC startup code before Main.
        SortAutoInitialedAssemblies (Cosmos.Build.Ilc) orders them in three stages:
