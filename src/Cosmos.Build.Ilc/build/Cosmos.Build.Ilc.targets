@@ -24,7 +24,7 @@
     <ItemGroup>
       <!-- Always use the host OS ILC tools (ILC runs on the build machine, not the target) -->
       <IlcHostCompilerPack Include="runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler">
-        <NuGetPackageVersion>$(DOTNET_VERSION)</NuGetPackageVersion>
+        <NuGetPackageVersion>$(CosmosRuntimePackVersion)</NuGetPackageVersion>
         <NuGetPackageId>runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler</NuGetPackageId>
       </IlcHostCompilerPack>
     </ItemGroup>
