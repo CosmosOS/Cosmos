@@ -12,10 +12,11 @@ internal static class AddressSpace
 {
     /// <summary>
     /// Lowest canonical higher-half address (48-bit virtual addressing) — the start of
-    /// kernel space. Every valid kernel pointer (MethodTable, code, stack, HHDM alias)
-    /// is at or above this bound; any lower value read from a heap word is data, not a
-    /// pointer. Limine also places the Higher Half Direct Map at this offset by default
-    /// (see <see cref="PageAllocator.DefaultHhdmOffset"/>).
+    /// kernel space. The kernel image is above this bound on every architecture, and so is
+    /// the heap on x64, where Limine places the Higher Half Direct Map at this offset by
+    /// default (see <see cref="PageAllocator.DefaultHhdmOffset"/>). It is no bound for a
+    /// pointer into the heap in general: on ARM64 the heap is at its physical addresses,
+    /// below it.
     /// </summary>
     public const ulong KernelSpaceStart = 0xFFFF800000000000UL;
 

@@ -143,12 +143,12 @@ internal static unsafe partial class GarbageCollector
                 continue;
             }
 
-            // Validate MethodTable. Anything that is not a plausible MethodTable —
-            // null (zeroed gap), a value below kernel space (data, e.g. the runtime
-            // object header written at objRef-4 of the following object), or a stale
-            // pointer into the GC heap — is dead filler. Fold it into the free run so
-            // the run stays contiguous and the trailing reset can reach Bump.
-            if (mt == null || (ulong)mt < AddressSpace.KernelSpaceStart || IsInGCHeap((nint)mt))
+            // Validate MethodTable. Anything that is not one (IsMethodTable) — null
+            // (zeroed gap), a clear low half (the runtime object header written at
+            // objRef-4 of the following object), or a stale pointer into the GC heap —
+            // is dead filler. Fold it into the free run so the run stays contiguous
+            // and the trailing reset can reach Bump.
+            if (!IsMethodTable(mt))
             {
                 if (freeRunStart == null)
                 {

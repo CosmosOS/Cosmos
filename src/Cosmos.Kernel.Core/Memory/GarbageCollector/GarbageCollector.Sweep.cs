@@ -77,17 +77,17 @@ internal static unsafe partial class GarbageCollector
                 continue;
             }
 
-            // Anything that is not a plausible MethodTable is dead filler:
+            // Anything that is not a MethodTable (IsMethodTable) is dead filler:
             //  - null: zeroed TLAB gap (< MinBlockSize, zeroed by StampUnusedTlab);
-            //  - below AddressSpace.KernelSpaceStart: data, most commonly the runtime object header
-            //    (identity hash / thin lock) written at objRef-4 of an object that
-            //    directly follows a gap — the word then reads as header << 32;
+            //  - a clear low half: the runtime object header (identity hash / thin lock)
+            //    written at objRef-4 of an object that directly follows a gap — the word
+            //    then reads as header << 32;
             //  - inside the GC heap: a stale interior pointer.
             // Fold it into the free run and keep walking: breaking here would strand
             // everything up to Bump, so the trailing reset never fires and the segment
             // can never be returned to the page allocator. Dereferencing it (the old
             // behavior for non-null values) faulted on non-canonical addresses (#382 GP).
-            if (mt == null || (ulong)mt < AddressSpace.KernelSpaceStart || IsInGCHeap((nint)mt))
+            if (!IsMethodTable(mt))
             {
                 if (freeRunStart == null)
                 {
@@ -176,10 +176,10 @@ internal static unsafe partial class GarbageCollector
     /// <summary>
     /// Prepares the 8-byte tail slot excluded from a free block. The high 4 bytes are the
     /// following object's runtime header (identity hash / thin lock) and must survive; the
-    /// low 4 bytes are dead. Clears any leftover value that could still read as a kernel
-    /// pointer (a stale reference in a dead object's tail) so the sweep walk can never
-    /// misparse the slot as an object — real header words always stay below
-    /// <see cref="AddressSpace.KernelSpaceStart"/>.
+    /// low 4 bytes are dead and are cleared, which is what makes the slot filler to a walk
+    /// (<see cref="IsMethodTable"/>). A high half that is the top of a stale kernel pointer
+    /// (a reference in a dead object's tail) is no header and is cleared too — real header
+    /// words always stay below <see cref="AddressSpace.KernelSpaceStart"/>.
     /// </summary>
     /// <param name="slot">Address of the 8-byte reserved slot.</param>
     private static void SanitizeReservedHeaderSlot(byte* slot)
@@ -275,6 +275,48 @@ internal static unsafe partial class GarbageCollector
     // --- Helpers ---
 
     /// <summary>
+    /// Whether a header word, its mark bit masked off, is the MethodTable of an object.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A MethodTable is in one of two places. ILC generates the one of every type it compiles, in
+    /// the kernel image. The runtime's type loader builds the others while the kernel runs, for an
+    /// instantiation of shared generic code that the image does not hold (the iterator behind
+    /// LINQ's <c>Where(...).Select(...)</c> over reference types is one), in memory it takes from
+    /// the unmanaged heap. Where that heap is depends on the architecture: in the higher half on
+    /// x64, at the physical addresses on ARM64, so no address bound tells such a MethodTable from
+    /// data and the page allocator's table is asked.
+    /// </para>
+    /// <para>
+    /// A word with a clear low half is filler, whatever it points at: null in a zeroed TLAB gap,
+    /// and in the header slot a free block leaves out (<see cref="SanitizeReservedHeaderSlot"/>)
+    /// the runtime header of the object that follows, in the high half. A thin lock's thread id
+    /// there reads as that many times 4 GiB, which on ARM64 can be an address in the unmanaged
+    /// heap. A MethodTable is never at such an address, the first byte of a page: the unmanaged
+    /// heaps open a block with a header.
+    /// </para>
+    /// </remarks>
+    /// <param name="mt">The header word of a heap entry, without its mark bit.</param>
+    /// <returns>
+    /// <c>true</c> if <paramref name="mt"/> is a MethodTable; <c>false</c> for filler and stale data.
+    /// </returns>
+    private static bool IsMethodTable(MethodTable* mt)
+    {
+        if ((ulong)mt >= AddressSpace.KernelImageWindow)
+        {
+            return true;
+        }
+
+        if (((ulong)mt & uint.MaxValue) == 0)
+        {
+            return false;
+        }
+
+        PageType type = PageAllocator.GetAllocation(mt, out _);
+        return type is PageType.HeapSmall or PageType.HeapMedium or PageType.HeapLarge;
+    }
+
+    /// <summary>
     /// Checks if a pointer falls within any GC heap segment (including pinned segments).
     /// </summary>
     /// <param name="ptr">The pointer to test.</param>
@@ -327,10 +369,11 @@ internal static unsafe partial class GarbageCollector
     /// <remarks>
     /// The walk steps with the rules of <see cref="SweepSegment"/>, so the objects it finds are the
     /// ones the sweep also visits as object starts and unmarks: a <see cref="FreeBlock"/> advances by
-    /// its <see cref="FreeBlock.Size"/>, a header word that cannot be a MethodTable (zeroed TLAB gap,
-    /// reserved header slot, stale heap pointer) by one pointer, and an object by its size rounded up
-    /// the way the allocator rounds it. <see cref="GCObject.ComputeSize"/> alone is not a stride:
-    /// strings and byte, char and short arrays have sizes that are not pointer multiples.
+    /// its <see cref="FreeBlock.Size"/>, a header word that is not a MethodTable (zeroed TLAB gap,
+    /// reserved header slot, stale heap pointer; see <see cref="IsMethodTable"/>) by one pointer,
+    /// and an object by its size rounded up the way the allocator rounds it.
+    /// <see cref="GCObject.ComputeSize"/> alone is not a stride: strings and byte, char and short
+    /// arrays have sizes that are not pointer multiples.
     /// </remarks>
     /// <param name="segment">The segment being walked.</param>
     /// <param name="ptr">The entry, between the segment's start and its bump pointer.</param>
@@ -351,7 +394,7 @@ internal static unsafe partial class GarbageCollector
         {
             size = (uint)((FreeBlock*)ptr)->Size;
         }
-        else if (mt == null || (ulong)mt < AddressSpace.KernelSpaceStart || IsInGCHeap((nint)mt))
+        else if (!IsMethodTable(mt))
         {
             size = (uint)sizeof(nint);
         }
