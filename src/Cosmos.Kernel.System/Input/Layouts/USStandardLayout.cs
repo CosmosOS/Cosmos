@@ -74,7 +74,7 @@ public sealed class USStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x32, 'm', 'M', 'm', 'M', 'm', 'M', Key.M));
         Keys.Add(new KeyMapping(0x33, ',', '<', ',', ',', '<', '<', Key.Comma));
         Keys.Add(new KeyMapping(0x34, '.', '>', '.', '.', '>', '>', Key.Period));
-        Keys.Add(new KeyMapping(0x35, '/', '?', '/', '/', '?', '/', Key.Slash)); // also numpad divide
+        Keys.Add(new KeyMapping(0x35, '/', '?', '/', '/', '?', '/', Key.Slash));
         /* Right Shift */
         Keys.Add(new KeyMapping(0x36, Key.RShift));
         /* Print Screen */
@@ -118,6 +118,8 @@ public sealed class USStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x52, '\0', '\0', '0', '\0', '\0', '\0', Key.Insert, Key.Num0));
         Keys.Add(new KeyMapping(0x53, '\0', '\0', '.', '\0', '\0', '\0', Key.Delete,
             Key.NumPeriod));
+        /* Numpad divide: E0 35, reported as its own code */
+        Keys.Add(new KeyMapping(NumpadDivideScanCode, '/', Key.NumDivide));
 
         Keys.Add(new KeyMapping(0x5b, Key.LWin));
         Keys.Add(new KeyMapping(0x5c, Key.RWin));

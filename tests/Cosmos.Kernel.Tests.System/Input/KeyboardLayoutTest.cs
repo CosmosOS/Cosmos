@@ -16,6 +16,7 @@ public class KeyboardLayoutTest
         new DEStandardLayout(),
         new ESStandardLayout(),
         new GBStandardLayout(),
+        new ITStandardLayout(),
         new TRStandardLayout(),
         new USDvorakLayout(),
     ];
@@ -34,6 +35,7 @@ public class KeyboardLayoutTest
 
         [TestCase(typeof(DEStandardLayout), ExpectedResult = true)]
         [TestCase(typeof(ESStandardLayout), ExpectedResult = true)]
+        [TestCase(typeof(ITStandardLayout), ExpectedResult = true)]
         [TestCase(typeof(TRStandardLayout), ExpectedResult = true)]
         [TestCase(typeof(USStandardLayout), ExpectedResult = false)]
         [TestCase(typeof(USDvorakLayout), ExpectedResult = false)]
@@ -42,6 +44,39 @@ public class KeyboardLayoutTest
             KeyboardLayout layout = (KeyboardLayout)Activator.CreateInstance(layoutType)!;
 
             return layout.ScanCodeMatchesKey(KeyboardLayout.RightAltScanCode, Key.AltGr);
+        }
+    }
+
+    [TestFixture]
+    public class NumpadDivide : KeyboardLayoutTest
+    {
+        // The key produces the same / whatever the layout and the two modifier
+        // states that change a keypad key's meaning, so a layout that gives one
+        // of its own keys the bare code cannot hide it.
+        [TestCaseSource(nameof(s_shippedLayouts))]
+        public void WhenNumpadDivide_EveryShippedLayoutReportsSlash(KeyboardLayout layout)
+        {
+            KeyEvent plain = Convert(layout, shift: false, numLock: false);
+            KeyEvent shifted = Convert(layout, shift: true, numLock: false);
+            KeyEvent numLocked = Convert(layout, shift: false, numLock: true);
+
+            Assert.That(plain.KeyChar, Is.EqualTo('/'), $"{layout.GetType().Name} maps the keypad divide to '{plain.KeyChar}'");
+            Assert.That(shifted.KeyChar, Is.EqualTo('/'), $"{layout.GetType().Name} maps Shift to '{shifted.KeyChar}'");
+            Assert.That(numLocked.KeyChar, Is.EqualTo('/'), $"{layout.GetType().Name} maps Num Lock to '{numLocked.KeyChar}'");
+            Assert.That(plain.Key, Is.EqualTo(Key.NumDivide));
+        }
+
+        private static KeyEvent Convert(KeyboardLayout layout, bool shift, bool numLock)
+        {
+            KeyEvent? keyEvent = layout.ConvertScanCode(
+                KeyboardLayout.NumpadDivideScanCode,
+                ctrl: false,
+                shift: shift,
+                alt: false,
+                numLock: numLock,
+                capsLock: false);
+
+            return keyEvent ?? throw new AssertionException($"{layout.GetType().Name} did not convert the keypad divide");
         }
     }
 }
