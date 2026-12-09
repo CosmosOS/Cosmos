@@ -152,17 +152,20 @@ internal static class SystemCommands
             return;
         }
 
+        // Disk history is consulted only when a user runs this command.
+        BootTimeHistory.TryLoadPrevious();
+
         Terminal.Header("Managed Kernel Boot Timing:");
-        Terminal.InfoLine("Kernel to shell", BootTiming.TotalMilliseconds.ToString("F3") + " ms");
+        Terminal.InfoLine("Kernel to shell", BootTiming.TotalMilliseconds.ToString("F3") + " ms", 18);
         if (BootTimeHistory.HasPrevious)
         {
             double previousMs = BootTimeHistory.PreviousMilliseconds;
-            Terminal.InfoLine("Previous boot", previousMs.ToString("F3") + " ms");
-            Terminal.InfoLine("Difference", (BootTiming.TotalMilliseconds - previousMs).ToString("+0.000;-0.000;0.000") + " ms");
+            Terminal.InfoLine("Previous boot", previousMs.ToString("F3") + " ms", 18);
+            Terminal.InfoLine("Difference", (BootTiming.TotalMilliseconds - previousMs).ToString("+0.000;-0.000;0.000") + " ms", 18);
         }
         else
         {
-            Terminal.InfoLine("Previous boot", "Unavailable (requires a formatted Users volume)");
+            Terminal.InfoLine("Previous boot", "Unavailable (no earlier saved result on Users)", 18);
         }
 
         if (args.Count == 0)

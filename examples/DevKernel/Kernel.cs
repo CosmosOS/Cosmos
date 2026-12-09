@@ -30,7 +30,6 @@ public class Kernel : Sys.Kernel
 
         FatBootstrap.RegisterAndAutoMount();
         BootTiming.Mark("Filesystem mount attempted");
-        BootTimeHistory.TryLoadPrevious();
         if (FatBootstrap.UsersReady)
         {
             _shell.Cwd = FatBootstrap.UsersMountPoint;
