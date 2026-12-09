@@ -26,7 +26,8 @@ public class Kernel : Sys.Kernel
         Serial.WriteString("[GarbageCollector] BeforeRun() reached!\n");
         Serial.WriteString("[GarbageCollector] Starting tests...\n");
 
-        TR.Start("GarbageCollector Tests", expectedTests: 53 + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
+        TR.Start("GarbageCollector Tests",
+            expectedTests: 53 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
 
         // First: Kernel.Start turned the finalizer thread on, CosmosEnableFinalizerThread being on
         // in this kernel. The cells below check the collector with the finalizers run inline, on
@@ -82,6 +83,9 @@ public class Kernel : Sys.Kernel
         TR.Run("GC_MultithreadChurnUnderCollect", TestGCMultithreadChurnUnderCollect);
         TR.Run("GC_CollectFromWorkerThread", TestGCCollectFromWorkerThread);
         TR.Run("GC_MallocHeapNotSwept", TestGCMallocHeapNotSwept);
+
+        // Objects of a type the type loader builds while the kernel runs.
+        RuntimeBuiltTypeTests.RunAll();
 
         // GC Info & Configuration Tests
         TR.Run("GC_Info_SimpleMemoryInfo", TestGCInfoSimpleMemoryInfo);
