@@ -118,6 +118,8 @@ public sealed class DEStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x51, '\0', '\0', '3', '\0', '\0', '\0', Key.PageDown, Key.Num3));
         Keys.Add(new KeyMapping(0x52, '\0', '\0', '0', '\0', '\0', '\0', Key.Insert, Key.Num0));
         Keys.Add(new KeyMapping(0x53, '\b', '\b', ',', '\b', '\b', '\b', Key.Delete, Key.NumPeriod));
+        /* Numpad divide: E0 35, reported as its own code */
+        Keys.Add(new KeyMapping(NumpadDivideScanCode, '/', Key.NumDivide));
 
         Keys.Add(new KeyMapping(0x5b, Key.LWin));
         Keys.Add(new KeyMapping(0x5c, Key.RWin));

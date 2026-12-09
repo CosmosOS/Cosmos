@@ -27,6 +27,9 @@ internal sealed class Ps2KeyboardState : IKeyboard
     /// <summary>The make code of the left Alt, and of the right Alt after the prefix.</summary>
     private const byte AltScanCode = 0x38;
 
+    /// <summary>The bare make code of the keypad divide, shared with the slash key.</summary>
+    private const byte NumpadDivideWireScanCode = 0x35;
+
     /// <summary>
     /// The code the ring's layouts expect for the right Alt, the value
     /// <c>KeyboardLayout.RightAltScanCode</c> keeps and the USB and virtio key
@@ -36,6 +39,16 @@ internal sealed class Ps2KeyboardState : IKeyboard
     /// no key.
     /// </summary>
     private const byte RightAltScanCode = 0x60;
+
+    /// <summary>
+    /// The code the ring's layouts expect for the keypad divide, the value
+    /// <c>KeyboardLayout.NumpadDivideScanCode</c> keeps and the USB key map
+    /// keeps as the same constant; no seam member exists for it. On the wire
+    /// it is the extended form of the slash key (E0 35), whose bare code a
+    /// layout gives to one of its own keys, so it is folded to this value, one
+    /// set 1 assigns to no key.
+    /// </summary>
+    private const byte NumpadDivideScanCode = 0x61;
 
     /// <summary>Bit 7 of a set 1 code: the key was released.</summary>
     private const byte ReleaseBit = 0x80;
@@ -135,9 +148,11 @@ internal sealed class Ps2KeyboardState : IKeyboard
     /// <summary>
     /// Decodes one set 1 byte: 0x00 and 0xFF are ignored, the 0xE0 prefix is
     /// remembered for the code that follows, the release bit is folded out,
-    /// and the extended Alt becomes the right Alt's code; every other
-    /// extended key keeps its bare code, as the layouts list the Windows
-    /// keys and the navigation cluster that way. Handler context.
+    /// and an extended key that shares its bare code with another key becomes
+    /// the code the layouts keep for it, the extended Alt the right Alt's and
+    /// the keypad divide its own; every other extended key keeps its bare
+    /// code, as the layouts list the Windows keys and the navigation cluster
+    /// that way. Handler context.
     /// </summary>
     /// <param name="value">The byte.</param>
     private void Decode(byte value)
@@ -160,6 +175,10 @@ internal sealed class Ps2KeyboardState : IKeyboard
         if (extended && scanCode == AltScanCode)
         {
             scanCode = RightAltScanCode;
+        }
+        else if (extended && scanCode == NumpadDivideWireScanCode)
+        {
+            scanCode = NumpadDivideScanCode;
         }
 
         _keyEvents++;

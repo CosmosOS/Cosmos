@@ -73,7 +73,7 @@ public sealed class FRStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x32, ',', '?', ',', '?', ',', '?', Key.Comma));
         Keys.Add(new KeyMapping(0x33, ';', '.', ';', '.', ';', '.', Key.Semicolon));
         Keys.Add(new KeyMapping(0x34, ':', '/', ':', '/', ':', '/', Key.Colon));
-        Keys.Add(new KeyMapping(0x35, '!', '§', '!', '§', '!', '§', Key.ExclamationPoint)); // also numpad divide
+        Keys.Add(new KeyMapping(0x35, '!', '§', '!', '§', '!', '§', Key.ExclamationPoint));
         /* Right Shift */
         Keys.Add(new KeyMapping(0x36, Key.RShift));
         /* Print Screen */
@@ -116,6 +116,8 @@ public sealed class FRStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x51, '\0', '\0', '3', '\0', '\0', '\0', Key.PageDown, Key.Num3));
         Keys.Add(new KeyMapping(0x52, '\0', '\0', '0', '\0', '\0', '\0', Key.Insert, Key.Num0));
         Keys.Add(new KeyMapping(0x53, '\0', '\0', '.', '\0', '\0', '\0', Key.Delete, Key.NumPeriod));
+        /* Numpad divide: E0 35, reported as its own code */
+        Keys.Add(new KeyMapping(NumpadDivideScanCode, '/', Key.NumDivide));
 
         Keys.Add(new KeyMapping(0x5b, Key.LWin));
         Keys.Add(new KeyMapping(0x5c, Key.RWin));

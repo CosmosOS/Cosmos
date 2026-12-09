@@ -21,6 +21,17 @@ public abstract class KeyboardLayout
     /// </summary>
     internal const byte RightAltScanCode = 0x60;
 
+    /// <summary>
+    /// Scan code the keyboard devices report for the divide key on the
+    /// numeric keypad. On the wire it is the extended form of the slash key
+    /// (E0 35), whose bare code a layout already gives to one of its own
+    /// keys, so every keyboard driver folds it to this value, one set 1
+    /// assigns to no key. A layout maps it to <see cref="Key.NumDivide"/>
+    /// and the character the key produces whatever the layout and the
+    /// Num Lock state, which is a forward slash.
+    /// </summary>
+    internal const byte NumpadDivideScanCode = 0x61;
+
     private bool _keysInitialized;
 
     /// <summary>

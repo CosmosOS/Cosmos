@@ -118,6 +118,8 @@ public sealed class ESStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x52, '\0', '\0', '0', '\0', '\0', '\0', Key.Insert, Key.Num0));
         Keys.Add(new KeyMapping(0x53, '\0', '\0', '.', '\0', '\0', '\0', Key.Delete,
             Key.NumPeriod));
+        /* Numpad divide: E0 35, reported as its own code */
+        Keys.Add(new KeyMapping(NumpadDivideScanCode, '/', Key.NumDivide));
 
         Keys.Add(new KeyMapping(0x5B, Key.LWin));
         Keys.Add(new KeyMapping(0x5C, Key.RWin));
