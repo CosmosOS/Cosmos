@@ -58,8 +58,7 @@ public class KernelConsole
         0xFFFF0000, // Red
         0xFFFF00FF, // Magenta
         0xFFFFFF00, // Yellow
-        0xFFFFFFFF, // White
-        0x00000000, // Custom (for ExtendedConsole)
+        0xFFFFFFFF  // White
     ];
 
     private Font _font;
@@ -499,6 +498,31 @@ public class KernelConsole
     internal static uint ConsoleColorToUint(ConsoleColor color)
     {
         return s_palette[(int)color];
+    }
+
+    /// <summary>
+    /// Finds the console color nearest to a color, by distance in RGB: the
+    /// color itself when the palette holds it. Alpha is not compared.
+    /// </summary>
+    internal static ConsoleColor NearestConsoleColor(Color color)
+    {
+        int nearest = 0;
+        int nearestDistance = int.MaxValue;
+        for (int i = 0; i < s_palette.Length; i++)
+        {
+            uint entry = s_palette[i];
+            int red = (int)((entry >> 16) & 0xFF) - color.R;
+            int green = (int)((entry >> 8) & 0xFF) - color.G;
+            int blue = (int)(entry & 0xFF) - color.B;
+            int distance = (red * red) + (green * green) + (blue * blue);
+            if (distance < nearestDistance)
+            {
+                nearest = i;
+                nearestDistance = distance;
+            }
+        }
+
+        return (ConsoleColor)nearest;
     }
 
     /// <summary>

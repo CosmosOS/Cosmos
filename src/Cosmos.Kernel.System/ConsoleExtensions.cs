@@ -3,70 +3,58 @@
 using System.Drawing;
 using Cosmos.Kernel.System.Sessions;
 
-namespace Cosmos.Kernel.System
+namespace Cosmos.Kernel.System;
+
+/// <summary>
+/// Provides an extension directly to <see cref="Console"/>: its colors as
+/// <see cref="Color"/>, beyond the sixteen of <see cref="ConsoleColor"/>.
+/// </summary>
+public static class ConsoleExtensions
 {
-    /// <summary>
-    /// Provides an extension directly to <see cref="Console"/>.
-    /// </summary>
-    public static partial class ConsoleExtensions
+    extension(Console)
     {
-        extension(Console)
+        /// <summary>
+        /// Gets the background color of the console as <see cref="Color"/>.
+        /// </summary>
+        /// <returns>The background color, by value: compare it through <see cref="Color.ToArgb"/>, since a named color only equals itself.</returns>
+        /// <exception cref="InvalidOperationException">There is no console yet.</exception>
+        public static Color GetBackgroundColor()
         {
-            /// <summary>
-            /// Gets the background color of the console as <see cref="Color"/>.
-            /// </summary>
-            /// <returns>The background color.</returns>
-            public static Color GetBackgroundColor()
-            {
-                return SessionManager.RequireCurrent().Screen.BackgroundColor;
-            }
+            return SessionManager.RequireCurrent().ExactBackgroundColor;
+        }
 
-            /// <summary>
-            /// Gets the foreground color of the console as <see cref="Color"/>.
-            /// </summary>
-            /// <returns>The foreground color.</returns>
-            public static Color GetForegroundColor()
-            {
-                return SessionManager.RequireCurrent().Screen.ForegroundColor;
-            }
+        /// <summary>
+        /// Gets the foreground color of the console as <see cref="Color"/>.
+        /// </summary>
+        /// <returns>The foreground color, by value: compare it through <see cref="Color.ToArgb"/>, since a named color only equals itself.</returns>
+        /// <exception cref="InvalidOperationException">There is no console yet.</exception>
+        public static Color GetForegroundColor()
+        {
+            return SessionManager.RequireCurrent().ExactForegroundColor;
+        }
 
-            /// <summary>
-            /// Sets the background color of the console as <see cref="Color"/>.
-            /// </summary>
-            /// <param name="color">The color to set to.</param>
-            public static void SetBackgroundColor(Color color)
-            {
-                ConsoleSession session = SessionManager.RequireCurrent();
-                ConsoleColor colorToSet = ConsoleColor.Custom;
+        /// <summary>
+        /// Sets the background color of the console as <see cref="Color"/>.
+        /// <see cref="Console.BackgroundColor"/> then reads the nearest of
+        /// the sixteen console colors.
+        /// </summary>
+        /// <param name="color">The color to set to.</param>
+        /// <exception cref="InvalidOperationException">There is no console yet.</exception>
+        public static void SetBackgroundColor(Color color)
+        {
+            SessionManager.RequireCurrent().ExactBackgroundColor = color;
+        }
 
-                int index = s_palette.IndexOf((uint)color.ToArgb());
-                if (index >= 0)
-                {
-                    colorToSet = (ConsoleColor)index;
-                }
-
-                session.BackgroundColor = colorToSet;
-                session.Screen.BackgroundColor = color;
-            }
-
-            /// <summary>
-            /// Sets the foreground color of the console as <see cref="Color"/>.
-            /// </summary>
-            /// <param name="color">The color to set to.</param>
-            public static void SetForegroundColor(Color color)
-            {
-                ConsoleSession session = SessionManager.RequireCurrent();
-                ConsoleColor colorToSet = ConsoleColor.Custom;
-
-                int index = s_palette.IndexOf((uint)color.ToArgb());
-                if (index >= 0)
-                {
-                    colorToSet = (ConsoleColor)index;
-                }
-
-                session.ForegroundColor = colorToSet;
-                session.Screen.ForegroundColor = color;
-            }
+        /// <summary>
+        /// Sets the foreground color of the console as <see cref="Color"/>.
+        /// <see cref="Console.ForegroundColor"/> then reads the nearest of
+        /// the sixteen console colors.
+        /// </summary>
+        /// <param name="color">The color to set to. Its alpha counts: text in a color whose alpha is 0, such as <c>Color.FromArgb(0x432515)</c>, is not drawn.</param>
+        /// <exception cref="InvalidOperationException">There is no console yet.</exception>
+        public static void SetForegroundColor(Color color)
+        {
+            SessionManager.RequireCurrent().ExactForegroundColor = color;
         }
     }
 }
