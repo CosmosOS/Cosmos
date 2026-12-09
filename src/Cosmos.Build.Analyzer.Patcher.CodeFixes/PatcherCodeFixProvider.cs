@@ -23,7 +23,7 @@ public class PatcherCodeFixProvider : CodeFixProvider
     private string? _currentPath;
     private ProjectInfo _currentProject;
 
-    private ProjectInfo? LoadCurrentProject(string projectPath)
+    private ProjectInfo LoadCurrentProject(string projectPath)
     {
         if (_currentPath != projectPath)
         {
@@ -58,9 +58,18 @@ public class PatcherCodeFixProvider : CodeFixProvider
                     break;
 
                 case var id when id == DiagnosticMessages.MemberNeedsPlug.Id:
+                    // Workspace documents need not have a project file on disk.
+                    // In that case the fix cannot locate referenced plug projects.
+                    string? projectPath = context.Document.Project.FilePath;
+                    if (projectPath is null || string.IsNullOrWhiteSpace(projectPath) || !File.Exists(projectPath))
+                    {
+                        break;
+                    }
+
+                    ProjectInfo currentProject = LoadCurrentProject(projectPath);
                     RegisterCodeFix(context, CodeActions.PlugMethodTitle,
                         c => CodeActions.PlugMethod(context.Document, declaration, c, diagnostic,
-                            LoadCurrentProject(context.Document.Project.FilePath).Value), diagnostic);
+                            currentProject), diagnostic);
                     break;
 
                 case var id when id == DiagnosticMessages.PlugNameDoesNotMatch.Id:
@@ -116,7 +125,8 @@ internal static class CodeActions
             return document.Project.Solution;
         }
 
-        if (!diagnostic.Properties.TryGetValue("ExpectedName", out string? expectedName))
+        if (!diagnostic.Properties.TryGetValue("ExpectedName", out string? expectedName) ||
+            expectedName is null || string.IsNullOrWhiteSpace(expectedName))
         {
             return document.Project.Solution;
         }
@@ -132,7 +142,9 @@ internal static class CodeActions
     {
         SyntaxNode? root = await document.GetSyntaxRootAsync(c).ConfigureAwait(false);
         if (root == null || !diagnostic.Properties.TryGetValue("MethodName", out string? methodName) ||
-            !diagnostic.Properties.TryGetValue("ClassName", out string? className))
+            (methodName is null || string.IsNullOrWhiteSpace(methodName)) ||
+            !diagnostic.Properties.TryGetValue("ClassName", out string? className) ||
+            (className is null || string.IsNullOrWhiteSpace(className)))
         {
             return document.Project.Solution;
         }

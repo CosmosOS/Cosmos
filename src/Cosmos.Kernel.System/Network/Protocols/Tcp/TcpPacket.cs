@@ -70,7 +70,7 @@ public class TcpOption
     /// <summary>
     /// Gets the option payload (the bytes after the kind and length bytes), or null when the option has no payload.
     /// </summary>
-    public byte[]? Data { get; internal set; }
+    public ReadOnlyMemory<byte>? Data { get; internal set; }
 }
 
 /// <summary>
@@ -129,7 +129,10 @@ public class TcpPacket
     /// <summary>
     /// The complete wire image of the frame, Ethernet header included.
     /// </summary>
-    public byte[] RawData => Network.RawData;
+    internal byte[] RawData => Network.RawData;
+
+    /// <summary>Returns the live, writable frame array containing this segment.</summary>
+    public byte[] GetRawData() => RawData;
 
     /// <summary>
     /// The source address of the carrying internet packet.
@@ -428,11 +431,12 @@ public class TcpPacket
 
                     if (option.Length != 2)
                     {
-                        option.Data = new byte[option.Length - 2];
-                        for (int j = 0; j < option.Length - 2; j++)
+                        byte[] payload = new byte[option.Length - 2];
+                        for (int j = 0; j < payload.Length; j++)
                         {
-                            option.Data[j] = RawData[offset + 20 + i + 2 + j];
+                            payload[j] = RawData[offset + 20 + i + 2 + j];
                         }
+                        option.Data = new ReadOnlyMemory<byte>(payload);
                     }
 
                     Options.Add(option);

@@ -11,6 +11,9 @@ public static class TcpClientPlug
     // Store client socket and data stream per instance
     public static readonly Dictionary<int, Socket> _clientSockets = [];
     public static readonly Dictionary<int, NetworkStream> _dataStreams = [];
+    private static readonly Dictionary<int, int> s_receiveBufferSizes = [];
+    private static readonly Dictionary<int, int> s_sendBufferSizes = [];
+    private const int DefaultBufferSize = Kernel.System.Network.Protocols.Tcp.TcpConnection.TcpWindowSize;
 
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(TcpClient aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -18,7 +21,11 @@ public static class TcpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis)
     {
-        // Default constructor - socket will be created on connect
+        // The BCL may re-use object instances; never inherit an earlier
+        // socket's settings from a stale runtime identity.
+        int id = GetId(aThis);
+        s_receiveBufferSizes.Remove(id);
+        s_sendBufferSizes.Remove(id);
     }
 
     [PlugMember(".ctor")]
@@ -65,25 +72,39 @@ public static class TcpClientPlug
     [PlugMember("get_ReceiveBufferSize")]
     public static int get_ReceiveBufferSize(TcpClient aThis)
     {
-        return Kernel.System.Network.Protocols.Tcp.TcpConnection.TcpWindowSize;
+        int id = GetId(aThis);
+        return s_receiveBufferSizes.TryGetValue(id, out int size) ? size : DefaultBufferSize;
     }
 
     [PlugMember("set_ReceiveBufferSize")]
     public static void set_ReceiveBufferSize(TcpClient aThis, int value)
     {
-        // Not implemented - using fixed window size
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value));
+        }
+
+        // The application-visible setting is retained; the kernel's actual
+        // fixed TCP window has not yet acquired dynamic sizing support.
+        s_receiveBufferSizes[GetId(aThis)] = value;
     }
 
     [PlugMember("get_SendBufferSize")]
     public static int get_SendBufferSize(TcpClient aThis)
     {
-        return Kernel.System.Network.Protocols.Tcp.TcpConnection.TcpWindowSize;
+        int id = GetId(aThis);
+        return s_sendBufferSizes.TryGetValue(id, out int size) ? size : DefaultBufferSize;
     }
 
     [PlugMember("set_SendBufferSize")]
     public static void set_SendBufferSize(TcpClient aThis, int value)
     {
-        // Not implemented - using fixed window size
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value));
+        }
+
+        s_sendBufferSizes[GetId(aThis)] = value;
     }
 
     [PlugMember]
@@ -160,7 +181,16 @@ public static class TcpClientPlug
     [PlugMember]
     public static void Dispose(TcpClient aThis, bool disposing)
     {
+        // A false dispose is a finalizer path. Do not call managed disposers
+        // or touch other managed objects from that path.
+        if (!disposing)
+        {
+            return;
+        }
+
         int id = GetId(aThis);
+        s_receiveBufferSizes.Remove(id);
+        s_sendBufferSizes.Remove(id);
         NetworkStream? stream = null;
         Socket? socket = null;
 

@@ -146,7 +146,7 @@ internal sealed class VmwareSvgaCanvas3D : Canvas3D
         Bitmap bitmap = new(width, height, ColorDepth.ColorDepth32);
         if (width > 0 && height > 0 && x >= 0 && y >= 0)
         {
-            _driver3D.PresentToImage(_colorTarget, new SVGA3dRect((uint)x, (uint)y, (uint)width, (uint)height), bitmap.RawData);
+            _driver3D.PresentToImage(_colorTarget, new SVGA3dRect((uint)x, (uint)y, (uint)width, (uint)height), bitmap.GetRawData());
         }
 
         return bitmap;
@@ -192,7 +192,7 @@ internal sealed class VmwareSvgaCanvas3D : Canvas3D
     {
         ArgumentNullException.ThrowIfNull(image);
 
-        SVGA3dSurfaceImageId surface = _driver3D.DefineSurfaceFromImage(image.RawData, (uint)image.Width, (uint)image.Height);
+        SVGA3dSurfaceImageId surface = _driver3D.DefineSurfaceFromImage(image.GetRawData(), (uint)image.Width, (uint)image.Height);
         return CreateTextureHandle(image.Width, image.Height, surface);
     }
 

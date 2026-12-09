@@ -163,30 +163,86 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static int CopyFile(SafeFileHandle source, SafeFileHandle destination, long sourceLength)
     {
-        PalError error = FileDescriptorTable.CopyDescriptor(DescriptorOf(source), DescriptorOf(destination));
+        PalError error = FileDescriptorTable.CopyDescriptor(DescriptorOf(source), DescriptorOf(destination), sourceLength);
         return error == PalError.SUCCESS ? 0 : Fail(error);
     }
 
-    // Advisory locking and access hints have no VFS backing; succeeding keeps
-    // SafeFileHandle.Init and FileStream.Lock/Unlock on their happy paths.
+    // Backed by the VFS descriptor table: locks are per descriptor and released
+    // on close. No fake successful locks when a second descriptor conflicts.
+    [PlugMember]
+    public static int FLock(SafeFileHandle fd, PalSys.LockOperations operation)
+    {
+        PalError error = FileDescriptorTable.LockDescriptor(DescriptorOf(fd), (int)operation);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     [PlugMember]
-    public static int FLock(SafeFileHandle fd, PalSys.LockOperations operation) => 0;
+    public static int FLock(IntPtr fd, PalSys.LockOperations operation)
+    {
+        PalError error = FileDescriptorTable.LockDescriptor((int)fd, (int)operation);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     [PlugMember]
-    public static int FLock(IntPtr fd, PalSys.LockOperations operation) => 0;
+    public static int LockFileRegion(SafeHandle fd, long offset, long length, PalSys.LockType lockType)
+    {
+        PalError error = FileDescriptorTable.LockRegion(DescriptorOf(fd), offset, length, (int)lockType);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     [PlugMember]
-    public static int LockFileRegion(SafeHandle fd, long offset, long length, PalSys.LockType lockType) => 0;
+    public static int FAllocate(SafeFileHandle fd, long offset, long length)
+    {
+        if (offset < 0 || length < 0 || length > long.MaxValue - offset)
+        {
+            return Fail(PalError.EINVAL);
+        }
+
+        int descriptor = DescriptorOf(fd);
+        PalError error = FileDescriptorTable.StatDescriptor(descriptor, out PalSys.FileStatus status);
+        if (error != PalError.SUCCESS)
+        {
+            return Fail(error);
+        }
+
+        long desiredLength = offset + length;
+        if (desiredLength <= status.Size)
+        {
+            return 0;
+        }
+
+        // Existing FAT-style VFS drivers support extending the file, not
+        // reserving blocks independently from its visible length.
+        error = FileDescriptorTable.Truncate(descriptor, desiredLength);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     [PlugMember]
-    public static int FAllocate(SafeFileHandle fd, long offset, long length) => 0;
+    public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice)
+    {
+        if (offset < 0 || length < 0 || length > long.MaxValue - offset ||
+            (int)advice < 0 || (int)advice > 5)
+        {
+            return Fail(PalError.EINVAL);
+        }
+
+        PalError error = FileDescriptorTable.CheckDescriptor(DescriptorOf(fd));
+        // Advisory hints are optional: validating then ignoring a valid hint
+        // is explicitly permitted, unlike pretending a mandatory operation ran.
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     [PlugMember]
-    public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice) => 0;
-
-    [PlugMember]
-    public static uint GetFileSystemType(SafeFileHandle fd) => MsdosSuperMagic;
+    public static uint GetFileSystemType(SafeFileHandle fd)
+    {
+        PalError error = FileDescriptorTable.CheckDescriptor(DescriptorOf(fd));
+        if (error != PalError.SUCCESS)
+        {
+            Marshal.SetLastPInvokeError((int)error);
+            return 0;
+        }
+        return MsdosSuperMagic;
+    }
 
     // ---------------- path metadata ----------------
 
@@ -227,11 +283,49 @@ internal static unsafe class InteropSysFilePlug
         return error == PalError.SUCCESS ? 0 : Fail(error);
     }
 
-    [PlugMember]
-    public static int UTimensat(string path, PalSys.TimeSpec* times) => 0;
+    private static bool IsValidTimeSpec(PalSys.TimeSpec* times)
+    {
+        if (times == null)
+        {
+            return false;
+        }
+        // UTIME_NOW (0x3fffffff) and UTIME_OMIT (0x3ffffffe) are
+        // recognised even though the VFS cannot persist timestamps yet.
+        for (int i = 0; i < 2; i++)
+        {
+            long nanoseconds = times[i].TvNsec;
+            if ((nanoseconds < 0 || nanoseconds >= 1_000_000_000) &&
+                nanoseconds != 0x3fffffff && nanoseconds != 0x3ffffffe)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     [PlugMember]
-    public static int FUTimens(SafeHandle fd, PalSys.TimeSpec* times) => 0;
+    public static int UTimensat(string path, PalSys.TimeSpec* times)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !IsValidTimeSpec(times))
+        {
+            return Fail(PalError.EINVAL);
+        }
+
+        PalError error = FileDescriptorTable.StatPath(path, out _);
+        return Fail(error == PalError.SUCCESS ? PalError.ENOTSUP : error);
+    }
+
+    [PlugMember]
+    public static int FUTimens(SafeHandle fd, PalSys.TimeSpec* times)
+    {
+        if (!IsValidTimeSpec(times))
+        {
+            return Fail(PalError.EINVAL);
+        }
+
+        PalError error = FileDescriptorTable.CheckDescriptor(DescriptorOf(fd));
+        return Fail(error == PalError.SUCCESS ? PalError.ENOTSUP : error);
+    }
 
     // ---------------- namespace operations ----------------
 
@@ -274,15 +368,44 @@ internal static unsafe class InteropSysFilePlug
     // link-then-unlink fast path falls back to copy on ENOTSUP.
 
     [PlugMember]
-    public static int Link(string source, string link) => Fail(PalError.ENOTSUP);
+    public static int Link(string source, string link)
+    {
+        if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(link))
+        {
+            return Fail(PalError.EINVAL);
+        }
+
+        PalError error = FileDescriptorTable.StatPath(source, out _);
+        if (error != PalError.SUCCESS)
+        {
+            return Fail(error);
+        }
+        if (FileDescriptorTable.StatPath(link, out _) == PalError.SUCCESS)
+        {
+            return Fail(PalError.EEXIST);
+        }
+        return Fail(PalError.ENOTSUP);
+    }
 
     [PlugMember]
-    public static int SymLink(string target, string linkPath) => Fail(PalError.EPERM);
+    public static int SymLink(string target, string linkPath)
+    {
+        if (string.IsNullOrWhiteSpace(target) || string.IsNullOrWhiteSpace(linkPath))
+        {
+            return Fail(PalError.EINVAL);
+        }
+        if (FileDescriptorTable.StatPath(linkPath, out _) == PalError.SUCCESS)
+        {
+            return Fail(PalError.EEXIST);
+        }
+        return Fail(PalError.ENOTSUP);
+    }
 
     [PlugMember]
     public static string? ReadLink(ReadOnlySpan<char> path)
     {
-        Marshal.SetLastPInvokeError((int)PalError.EINVAL);
+        PalError error = path.IsEmpty ? PalError.EINVAL : FileDescriptorTable.StatPath(path.ToString(), out _);
+        Marshal.SetLastPInvokeError((int)(error == PalError.SUCCESS ? PalError.EINVAL : error));
         return null;
     }
 

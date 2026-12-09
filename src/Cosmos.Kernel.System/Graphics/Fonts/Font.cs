@@ -13,7 +13,10 @@ public abstract class Font
     /// <summary>
     /// Gets the raw pixel data of the bitmap font.
     /// </summary>
-    public byte[] Data { get; }
+    private readonly byte[] _data;
+
+    /// <summary>Read-only view of the font bytes; no copy is made.</summary>
+    public ReadOnlySpan<byte> Data => _data;
 
     /// <summary>
     /// The height of a single character in pixels.
@@ -35,7 +38,7 @@ public abstract class Font
     {
         Width = width;
         Height = height;
-        Data = data;
+        _data = data ?? throw new ArgumentNullException(nameof(data));
     }
 
     /// <summary>

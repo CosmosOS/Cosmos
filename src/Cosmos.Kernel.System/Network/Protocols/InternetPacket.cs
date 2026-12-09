@@ -82,7 +82,7 @@ public abstract class InternetPacket : EthernetPacket
     /// aliased, not copied.
     /// </summary>
     /// <param name="rawData">The raw frame bytes, starting at the Ethernet header.</param>
-    private protected InternetPacket(byte[] rawData)
+    protected InternetPacket(byte[] rawData)
         : base(rawData)
     {
     }
@@ -95,7 +95,7 @@ public abstract class InternetPacket : EthernetPacket
     /// <param name="sourceMac">Source MAC address.</param>
     /// <param name="etherType">EtherType of the frame.</param>
     /// <param name="packetSize">Total frame size in bytes.</param>
-    private protected InternetPacket(MacAddress destinationMac, MacAddress sourceMac, ushort etherType, int packetSize)
+    protected InternetPacket(MacAddress destinationMac, MacAddress sourceMac, ushort etherType, int packetSize)
         : base(destinationMac, sourceMac, etherType, packetSize)
     {
     }

@@ -33,7 +33,7 @@ public class DhcpOption
     /// <summary>
     /// Gets the raw option payload, without the option code and length bytes.
     /// </summary>
-    public required byte[] Data { get; init; }
+    public required ReadOnlyMemory<byte> Data { get; init; }
 }
 
 /// <summary>
@@ -203,15 +203,14 @@ public class DhcpPacket : UdpPacket
 
             for (int i = 0; i < RawData.Length - 282 && RawData[282 + i] != 0xFF; i += 2) //0xFF is DHCP packet end
             {
+                int payloadLength = RawData[282 + i + 1];
+                byte[] payload = new byte[payloadLength];
+                RawData.AsSpan(282 + i + 2, payloadLength).CopyTo(payload);
                 DhcpOption option = new()
                 {
                     Type = RawData[282 + i],
-                    Data = new byte[RawData[282 + i + 1]]
+                    Data = new ReadOnlyMemory<byte>(payload)
                 };
-                for (int j = 0; j < option.Length; j++)
-                {
-                    option.Data[j] = RawData[282 + i + j + 2];
-                }
                 Options.Add(option);
 
                 i += option.Length;
@@ -221,15 +220,15 @@ public class DhcpPacket : UdpPacket
             {
                 if (option.Type == 1) //Mask
                 {
-                    Subnet = new Address4(option.Data, 0);
+                    Subnet = new Address4(option.Data.Span[..4]);
                 }
                 else if (option.Type == 3) //Router
                 {
-                    Gateway = new Address4(option.Data, 0);
+                    Gateway = new Address4(option.Data.Span[..4]);
                 }
                 else if (option.Type == 6) //DNS
                 {
-                    DNS = new Address4(option.Data, 0);
+                    DNS = new Address4(option.Data.Span[..4]);
                 }
             }
         }

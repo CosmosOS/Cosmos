@@ -1,3 +1,4 @@
+#nullable enable annotations
 using System;
 using System.Collections.Generic;
 using ICSharpCode.SharpZipLib.Zip.Compression.Streams;

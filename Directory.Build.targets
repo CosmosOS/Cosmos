@@ -1,4 +1,13 @@
 <Project>
+  <!-- Every packable Cosmos project includes a real package readme. Keep it
+       central so new projects cannot silently omit it. -->
+  <PropertyGroup Condition="'$(PackageReadmeFile)' == ''">
+    <PackageReadmeFile>Cosmos.Package.README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)Cosmos.Package.README.md"
+          Pack="true" PackagePath="/" />
+  </ItemGroup>
   <PropertyGroup>
     <ToolCommonPath>$(MSBuildThisFileDirectory)dotnet\runtime\src\coreclr\tools\Common\</ToolCommonPath>
     <AotCommonPath>$(MSBuildThisFileDirectory)dotnet\runtime\src\coreclr\nativeaot\Common\src\</AotCommonPath>

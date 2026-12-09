@@ -152,7 +152,7 @@ public abstract class Address : IComparable<Address>
     /// </summary>
     /// <param name="a">The first address.</param>
     /// <param name="b">The second address.</param>
-    public static bool operator ==(Address a, Address b)
+    public static bool operator ==(Address? a, Address? b)
     {
         if (ReferenceEquals(a, b))
         {
@@ -174,7 +174,7 @@ public abstract class Address : IComparable<Address>
     /// </summary>
     /// <param name="a">The first address.</param>
     /// <param name="b">The second address.</param>
-    public static bool operator !=(Address a, Address b)
+    public static bool operator !=(Address? a, Address? b)
     {
         return !(a == b);
     }

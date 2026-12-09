@@ -108,8 +108,8 @@ internal static class NetworkCommands
         }
 
         Terminal.Success("Network configured!\n");
-        Terminal.InfoLine("IP", session.LocalIp!.ToString());
-        Terminal.InfoLine("Gateway", session.GatewayIp!.ToString());
+        Terminal.InfoLine("IP", session.LocalIp?.ToString() ?? "(unconfigured)");
+        Terminal.InfoLine("Gateway", session.GatewayIp?.ToString() ?? "(unconfigured)");
     }
 
     private static void ShowNetworkInfo(NetworkSession session)
@@ -121,8 +121,8 @@ internal static class NetworkCommands
 
         Terminal.Header("Network Information:");
 
-        Terminal.InfoLine("Device", NetworkManager.Name!);
-        Terminal.InfoLine("MAC", NetworkManager.MacAddress!.ToString());
+        Terminal.InfoLine("Device", NetworkManager.Name ?? "(unknown)");
+        Terminal.InfoLine("MAC", NetworkManager.MacAddress?.ToString() ?? "(unknown)");
         Terminal.StatusLine("Link", NetworkManager.LinkUp ? "UP" : "DOWN", NetworkManager.LinkUp ? ConsoleColor.Green : ConsoleColor.Red);
         Terminal.StatusLine("Ready", NetworkManager.Ready ? "YES" : "NO", NetworkManager.Ready ? ConsoleColor.Green : ConsoleColor.Red);
         Terminal.StatusLine(
@@ -143,7 +143,7 @@ internal static class NetworkCommands
 
         if (session.IsConfigured && session.LocalIp != null)
         {
-            Terminal.InfoLine("IP Address", session.LocalIp.ToString());
+            Terminal.InfoLine("IP Address", session.LocalIp.ToString() ?? "(unknown)");
         }
     }
 
@@ -219,7 +219,7 @@ internal static class NetworkCommands
     private static void PrintDatagram(EndPoint source, byte[] data)
     {
         Log.Write("[UDP] Received datagram from ");
-        Log.WriteString(source.Address.ToString());
+        Log.WriteString(source.Address.ToString() ?? "(unknown)");
         Log.Write(":");
         Log.WriteNumber((ulong)source.Port);
         Log.Write(" -> port ");
@@ -293,9 +293,9 @@ internal static class NetworkCommands
         session.AdoptLease(netConfig.Address, netConfig.DefaultGateway);
 
         Terminal.Success("DHCP configuration successful!");
-        Terminal.InfoLine("IP Address", netConfig.Address.ToString());
-        Terminal.InfoLine("Subnet", netConfig.SubnetMask.ToString());
-        Terminal.InfoLine("Gateway", netConfig.DefaultGateway.ToString());
+        Terminal.InfoLine("IP Address", netConfig.Address.ToString() ?? "(unknown)");
+        Terminal.InfoLine("Subnet", netConfig.SubnetMask.ToString() ?? "(unknown)");
+        Terminal.InfoLine("Gateway", netConfig.DefaultGateway.ToString() ?? "(unknown)");
         Console.WriteLine();
     }
 

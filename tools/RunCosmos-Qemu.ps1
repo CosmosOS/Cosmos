@@ -1,0 +1,184 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Boots the most recently written Cosmos ISO in QEMU, without updating/building.
+.DESCRIPTION
+  Called by UpdateAndRun.bat run, or after a successful UpdateAndRun.bat build.
+  Finds ISO files underneath the Cosmos checkout (skipping external sources and
+  updater backups); picks newest LastWriteTimeUtc, not alphabetical filename.
+  Mirrors the relevant guest options in Cosmos.Tools.Launcher.QemuLauncher:
+  x64 = q35 + IDE CD; ARM64 = virt + EDK2 + virtio-SCSI CD.
+  It does not modify any ISO or build artifacts.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Find-NewestCosmosIso([string]$Root) {
+    $skip = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in @('.git', '.vs', '.idea', 'dotnet', 'node_modules', 'obj', 'packages', 'backups')) {
+        [void]$skip.Add($name)
+    }
+
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($Root)
+    $latest = $null
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        foreach ($iso in (Get-ChildItem -LiteralPath $dir -Filter '*.iso' -File -ErrorAction Stop)) {
+            if ($iso.Length -le 0) { continue }
+            if ($null -eq $latest -or $iso.LastWriteTimeUtc -gt $latest.LastWriteTimeUtc -or
+                ($iso.LastWriteTimeUtc -eq $latest.LastWriteTimeUtc -and
+                 [string]::Compare($iso.FullName, $latest.FullName, [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+                $latest = $iso
+            }
+        }
+        foreach ($child in (Get-ChildItem -LiteralPath $dir -Directory -ErrorAction Stop)) {
+            if ($skip.Contains($child.Name)) { continue }
+            # Never scan symlinked trees outside the checkout.
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($child.FullName -match '[\\/]artifacts[\\/]cosmos-updater([\\/]|$)') { continue }
+            $pending.Push($child.FullName)
+        }
+    }
+    return $latest
+}
+
+function Find-QemuExecutable([string]$Architecture) {
+    $exeName = if ($Architecture -eq 'arm64') { 'qemu-system-aarch64.exe' } else { 'qemu-system-x86_64.exe' }
+    $override = if ($Architecture -eq 'arm64') { $env:COSMOS_QEMU_ARM64 } else { $env:COSMOS_QEMU_X64 }
+
+    if (-not [string]::IsNullOrWhiteSpace($override)) {
+        if (-not (Test-Path -LiteralPath $override -PathType Leaf)) {
+            throw "QEMU override does not exist: $override"
+        }
+        return [IO.Path]::GetFullPath($override)
+    }
+
+    $command = Get-Command -Name $exeName -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($null -ne $command) { return $command.Source }
+
+    $candidates = [Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        foreach ($relative in @(
+            "Cosmos\Tools\qemu\$exeName",
+            "Cosmos\Tools\qemu\bin\$exeName",
+            "Programs\QEMU\$exeName")) {
+            $candidates.Add((Join-Path $env:LOCALAPPDATA $relative))
+        }
+    }
+    foreach ($prefix in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ([string]::IsNullOrWhiteSpace($prefix)) { continue }
+        $candidates.Add((Join-Path $prefix "qemu\$exeName"))
+        $candidates.Add((Join-Path $prefix "QEMU\$exeName"))
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return [IO.Path]::GetFullPath($candidate)
+        }
+    }
+    throw "Could not find $exeName. Install QEMU (or 'cosmos install') or add it to PATH. You can also set COSMOS_QEMU_X64 / COSMOS_QEMU_ARM64 to its full path."
+}
+
+function Find-QemuDataDirectory([string]$Executable) {
+    $exeDir = Split-Path -Path $Executable -Parent
+    $candidates = @(
+        (Join-Path $exeDir 'share\qemu'),
+        (Join-Path $exeDir '..\share\qemu'),
+        (Join-Path $exeDir '..\qemu\share\qemu')
+    )
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+        if ((Test-Path -LiteralPath (Join-Path $candidate 'bios.bin') -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $candidate 'edk2-aarch64-code.fd') -PathType Leaf)) {
+            return [IO.Path]::GetFullPath($candidate)
+        }
+    }
+    return $null
+}
+
+try {
+    $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'cosmos.slnx') -PathType Leaf)) {
+        throw "This launcher must be in the Cosmos repository's tools folder: $root"
+    }
+
+    $iso = Find-NewestCosmosIso $root
+    if ($null -eq $iso) {
+        throw "No nonempty .iso found under $root. Build Cosmos first with UpdateAndBuild.bat."
+    }
+
+    # Use the ISO output directory / filename to distinguish generated x64
+    # and ARM64 ISOs. No architecture marker = x64 (the existing DevKernel build).
+    $arch = 'x64'
+    if ($iso.FullName -match '(?i)(^|[\\/_.-])(arm64|aarch64)([\\/_.-]|$)') {
+        $arch = 'arm64'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:COSMOS_QEMU_ARCH)) {
+        $requestedArch = $env:COSMOS_QEMU_ARCH.ToLowerInvariant()
+        if ($requestedArch -notin @('x64', 'arm64')) {
+            throw 'COSMOS_QEMU_ARCH must be x64 or arm64.'
+        }
+        $arch = $requestedArch
+    }
+
+    $qemu = Find-QemuExecutable $arch
+    $dataDir = Find-QemuDataDirectory $qemu
+
+    $logDir = Join-Path $root 'artifacts\qemu'
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $serialLog = Join-Path $logDir 'last-serial.log'
+    # Do not let an older serial log be mistaken for the output of this run.
+    if (Test-Path -LiteralPath $serialLog -PathType Leaf) {
+        Remove-Item -LiteralPath $serialLog -Force
+    }
+
+    if ($iso.FullName.Contains('"')) { throw 'ISO paths containing double quotes are unsupported by QEMU.' }
+    $driveIso = $iso.FullName.Replace(',', ',,')
+    $argsList = [Collections.Generic.List[string]]::new()
+    if ($null -ne $dataDir) {
+        $argsList.Add('-L')
+        $argsList.Add($dataDir)
+    }
+    if ($arch -eq 'x64') {
+        foreach ($arg in @('-M', 'q35', '-cpu', 'max', '-smp', '4', '-m', '512M',
+            '-drive', "file=$driveIso,if=none,id=cosmoscd,format=raw,readonly=on",
+            '-device', 'ide-cd,drive=cosmoscd,bootindex=0',
+            '-boot', 'd', '-no-reboot', '-vga', 'std')) {
+            $argsList.Add($arg)
+        }
+    } else {
+        $firmware = 'edk2-aarch64-code.fd'
+        if ($null -ne $dataDir) {
+            $candidate = Join-Path $dataDir $firmware
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $firmware = $candidate }
+        }
+        foreach ($arg in @('-M', 'virt,highmem=off', '-cpu', 'cortex-a72', '-smp', '4', '-m', '512M',
+            '-bios', $firmware, '-device', 'virtio-scsi-pci,id=scsi0',
+            '-drive', "file=$driveIso,if=none,id=cosmoscd,format=raw,readonly=on,media=cdrom",
+            '-device', 'scsi-cd,drive=cosmoscd,bus=scsi0.0,bootindex=0',
+            '-boot', 'd', '-no-reboot', '-device', 'ramfb')) {
+            $argsList.Add($arg)
+        }
+    }
+    $argsList.Add('-serial')
+    $argsList.Add("file:$serialLog")
+
+    Write-Host "Running newest Cosmos ISO (last modified: $($iso.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))):" -ForegroundColor Cyan
+    Write-Host "  $($iso.FullName)"
+    Write-Host "QEMU: $qemu ($arch; 4 virtual CPUs)"
+    Write-Host "Serial output: $serialLog"
+    Write-Host 'No update, restore, compilation or ISO generation will be performed by this launcher.' -ForegroundColor DarkGreen
+    $qemuArguments = $argsList.ToArray()
+    & $qemu @qemuArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "QEMU exited with code $LASTEXITCODE. See any diagnostics above."
+    }
+    exit 0
+} catch {
+    Write-Host ("Cosmos QEMU launch failed: " + $_.Exception.Message) -ForegroundColor Red
+    exit 1
+}

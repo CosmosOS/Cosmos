@@ -465,7 +465,7 @@ public unsafe class Kernel : Sys.Kernel
         // -- RhGetCurrentThreadStackBounds --
         TR.Run("RhGetCurrentThreadStackBounds_HighAboveLow", Test_RhGetCurrentThreadStackBounds_HighAboveLow);
         // -- RhGetProcessCpuCount --
-        TR.Run("RhGetProcessCpuCount_ReturnsOne", Test_RhGetProcessCpuCount_ReturnsOne);
+        TR.Run("RhGetProcessCpuCount_ReportsOnlineCpus", Test_RhGetProcessCpuCount_ReportsOnlineCpus);
         // -- RhGetRuntimeVersion --
         TR.Run("RhGetRuntimeVersion_ReturnsZero", Test_RhGetRuntimeVersion_ReturnsZero);
         // -- RhNewObject --
@@ -1486,10 +1486,15 @@ public unsafe class Kernel : Sys.Kernel
     }
 
     // -- RhGetProcessCpuCount --
-    private static void Test_RhGetProcessCpuCount_ReturnsOne()
+    private static void Test_RhGetProcessCpuCount_ReportsOnlineCpus()
     {
         int count = StartupCodeHelpers.RhGetProcessCpuCount();
-        Assert.Equal(1, count, "RhGetProcessCpuCount stub returns 1");
+        Assert.True(count >= 1, "CoreLib reports at least the bootstrap CPU");
+        uint online = Cosmos.Kernel.Core.Scheduler.SchedulerManager.CpuCount;
+        if (online > 0)
+        {
+            Assert.Equal((int)online, count, "CoreLib reports the actual online CPUs");
+        }
     }
 
     // -- RhGetRuntimeVersion --

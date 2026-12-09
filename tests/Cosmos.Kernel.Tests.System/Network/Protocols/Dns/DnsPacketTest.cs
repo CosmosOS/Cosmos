@@ -42,7 +42,7 @@ public class DnsPacketTest
 
     private static byte[] QuestionOf(DnsPacketQuery packet, int length)
     {
-        return packet.RawData.AsSpan(packet.Network.DataOffset + QuestionOffset, length).ToArray();
+        return packet.GetRawData().AsSpan(packet.Network.DataOffset + QuestionOffset, length).ToArray();
     }
 
     public class OverIPv4 : DnsPacketTest
@@ -154,8 +154,8 @@ public class DnsPacketTest
                 // compression offsets are read relative to the DNS header and
                 // not to the start of the frame.
                 Assert.That(packet.Answers[0].ResolvedName, Is.EqualTo(Name));
-                Assert.That(packet.Answers[0].Address, Has.Length.EqualTo(16));
-                Assert.That(new Address6(packet.Answers[0].Address!, 0),
+                Assert.That(packet.Answers[0].Address!.Value.Length, Is.EqualTo(16));
+                Assert.That(new Address6(packet.Answers[0].Address!.Value.ToArray(), 0),
                     Is.EqualTo(Address6.Parse("2606:2800:220:1:248:1893:25c8:1946")));
                 Assert.That(packet.Truncated, Is.False);
             });
@@ -223,7 +223,7 @@ public class DnsPacketTest
                 Assert.That(packet.Answers![0].ResolvedName, Is.EqualTo(Name));
                 Assert.That(packet.Answers[0].Type, Is.EqualTo(DnsRecordType.A));
                 Assert.That(packet.Answers[0].TimeToLive, Is.EqualTo(300));
-                Assert.That(packet.Answers[0].Address, Is.EqualTo(new byte[] { 93, 184, 216, 34 }));
+                Assert.That(packet.Answers[0].Address!.Value.ToArray(), Is.EqualTo(new byte[] { 93, 184, 216, 34 }));
             });
         }
 
@@ -244,7 +244,7 @@ public class DnsPacketTest
                 Assert.That(packet.Answers, Has.Count.EqualTo(2));
                 Assert.That(packet.Answers![0].ResolvedName, Is.EqualTo(Name));
                 Assert.That(packet.Answers[1].ResolvedName, Is.EqualTo(Name));
-                Assert.That(packet.Answers[1].Address, Is.EqualTo(new byte[] { 93, 184, 216, 35 }));
+                Assert.That(packet.Answers[1].Address!.Value.ToArray(), Is.EqualTo(new byte[] { 93, 184, 216, 35 }));
             });
         }
 
@@ -279,7 +279,7 @@ public class DnsPacketTest
             {
                 Assert.That(packet.Truncated, Is.True);
                 Assert.That(packet.Answers, Has.Count.EqualTo(1));
-                Assert.That(packet.Answers![0].Address, Is.EqualTo(new byte[] { 93, 184, 216, 34 }));
+                Assert.That(packet.Answers![0].Address!.Value.ToArray(), Is.EqualTo(new byte[] { 93, 184, 216, 34 }));
             });
         }
 

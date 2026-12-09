@@ -33,7 +33,22 @@ internal static class LineEditor
 
             switch (key.Key)
             {
+                case Key.PageUp:
+                    if (!session.IsRemote)
+                    {
+                        session.ScrollPageUp();
+                    }
+                    break;
+
+                case Key.PageDown:
+                    if (!session.IsRemote)
+                    {
+                        session.ScrollPageDown();
+                    }
+                    break;
+
                 case Key.Enter:
+                    session.ShowLatestOutput();
                     session.Write('\n');
                     session.Flush();
                     return line.ToString();
@@ -41,6 +56,7 @@ internal static class LineEditor
                 case Key.Backspace:
                     if (cursor > 0)
                     {
+                        session.ShowLatestOutput();
                         line.Remove(cursor - 1, 1);
                         cursor--;
                         session.MoveCursorLeft();
@@ -52,6 +68,7 @@ internal static class LineEditor
                 case Key.Delete:
                     if (cursor < line.Length)
                     {
+                        session.ShowLatestOutput();
                         line.Remove(cursor, 1);
                         RedrawTail(session, line, cursor);
                         session.Flush();
@@ -61,6 +78,7 @@ internal static class LineEditor
                 case Key.LeftArrow:
                     if (cursor > 0)
                     {
+                        session.ShowLatestOutput();
                         cursor--;
                         session.MoveCursorLeft();
                         session.Flush();
@@ -70,6 +88,7 @@ internal static class LineEditor
                 case Key.RightArrow:
                     if (cursor < line.Length)
                     {
+                        session.ShowLatestOutput();
                         cursor++;
                         session.MoveCursorRight();
                         session.Flush();
@@ -77,6 +96,10 @@ internal static class LineEditor
                     break;
 
                 case Key.Home:
+                    if (cursor > 0)
+                    {
+                        session.ShowLatestOutput();
+                    }
                     while (cursor > 0)
                     {
                         cursor--;
@@ -87,6 +110,10 @@ internal static class LineEditor
                     break;
 
                 case Key.End:
+                    if (cursor < line.Length)
+                    {
+                        session.ShowLatestOutput();
+                    }
                     while (cursor < line.Length)
                     {
                         cursor++;
@@ -99,6 +126,7 @@ internal static class LineEditor
                 default:
                     if (key.KeyChar != '\0')
                     {
+                        session.ShowLatestOutput();
                         Insert(session, line, ref cursor, key.KeyChar);
                         session.Flush();
                     }

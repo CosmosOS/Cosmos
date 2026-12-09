@@ -1,4 +1,4 @@
-﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using Cosmos.Kernel.Core.IO;
 
@@ -271,6 +271,7 @@ public class IPConfig
     /// <returns>The first configured interface's default gateway, or null when no interface is configured.</returns>
     internal static Address? FindRoute(Address destIP)
     {
+        ArgumentNullException.ThrowIfNull(destIP);
         // There is no routing table: every non-local destination leaves
         // through the first configured interface's default gateway.
         return s_configs.Count > 0 ? s_configs[0].Config.DefaultGateway : null;

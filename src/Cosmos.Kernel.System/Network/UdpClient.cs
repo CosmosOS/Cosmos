@@ -168,7 +168,7 @@ public class UdpClient : IDisposable
         ThrowIfDisposed();
 
         Serial.WriteString("[UdpClient] Send to ");
-        Serial.WriteString(dest.ToString());
+        Serial.WriteString((dest.ToString()) ?? string.Empty);
         Serial.WriteString(":");
         Serial.WriteNumber((ulong)destPort);
         Serial.WriteString(" _localPort=");
@@ -183,7 +183,7 @@ public class UdpClient : IDisposable
         }
 
         Serial.WriteString("[UdpClient] Source IP: ");
-        Serial.WriteString(source.ToString());
+        Serial.WriteString((source.ToString()) ?? string.Empty);
         Serial.WriteString("\n");
 
         UdpPacket packet = new(source, dest, (ushort)_localPort, (ushort)destPort, data);

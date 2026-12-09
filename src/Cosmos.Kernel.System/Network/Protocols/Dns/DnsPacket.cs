@@ -154,7 +154,7 @@ public class DnsAnswer
     /// (possibly compressed) name bytes for a CNAME record. <see langword="null"/> on an answer
     /// this packet built rather than parsed: only the parse path fills it in.
     /// </summary>
-    public byte[]? Address { get; internal set; }
+    public ReadOnlyMemory<byte>? Address { get; internal set; }
 
     /// <summary>
     /// The decompressed CNAME target, set only for CNAME records; null for every other record type.
@@ -577,7 +577,7 @@ public class DnsPacketAnswer : DnsPacket
                     return;
                 }
 
-                answer.Address = RawData.AsSpan(index, answer.DataLength).ToArray();
+                answer.Address = new ReadOnlyMemory<byte>(RawData.AsSpan(index, answer.DataLength).ToArray());
 
                 if (answer.Type == DnsRecordType.CNAME)
                 {

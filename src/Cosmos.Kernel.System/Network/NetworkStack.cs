@@ -55,7 +55,7 @@ public static class NetworkStack
         Listen(device);
 
         Serial.WriteString("[NetworkStack] Configured IP ");
-        Serial.WriteString(ipAddress.ToString());
+        Serial.WriteString((ipAddress.ToString()) ?? string.Empty);
         Serial.WriteString(" on device ");
         Serial.WriteString(device.Name);
         Serial.WriteString("\n");

@@ -29,9 +29,8 @@ internal static unsafe partial class GarbageCollector
     /// Pinned objects are not subject to compaction but can still be collected when unreachable.
     /// </summary>
     /// <param name="size">Requested object size in bytes.</param>
-    /// <param name="flags">Allocation flags from the runtime.</param>
     /// <returns>Pointer to the allocated object, or <c>null</c> if allocation fails.</returns>
-    private static GCObject* AllocPinnedObject(nint size, GC_ALLOC_FLAGS flags)
+    private static GCObject* AllocPinnedObject(nint size)
     {
         uint allocSize = Align((uint)size);
         if (allocSize < MinBlockSize)

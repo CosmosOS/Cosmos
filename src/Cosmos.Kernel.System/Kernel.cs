@@ -2,7 +2,7 @@
 
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
-using Cosmos.Kernel.HAL.DriverKit.Engine;
+using Cosmos.Kernel.System.Hosting;
 using Cosmos.Kernel.System.Graphics;
 using CoreGC = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
 
@@ -82,7 +82,7 @@ public abstract partial class Kernel
         // drivers in the manifest, children included, and returns once
         // every one of them has been offered.
         Serial.WriteString("[Kernel] Starting drivers...\n");
-        DriverEngine.Start();
+        new MonolithicDriverHost().Start();
         Serial.WriteString("[Kernel] Calling OnBoot()...\n");
 
         OnBoot();

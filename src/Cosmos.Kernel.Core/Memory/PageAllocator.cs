@@ -406,7 +406,7 @@ internal static unsafe class PageAllocator
         if (usableStart == null || usableSize == 0)
         {
             Serial.WriteString("[PageAllocator] ERROR: No usable memory found in memory map!\n");
-            throw new Exception("No usable memory found in Limine memory map");
+            throw new InvalidOperationException("No usable memory found in Limine memory map");
         }
 
         Serial.WriteString("[PageAllocator] Selected largest usable region:\n");
@@ -476,11 +476,11 @@ internal static unsafe class PageAllocator
         // Sanity checks
         if (s_mRAT < RamStart)
         {
-            throw new Exception("RAT is before heap start - invalid memory layout!");
+            throw new InvalidOperationException("RAT is before heap start - invalid memory layout!");
         }
         if ((ulong)s_mRAT % PageSize != 0)
         {
-            throw new Exception("RAT is not page-aligned!");
+            throw new InvalidOperationException("RAT is not page-aligned!");
         }
 
         // Initialize ALL RAT entries to Empty
@@ -545,7 +545,7 @@ internal static unsafe class PageAllocator
         if (s_mRAT[0] != RatWriteTestValue)
         {
             Serial.WriteString("[PageAllocator] ERROR: RAT is not writable!\n");
-            throw new Exception("RAT memory is not writable!");
+            throw new InvalidOperationException("RAT memory is not writable!");
         }
         s_mRAT[0] = testValue; // Restore
         Serial.WriteString("[PageAllocator] RAT write test passed\n");
@@ -707,7 +707,7 @@ internal static unsafe class PageAllocator
             }
         }
 
-        throw new Exception("Page type not found. Likely RAT is rotten.");
+        throw new InvalidOperationException("Page type not found. Likely RAT is rotten.");
     }
 
     /// <summary>

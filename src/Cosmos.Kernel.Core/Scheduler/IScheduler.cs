@@ -170,7 +170,7 @@ public interface IScheduler
     /// on a fixed schedule: keep it allocation-free.
     /// </summary>
     /// <param name="cpuState">CPU being ticked.</param>
-    /// <param name="current">Thread running on it.</param>
+    /// <param name="current">Current thread, or null before an initial thread is running.</param>
     /// <param name="elapsedNs">
     /// The timer's configured period in nanoseconds, not a measurement of
     /// how long the thread actually ran. Charging it to
@@ -181,7 +181,7 @@ public interface IScheduler
     /// <see langword="true"/> to request a reschedule, which runs
     /// <see cref="PickNext"/> before this interrupt returns.
     /// </returns>
-    bool OnTick(PerCpuState cpuState, SchedulerThread current, ulong elapsedNs);
+    bool OnTick(PerCpuState cpuState, SchedulerThread? current, ulong elapsedNs);
 
     // ========== Load Balancing ==========
 

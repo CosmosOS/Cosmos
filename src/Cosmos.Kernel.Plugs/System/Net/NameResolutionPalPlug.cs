@@ -49,7 +49,9 @@ public static class NameResolutionPalPlug
         addresses = [];
 
         // Documented behaviour: an empty name means the local host.
-        hostName = name.Length == 0 ? DnsConfig.HostName : name;
+        string lookupName = name.Length == 0 ? DnsConfig.HostName : name;
+        // GetHostAddresses asks only for addresses; a canonical name is not required.
+        hostName = justAddresses ? null : lookupName;
 
         if (addressFamily is not (AddressFamily.Unspecified or AddressFamily.InterNetwork))
         {
@@ -59,7 +61,7 @@ public static class NameResolutionPalPlug
             return SocketError.AddressFamilyNotSupported;
         }
 
-        if (TryGetCached(hostName, out IPAddress[] cached))
+        if (TryGetCached(lookupName, out IPAddress[] cached))
         {
             addresses = cached;
             return SocketError.Success;
@@ -74,7 +76,7 @@ public static class NameResolutionPalPlug
         List<Address>? resolved;
         try
         {
-            resolved = Resolve(hostName);
+            resolved = Resolve(lookupName);
         }
         catch (InvalidOperationException)
         {
@@ -93,7 +95,7 @@ public static class NameResolutionPalPlug
             return SocketError.HostNotFound;
         }
 
-        Remember(hostName, addresses);
+        Remember(lookupName, addresses);
         return SocketError.Success;
     }
 
@@ -142,6 +144,8 @@ public static class NameResolutionPalPlug
     [PlugMember]
     public static string? TryGetNameInfo(IPAddress addr, out SocketError socketError, out int nativeErrorCode)
     {
+        ArgumentNullException.ThrowIfNull(addr);
+
         // A reverse lookup is a PTR query against in-addr.arpa, which the
         // Cosmos resolver does not send. Report the failure rather than
         // inventing a name for the address.

@@ -18,7 +18,10 @@ public sealed class SyntheticAccess
     private readonly int _windowBytes;
 
     /// <summary>The bytes the test attached.</summary>
-    public byte[] Data { get; }
+    private readonly byte[] _data;
+
+    /// <summary>Writable view of the test data; shares the original backing bytes.</summary>
+    public Span<byte> Data => _data;
 
     /// <summary>True when the device has a register window (resource 0).</summary>
     public bool HasWindow => _page is not null;
@@ -39,7 +42,7 @@ public sealed class SyntheticAccess
 
     internal SyntheticAccess(byte[] data, SyntheticPage? page, int windowBytes)
     {
-        Data = data;
+        _data = data ?? throw new ArgumentNullException(nameof(data));
         _page = page;
         _windowBytes = windowBytes;
     }

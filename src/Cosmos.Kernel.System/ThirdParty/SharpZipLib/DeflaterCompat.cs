@@ -33,7 +33,7 @@ namespace ICSharpCode.SharpZipLib.Zip.Compression
             return (short)((s_bit4Reverse[toReverse & 0xF] << 12) |
                            (s_bit4Reverse[(toReverse >> 4) & 0xF] << 8) |
                            (s_bit4Reverse[(toReverse >> 8) & 0xF] << 4) |
-                           s_bit4Reverse[toReverse >> 12]);
+                           (ushort)s_bit4Reverse[(toReverse >> 12) & 0xF]);
         }
     }
 }

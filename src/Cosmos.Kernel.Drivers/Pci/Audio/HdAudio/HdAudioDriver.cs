@@ -175,7 +175,11 @@ public sealed class HdAudioDriver : Driver
         //    engine's own position, so a controller whose line the platform
         //    cannot route still plays.
         bool hasLine = binding.Node.Interrupts.Count > LineInterruptIndex
-            && binding.TryRequestInterrupt(binding.Node.Interrupts[LineInterruptIndex], state.OnInterrupt, out _);
+            // The framework supplies an interrupt context, but this device only
+            // needs its own status register. Adapt at registration time so the
+            // inner handler has no unused parameters or per-interrupt allocation.
+            && binding.TryRequestInterrupt(binding.Node.Interrupts[LineInterruptIndex],
+                _ => state.OnInterrupt(), out _);
         if (hasLine)
         {
             // Only the stream's own cause is routed. The controller cause

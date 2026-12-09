@@ -263,7 +263,7 @@ internal class StrideScheduler : IScheduler
     // Debug counter for OnTick logging
     private static uint s_onTickLogCount;
 
-    public bool OnTick(PerCpuState cpuState, SchedulerThread current, ulong elapsedNs)
+    public bool OnTick(PerCpuState cpuState, SchedulerThread? current, ulong elapsedNs)
     {
         s_onTickLogCount++;
 

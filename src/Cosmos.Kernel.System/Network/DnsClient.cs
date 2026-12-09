@@ -177,13 +177,16 @@ public sealed class DnsClient : UdpClient
                 continue;
             }
 
-            if (record.Type == DnsRecordType.A && record.Address is { Length: 4 })
+            // DNS record bytes are a nullable, read-only memory view. Matching
+            // its length unwraps the nullable value, and the address classes
+            // accept the payload directly as a span without a temporary array.
+            if (record.Type == DnsRecordType.A && record.Address is { Length: 4 } ipv4Data)
             {
-                results.Add(new Address4(record.Address, 0));
+                results.Add(new Address4(ipv4Data.Span));
             }
-            else if (record.Type == DnsRecordType.AAAA && record.Address is { Length: 16 })
+            else if (record.Type == DnsRecordType.AAAA && record.Address is { Length: 16 } ipv6Data)
             {
-                results.Add(new Address6(record.Address, 0));
+                results.Add(new Address6(ipv6Data.Span));
             }
         }
 

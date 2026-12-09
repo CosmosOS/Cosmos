@@ -20,7 +20,7 @@
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.OnThreadMigrate(Cosmos.Kernel.Core.Scheduler.SchedulerThread! thread, Cosmos.Kernel.Core.Scheduler.PerCpuState! fromState, Cosmos.Kernel.Core.Scheduler.PerCpuState! toState) -> void
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.OnThreadReady(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState, Cosmos.Kernel.Core.Scheduler.SchedulerThread! thread) -> void
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.OnThreadYield(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState, Cosmos.Kernel.Core.Scheduler.SchedulerThread! thread) -> void
-[COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.OnTick(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState, Cosmos.Kernel.Core.Scheduler.SchedulerThread! current, ulong elapsedNs) -> bool
+[COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.OnTick(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState, Cosmos.Kernel.Core.Scheduler.SchedulerThread? current, ulong elapsedNs) -> bool
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.PickNext(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState) -> Cosmos.Kernel.Core.Scheduler.SchedulerThread?
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.SelectCpu(Cosmos.Kernel.Core.Scheduler.SchedulerThread! thread, uint currentCpu, uint cpuCount) -> uint
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.IScheduler.SetPriority(Cosmos.Kernel.Core.Scheduler.PerCpuState! cpuState, Cosmos.Kernel.Core.Scheduler.SchedulerThread! thread, long priority) -> void

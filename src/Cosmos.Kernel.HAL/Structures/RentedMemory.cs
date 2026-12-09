@@ -9,18 +9,19 @@ namespace Cosmos.Kernel.HAL.Structures;
 /// <typeparam name="T"></typeparam>
 public struct RentedMemory<T> : IDisposable
 {
-    private T[] _data;
+    private T[]? _data;
 
     internal RentedMemory(T[] data, int index, int size)
     {
         _data = data;
-        Memory = new Memory<T>(_data, index, size);
+        Memory = new Memory<T>(data, index, size);
     }
 
     internal RentedMemory(int size)
     {
-        _data = ArrayPool<T>.Shared.Rent(size);
-        Memory = new Memory<T>(_data, 0, size);
+        T[] data = ArrayPool<T>.Shared.Rent(size);
+        _data = data;
+        Memory = new Memory<T>(data, 0, size);
     }
 
     /// <summary>
@@ -31,7 +32,14 @@ public struct RentedMemory<T> : IDisposable
     /// </summary>
     public void Dispose()
     {
-        ArrayPool<T>.Shared.Return(_data);
+        T[]? data = _data;
+        if (data is null)
+        {
+            return; // Disposed or default-initialized; never return the same array twice.
+        }
+
         _data = null;
+        Memory = Memory<T>.Empty;
+        ArrayPool<T>.Shared.Return(data);
     }
 }

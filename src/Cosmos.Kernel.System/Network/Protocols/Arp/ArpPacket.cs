@@ -119,7 +119,7 @@ public class ArpPacket : EthernetPacket
                 if (NetworkStack.AddressMap.TryGetValue(arpRequest.TargetIP, out INetworkDevice? nic))
                 {
                     Serial.WriteString("[ARP] Request received from ");
-                    Serial.WriteString(arpRequest.SenderIP.ToString());
+                    Serial.WriteString((arpRequest.SenderIP.ToString()) ?? string.Empty);
                     Serial.WriteString("\n");
 
                     MacAddress nicMac = new(nic.MacAddress);
@@ -142,7 +142,7 @@ public class ArpPacket : EthernetPacket
             {
                 ArpReplyEthernet arpReply = new(packetData);
                 Serial.WriteString("[ARP] Reply received from ");
-                Serial.WriteString(arpReply.SenderIP.ToString());
+                Serial.WriteString((arpReply.SenderIP.ToString()) ?? string.Empty);
                 Serial.WriteString("\n");
                 ArpCache.Update(arpReply.SenderIP, arpReply.SenderMac);
             }

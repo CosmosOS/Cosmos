@@ -1303,7 +1303,7 @@ public class Canvas
 
         int height = font.Height;
         int width = font.Width;
-        byte[] data = font.Data;
+        ReadOnlySpan<byte> data = font.Data;
         int bytesPerRow = (width + 7) / 8;
         int p = height * bytesPerRow * (byte)c;
 

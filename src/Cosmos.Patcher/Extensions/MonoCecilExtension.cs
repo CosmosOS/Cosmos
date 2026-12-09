@@ -1,4 +1,4 @@
-﻿#if (UNITY_2017_1_OR_NEWER && UNITY_EDITOR) || !UNITY_2017_1_OR_NEWER
+#if (UNITY_2017_1_OR_NEWER && UNITY_EDITOR) || !UNITY_2017_1_OR_NEWER
 using Cosmos.Patcher.Logging;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -22,37 +22,37 @@ public static class MonoCecilExtensions
         /// <summary>
         /// A collection of CustomAttribute objects that have been updated.
         /// </summary>
-        public readonly Collection<CustomAttribute> updatedAttributes = [];
+        public Collection<CustomAttribute> updatedAttributes { get; } = [];
 
         /// <summary>
         /// A collection of InterfaceImplementation objects that have been updated.
         /// </summary>
-        public readonly Collection<InterfaceImplementation> updatedInterfaces = [];
+        public Collection<InterfaceImplementation> updatedInterfaces { get; } = [];
 
         /// <summary>
         /// A collection of FieldDefinition objects that have been updated.
         /// </summary>
-        public readonly Collection<FieldDefinition> updatedFields = [];
+        public Collection<FieldDefinition> updatedFields { get; } = [];
 
         /// <summary>
         /// A collection of PropertyDefinition objects that have been updated.
         /// </summary>
-        public readonly Collection<PropertyDefinition> updatedProperties = [];
+        public Collection<PropertyDefinition> updatedProperties { get; } = [];
 
         /// <summary>
         /// A collection of MethodDefinition objects that have been updated.
         /// </summary>
-        public readonly Collection<MethodDefinition> updatedMethods = [];
+        public Collection<MethodDefinition> updatedMethods { get; } = [];
 
         /// <summary>
         /// A collection of source TypeDefinition objects that are being merged.
         /// </summary>
-        public readonly Collection<TypeDefinition> srcTypes = [];
+        public Collection<TypeDefinition> srcTypes { get; } = [];
 
         /// <summary>
         /// A collection of destination TypeDefinition objects where source objects are merged into.
         /// </summary>
-        public readonly Collection<TypeDefinition> destTypes = [];
+        public Collection<TypeDefinition> destTypes { get; } = [];
     }
 
     /// <summary>
@@ -87,8 +87,14 @@ public static class MonoCecilExtensions
             resolver.AddSearchDirectory(directory);
         }
 
-        resolver.AddSearchDirectory(Path.GetDirectoryName(typeof(int).Assembly.Location));
-        resolver.AddSearchDirectory(Path.Combine(Path.GetDirectoryName(typeof(int).Assembly.Location), "Facades"));
+        // Assembly.Location can be empty for single-file or NativeAOT tools.
+        // Do not ask Cecil to search an invalid directory in that case.
+        string? coreLibraryDirectory = Path.GetDirectoryName(typeof(int).Assembly.Location);
+        if (!string.IsNullOrWhiteSpace(coreLibraryDirectory))
+        {
+            resolver.AddSearchDirectory(coreLibraryDirectory);
+            resolver.AddSearchDirectory(Path.Combine(coreLibraryDirectory, "Facades"));
+        }
 
         // Read and return the assembly using the provided location and reader parameters.
         return AssemblyDefinition.ReadAssembly(location,
@@ -113,7 +119,7 @@ public static class MonoCecilExtensions
     /// <param name="assembly">The assembly where the type is located.</param>
     /// <param name="typeSignature">The full or simple name of the type.</param>
     /// <returns>The TypeDefinition object of the found type. Null if not found.</returns>
-    public static TypeDefinition FindType(this AssemblyDefinition assembly, string typeSignature) =>
+    public static TypeDefinition? FindType(this AssemblyDefinition assembly, string typeSignature) =>
         // Return the first type that matches the provided type signature.
         assembly.MainModule.Types.FirstOrDefault(type => type.FullName == typeSignature || type.Name == typeSignature);
 
@@ -123,7 +129,7 @@ public static class MonoCecilExtensions
     /// <param name="assembly">The assembly where the type is located.</param>
     /// <param name="type">The type to locate.</param>
     /// <returns>The TypeDefinition object of the found type. Null if not found.</returns>
-    public static TypeDefinition FindType(this AssemblyDefinition assembly, Type type) =>
+    public static TypeDefinition? FindType(this AssemblyDefinition assembly, Type type) =>
         // Return the first type that matches the provided type signature.
         assembly.MainModule.Types.FirstOrDefault(_type => _type.FullName == type.FullName || _type.Name == type.Name);
 
@@ -133,7 +139,7 @@ public static class MonoCecilExtensions
     /// <param name="type">The type where the field is located.</param>
     /// <param name="fieldSignature">The full or simple name of the field.</param>
     /// <returns>The FieldDefinition object of the found field. Null if not found.</returns>
-    public static FieldDefinition FindField(this TypeDefinition type, string fieldSignature) =>
+    public static FieldDefinition? FindField(this TypeDefinition type, string fieldSignature) =>
         // Return the first field that matches the provided field signature.
         type.Fields.FirstOrDefault(m => m.FullName == fieldSignature || m.Name == fieldSignature);
 
@@ -143,7 +149,7 @@ public static class MonoCecilExtensions
     /// <param name="type">The type where the method is located.</param>
     /// <param name="methodSignature">The full or simple name of the method.</param>
     /// <returns>The MethodDefinition object of the found method. Null if not found.</returns>
-    public static MethodDefinition FindMethod(this TypeDefinition type, string methodSignature) =>
+    public static MethodDefinition? FindMethod(this TypeDefinition type, string methodSignature) =>
         // The function checks each method in the type's Methods collection,
         // and returns the first method whose full name or simple name matches the provided method signature.
         type.Methods.FirstOrDefault(m => m.FullName == methodSignature || m.Name == methodSignature);
@@ -201,7 +207,12 @@ public static class MonoCecilExtensions
         }
         else
         {
-            assembly.FindType(src.DeclaringType.FullName).NestedTypes.Add(dest);
+            // A missing parent is a corrupt merge input, not a null reference
+            // to discover later while writing the patched assembly.
+            string parentName = src.DeclaringType.FullName;
+            TypeDefinition parent = assembly.FindType(parentName)
+                ?? throw new InvalidOperationException($"Cannot add nested type '{src.FullName}': parent '{parentName}' is missing.");
+            parent.NestedTypes.Add(dest);
         }
 
         // Set the base type of the new type to match the base type of the source type
@@ -319,7 +330,7 @@ public static class MonoCecilExtensions
                         // Check if callIndex is within valid range
                         if (callIndex < 0 || callIndex >= trimmedClonedInstructions.Count)
                         {
-                            throw new Exception("Invalid Call Instruction Index in cloned method.");
+                            throw new InvalidOperationException("Invalid Call Instruction Index in cloned method.");
                         }
 
                         // Remove starting instructions
@@ -358,7 +369,7 @@ public static class MonoCecilExtensions
                         // Check if trimIndex is within valid range
                         if (trimIndex < 0 || trimIndex >= trimmedClonedInstructions.Count)
                         {
-                            throw new Exception("Invalid trim index in cloned method.");
+                            throw new InvalidOperationException("Invalid trim index in cloned method.");
                         }
 
                         // Remove instructions after leave.s (inclusive)
@@ -1542,7 +1553,12 @@ public static class MonoCecilExtensions
         if (instruction.OpCode == OpCodes.Isinst || instruction.OpCode == OpCodes.Castclass)
         {
             // Get the type to which the conversion is being made
-            TypeReference? typeConversionType = instruction.Operand as TypeReference;
+            if (instruction.Operand is not TypeReference typeConversionType)
+            {
+                // Invalid or unexpected Cecil operand: never optimise a cast
+                // unless we can prove what type it converts to.
+                return false;
+            }
             // Initialize stack balance. This will help to determine the net stack effect of the instructions
             int stackBalance = 0;
             // Move to the previous instruction

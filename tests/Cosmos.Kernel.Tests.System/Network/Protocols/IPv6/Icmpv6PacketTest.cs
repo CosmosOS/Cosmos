@@ -146,7 +146,7 @@ public class Icmpv6PacketTest
         public void GivenNoOption_SourceLinkLayerAddressIsNull()
         {
             NeighborSolicitation built = new(s_guestLinkLocal, s_gateway, s_guestMac);
-            byte[] frame = built.RawData.AsSpan(0, IPv6Packet.PayloadOffset + NdpPacket.MinimumLength).ToArray();
+            byte[] frame = built.GetRawData().AsSpan(0, IPv6Packet.PayloadOffset + NdpPacket.MinimumLength).ToArray();
             frame[18] = 0;
             frame[19] = NdpPacket.MinimumLength;
 
@@ -169,7 +169,7 @@ public class Icmpv6PacketTest
                 Assert.That(advertisement.DestinationIP, Is.EqualTo(s_peerLinkLocal));
                 Assert.That(advertisement.HopLimit, Is.EqualTo(255));
                 Assert.That(advertisement.IcmpType, Is.EqualTo(136));
-                Assert.That(advertisement.RawData[IPv6Packet.PayloadOffset + 4], Is.EqualTo(0x60));
+                Assert.That(advertisement.GetRawData()[IPv6Packet.PayloadOffset + 4], Is.EqualTo(0x60));
                 Assert.That(advertisement.IsSolicited, Is.True);
                 Assert.That(advertisement.Target, Is.EqualTo(s_guestLinkLocal));
                 Assert.That(advertisement.TargetLinkLayerAddress, Is.EqualTo(s_guestMac));

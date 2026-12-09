@@ -476,3 +476,6 @@ global.json
 
 # The audio disk image `cosmos run --audio` builds for the DevKernel.
 disk-audio.img
+
+# Build transcripts are local diagnostics, not source.
+/Logs/

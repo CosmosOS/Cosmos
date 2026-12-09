@@ -35,6 +35,11 @@ public static class IPAddressPlug
     [PlugMember(".ctor")]
     public static void Ctor(IPAddress aThis, ReadOnlySpan<byte> address, long scopeId)
     {
+        if (scopeId != 0)
+        {
+            throw new NotSupportedException("IPv6 address scope identifiers are not yet supported by the IPv4-only address plug.");
+        }
+
         Ctor(aThis, address.ToArray());
     }
 
@@ -48,8 +53,7 @@ public static class IPAddressPlug
         }
         else if (address.Length == IPv6AddressBytes)
         {
-            // IPv6 not fully supported yet
-            _addresses[id] = 0;
+            throw new NotSupportedException("IPv6 addresses cannot be represented by this IPv4-only plug.");
         }
         else
         {
@@ -61,6 +65,11 @@ public static class IPAddressPlug
     [PlugMember("get_AddressFamily")]
     public static AddressFamily get_AddressFamily(IPAddress aThis)
     {
+        if (!_addresses.ContainsKey(GetId(aThis)))
+        {
+            throw new InvalidOperationException("IPAddress has no initialized address bytes.");
+        }
+
         return AddressFamily.InterNetwork;
     }
 

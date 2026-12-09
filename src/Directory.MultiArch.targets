@@ -30,6 +30,11 @@
   <!-- Static inclusion of staged files - evaluated at project load time -->
   <!-- These files exist from previous build/staging -->
   <ItemGroup Condition="'$(IsMultiArchPackage)' == 'true'">
+    <!-- NuGet's empty lib marker establishes net10.0 compatibility without
+         pretending an x64 or ARM64 DLL is architecture-neutral. The build
+         props below supply the real RID-specific reference. -->
+    <None Include="$(MSBuildThisFileDirectory)NuGet.Empty._" Pack="true"
+          PackagePath="lib/net10.0/_._" />
     <None Include="$(MultiArchStagingBase)build/$(PackageId).props"
           Condition="Exists('$(MultiArchStagingBase)build/$(PackageId).props')">
       <Pack>true</Pack>

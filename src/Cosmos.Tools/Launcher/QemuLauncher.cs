@@ -15,6 +15,9 @@ public sealed class QemuLaunchOptions
     public required string Architecture { get; init; }
     public required string IsoPath { get; init; }
     public int MemoryMb { get; init; } = DefaultMemoryMb;
+
+    /// <summary>Number of virtual CPUs exposed to the guest. Defaults to four on x64 and ARM64.</summary>
+    public int CpuCount { get; init; } = 4;
     public bool Headless { get; init; }
     public bool Debug { get; init; }
     /// <summary>If null, serial goes to stdio (interactive CLI). Otherwise, to this file path (test runner).</summary>
@@ -485,6 +488,12 @@ public static class QemuLauncher
             args.Append($"-L \"{shareQemu}\" ");
         }
 
+        if (options.CpuCount is < 1 or > 256)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options.CpuCount),
+                "QEMU virtual CPU count must be between 1 and 256.");
+        }
+
         RejectQuotes(options.IsoPath, "ISO path");
         if (options.SerialOutputFile is not null)
         {
@@ -591,7 +600,7 @@ public static class QemuLauncher
         {
             args.Append(" -enable-kvm");
         }
-        args.Append($" -cpu {cpu} -m {options.MemoryMb}M");
+        args.Append($" -cpu {cpu} -smp {options.CpuCount} -m {options.MemoryMb}M");
         // Explicit CD drive with bootindex=0 so SeaBIOS picks the ISO over
         // any attached HDDs whose 0xAA55 MBR signature would otherwise
         // satisfy the BIOS and hang when their boot code is empty (the case
@@ -629,7 +638,7 @@ public static class QemuLauncher
             ? "cortex-a72"
             : options.CpuModel.Trim();
         ValidateOptionToken(cpu, "cpu model");
-        args.Append($" -cpu {cpu} -m {options.MemoryMb}M");
+        args.Append($" -cpu {cpu} -smp {options.CpuCount} -m {options.MemoryMb}M");
         args.Append(" -bios edk2-aarch64-code.fd");
         // The ISO goes through a virtio-scsi controller, not -cdrom: the virt
         // machine attaches -cdrom as a virtio-blk-pci function, which the

@@ -367,7 +367,7 @@ public static class KeyboardManager
 
         if (KeyRouter is not null)
         {
-            return SessionManager.RequireCurrent().TryPeekKey(out KeyEvent? routed)
+            return SessionManager.RequireCurrent().TryPeekKey(out KeyEvent? routed) && routed is not null
                 ? routed
                 : throw new InvalidOperationException("No key is waiting.");
         }
@@ -376,7 +376,7 @@ public static class KeyboardManager
 
         using (InternalCpu.DisableInterruptsScope())
         {
-            if (s_queuedKeys.Peek(out KeyEvent? o))
+            if (s_queuedKeys.Peek(out KeyEvent? o) && o is not null)
             {
                 return o;
             }
@@ -432,7 +432,7 @@ public static class KeyboardManager
         // what makes the read safe against the interrupt that fills the queue.
         using (InternalCpu.DisableInterruptsScope())
         {
-            if (s_queuedKeys is not null && s_queuedKeys.Pop(out KeyEvent? pending))
+            if (s_queuedKeys is not null && s_queuedKeys.Pop(out KeyEvent? pending) && pending is not null)
             {
                 key = pending;
                 return true;
@@ -471,7 +471,7 @@ public static class KeyboardManager
             // for the very interrupt this scope masks.
             using (InternalCpu.DisableInterruptsScope())
             {
-                if (s_queuedKeys.Pop(out KeyEvent? key))
+                if (s_queuedKeys.Pop(out KeyEvent? key) && key is not null)
                 {
                     return key;
                 }

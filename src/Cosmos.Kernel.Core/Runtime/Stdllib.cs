@@ -2,6 +2,7 @@ using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Memory;
+using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 using Internal.Runtime;
 
@@ -17,13 +18,20 @@ namespace System
             Optimized
         }
 
-        internal sealed class RuntimeExportAttribute(string entry) : Attribute
+        internal sealed class RuntimeExportAttribute : Attribute
         {
+            // The ILC reads the export name from the constructor argument metadata.
+            public string EntryPoint { get; }
+
+            public RuntimeExportAttribute(string entry)
+            {
+                EntryPoint = entry;
+            }
         }
 
         internal sealed class RuntimeImportAttribute : Attribute
         {
-            public string DllName { get; }
+            public string? DllName { get; }
             public string EntryPoint { get; }
 
             public RuntimeImportAttribute(string entry)
@@ -165,7 +173,10 @@ namespace Cosmos.Kernel.Core.Runtime
         [RuntimeExport("RhGetProcessCpuCount")]
         internal static int RhGetProcessCpuCount()
         {
-            return 1;
+            // Before scheduler discovery there is only the bootstrap CPU;
+            // afterwards CoreLib sees the cores that Cosmos actually initialized.
+            uint online = SchedulerManager.CpuCount;
+            return online == 0 ? 1 : (int)online;
         }
 
         /// <summary>
@@ -336,24 +347,36 @@ namespace Cosmos.Kernel.Core.Runtime
             MemoryOp.MemMove(dest, src, (int)len);
         }
 
-        // NativeRuntimeEventSource stubs for event tracing
+        // Store actual NativeAOT synchronization diagnostics in a fixed-size
+        // in-memory ring. These exported ABI signatures must not be shortened.
         [RuntimeExport("NativeRuntimeEventSource_LogContentionLockCreated")]
-        internal static void NativeRuntimeEventSource_LogContentionLockCreated(IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel) { }
+        internal static void NativeRuntimeEventSource_LogContentionLockCreated(IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel)
+            => NativeRuntimeEventTelemetry.Record(NativeRuntimeEventKind.ContentionLockCreated,
+                0, lockID, declaringTypeID, methodName, lockLevel);
 
         [RuntimeExport("NativeRuntimeEventSource_LogContentionStart")]
-        internal static void NativeRuntimeEventSource_LogContentionStart(int id, IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel) { }
+        internal static void NativeRuntimeEventSource_LogContentionStart(int id, IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel)
+            => NativeRuntimeEventTelemetry.Record(NativeRuntimeEventKind.ContentionStart,
+                id, lockID, declaringTypeID, methodName, lockLevel);
 
         [RuntimeExport("NativeRuntimeEventSource_LogContentionStop")]
-        internal static void NativeRuntimeEventSource_LogContentionStop(int id, IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel) { }
+        internal static void NativeRuntimeEventSource_LogContentionStop(int id, IntPtr lockID, IntPtr declaringTypeID, string methodName, int lockLevel)
+            => NativeRuntimeEventTelemetry.Record(NativeRuntimeEventKind.ContentionStop,
+                id, lockID, declaringTypeID, methodName, lockLevel);
 
         [RuntimeExport("NativeRuntimeEventSource_LogWaitHandleWaitStart")]
-        internal static void NativeRuntimeEventSource_LogWaitHandleWaitStart(int id, IntPtr handle) { }
+        internal static void NativeRuntimeEventSource_LogWaitHandleWaitStart(int id, IntPtr handle)
+            => NativeRuntimeEventTelemetry.Record(NativeRuntimeEventKind.WaitHandleStart,
+                id, handle, IntPtr.Zero, null, 0);
 
         [RuntimeExport("NativeRuntimeEventSource_LogWaitHandleWaitStop")]
-        internal static void NativeRuntimeEventSource_LogWaitHandleWaitStop(int id, IntPtr handle) { }
+        internal static void NativeRuntimeEventSource_LogWaitHandleWaitStop(int id, IntPtr handle)
+            => NativeRuntimeEventTelemetry.Record(NativeRuntimeEventKind.WaitHandleStop,
+                id, handle, IntPtr.Zero, null, 0);
 
         [RuntimeExport("NativeRuntimeEventSource_LogThreadPoolMinMaxThreads")]
-        internal static void NativeRuntimeEventSource_LogThreadPoolMinMaxThreads(int workerMin, int workerMax, int ioMin, int ioMax) { }
+        internal static void NativeRuntimeEventSource_LogThreadPoolMinMaxThreads(int workerMin, int workerMax, int ioMin, int ioMax)
+            => NativeRuntimeEventTelemetry.RecordThreadPool(workerMin, workerMax, ioMin, ioMax);
 
     }
 }

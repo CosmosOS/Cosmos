@@ -332,7 +332,7 @@ static Cosmos.Kernel.HAL.Devices.Network.MacAddress.None.get -> Cosmos.Kernel.HA
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Ps2.Ps2Port.Auxiliary = 2 -> Cosmos.Kernel.HAL.DriverKit.Buses.Ps2.Ps2Port
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Ps2.Ps2Port.Keyboard = 1 -> Cosmos.Kernel.HAL.DriverKit.Buses.Ps2.Ps2Port
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticAccess
-[COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticAccess.Data.get -> byte[]!
+[COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticAccess.Data.get -> System.Span<byte>
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticAccess.HasWindow.get -> bool
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticAccess.Window.get -> System.Span<byte>
 [COSMOS0003]Cosmos.Kernel.HAL.DriverKit.Buses.Synthetic.SyntheticBus

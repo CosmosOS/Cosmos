@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Managed, architecture-neutral interfaces: no HAL, bootloader or driver dependencies. -->
+    <PackageId>Cosmos.Kernel.Contracts</PackageId>
+    <Title>Cosmos Kernel Contracts</Title>
+    <Description>Kernel-neutral contracts for future monolithic and isolated service hosts.</Description>
+    <PackageTags>cosmos;kernel;contracts;multikernel</PackageTags>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

@@ -1,3 +1,4 @@
+using Cosmos.BCL.Time;
 using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.System;
 #if ARCH_ARM64
@@ -15,8 +16,6 @@ namespace Cosmos.Kernel.Plugs.System;
 [Plug(typeof(DateTime))]
 public static partial class DateTimePlug
 {
-    private static readonly DateTime s_epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-
     /// <summary>
     /// Returns the current time as DateTime ticks from the platform RTC.
     /// </summary>
@@ -42,7 +41,7 @@ public static partial class DateTimePlug
     public static DateTime get_UtcNow()
     {
         long ticks = GetCurrentTicks();
-        return ticks > 0 ? new DateTime(ticks, DateTimeKind.Utc) : s_epoch;
+        return DateTimeConversion.UtcFromTicks(ticks);
     }
 
     /// <summary>
@@ -53,7 +52,7 @@ public static partial class DateTimePlug
     public static DateTime get_Now()
     {
         long ticks = GetCurrentTicks();
-        return ticks > 0 ? new DateTime(ticks, DateTimeKind.Local) : new DateTime(s_epoch.Ticks, DateTimeKind.Local);
+        return DateTimeConversion.LocalFromTicks(ticks);
     }
 
     /// <summary>Gets the current date (time component is 00:00:00).</summary>

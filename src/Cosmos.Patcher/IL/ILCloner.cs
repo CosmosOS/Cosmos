@@ -26,7 +26,7 @@ public static class ILCloner
         foreach (Instruction instruction in sourceMethod.Body.Instructions)
         {
             Instruction clone = instruction.Clone();
-            clone.Operand = RemapOperand(instruction.Operand, sourceMethod, targetMethod, isInstancePlug);
+            clone.Operand = RemapOperand(instruction.Operand, targetMethod, isInstancePlug);
             processor.Append(clone);
             instructionMap[instruction] = clone;
         }
@@ -37,7 +37,7 @@ public static class ILCloner
     /// <summary>
     /// Remaps an instruction operand to the target method's context.
     /// </summary>
-    private static object? RemapOperand(object? operand, MethodDefinition sourceMethod, MethodDefinition targetMethod, bool isInstancePlug)
+    private static object? RemapOperand(object? operand, MethodDefinition targetMethod, bool isInstancePlug)
     {
         return operand switch
         {
@@ -45,7 +45,7 @@ public static class ILCloner
             FieldReference f => TypeImporter.SafeImportField(targetMethod.Module, f),
             TypeReference t => TypeImporter.SafeImportType(targetMethod.Module, t),
             MemberReference mr => targetMethod.Module.ImportReference(mr),
-            ParameterDefinition p => RemapParameter(p, sourceMethod, targetMethod, isInstancePlug),
+            ParameterDefinition p => RemapParameter(p, targetMethod, isInstancePlug),
             _ => operand
         };
     }
@@ -81,8 +81,7 @@ public static class ILCloner
     /// - plug param[0] (aThis) maps to target's implicit 'this' (arg 0, not a parameter)
     /// - plug param[N] (N > 0) maps to target param[N-1]
     /// </summary>
-    private static object RemapParameter(ParameterDefinition plugParam, MethodDefinition plugMethod,
-        MethodDefinition targetMethod, bool isInstancePlug)
+    private static object RemapParameter(ParameterDefinition plugParam, MethodDefinition targetMethod, bool isInstancePlug)
     {
         int plugIndex = plugParam.Index;
 
@@ -142,23 +141,29 @@ public static class ILCloner
             return;
         }
 
+        // Clone endpoints using the *same* mapping used to clone IL. Index-based
+        // lookup is unsafe for null end markers and can silently point to an
+        // unrelated instruction if the destination method has been modified.
+        Instruction RequireMapped(Instruction original, string endpoint)
+        {
+            if (!instructionMap.TryGetValue(original, out Instruction? mapped))
+            {
+                throw new InvalidOperationException($"Exception-handler {endpoint} is not present in the cloned IL instruction map.");
+            }
+
+            return mapped;
+        }
+
         foreach (ExceptionHandler handler in sourceMethod.Body.ExceptionHandlers)
         {
-            var newHandler = new ExceptionHandler(handler.HandlerType);
-
-            int tryStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryStart);
-            int tryEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryEnd);
-            int handlerStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerStart);
-
-            newHandler.TryStart = targetMethod.Body.Instructions[tryStartIndex];
-            newHandler.TryEnd = targetMethod.Body.Instructions[tryEndIndex];
-            newHandler.HandlerStart = targetMethod.Body.Instructions[handlerStartIndex];
-
-            if (handler.HandlerEnd != null)
+            var newHandler = new ExceptionHandler(handler.HandlerType)
             {
-                int handlerEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerEnd);
-                newHandler.HandlerEnd = targetMethod.Body.Instructions[handlerEndIndex];
-            }
+                TryStart = RequireMapped(handler.TryStart, nameof(handler.TryStart)),
+                HandlerStart = RequireMapped(handler.HandlerStart, nameof(handler.HandlerStart)),
+                // Cecil uses a null TryEnd/HandlerEnd to mean end-of-method.
+                TryEnd = handler.TryEnd is null ? null : RequireMapped(handler.TryEnd, nameof(handler.TryEnd)),
+                HandlerEnd = handler.HandlerEnd is null ? null : RequireMapped(handler.HandlerEnd, nameof(handler.HandlerEnd)),
+            };
 
             if (handler.CatchType != null)
             {
@@ -167,8 +172,7 @@ public static class ILCloner
 
             if (handler.FilterStart != null)
             {
-                int filterStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.FilterStart);
-                newHandler.FilterStart = targetMethod.Body.Instructions[filterStartIndex];
+                newHandler.FilterStart = RequireMapped(handler.FilterStart, nameof(handler.FilterStart));
             }
 
             targetMethod.Body.ExceptionHandlers.Add(newHandler);

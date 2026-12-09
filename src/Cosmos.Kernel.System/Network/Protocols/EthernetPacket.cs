@@ -29,7 +29,13 @@ public class EthernetPacket
     /// not track direct writes, and checksums computed at construction are
     /// not recomputed.
     /// </summary>
-    public byte[] RawData { get; }
+    internal byte[] RawData { get; }
+
+    /// <summary>
+    /// Gets the live, writable Ethernet frame array, not a copy.
+    /// Edits to its contents directly alter the packet's wire representation.
+    /// </summary>
+    public byte[] GetRawData() => RawData;
 
     /// <summary>
     /// The source MAC address. The setter (used by the transmit path when

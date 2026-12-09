@@ -49,6 +49,17 @@ public static class SocketPlug
     internal static readonly Dictionary<int, int> s_receiveTimeouts = [];
     internal static readonly Dictionary<int, int> s_sendTimeouts = [];
 
+    // Socket flags change actual wire/receive semantics. Silently ignoring
+    // them would pretend support for Peek, OutOfBand, DontRoute etc. when
+    // those operations are not implemented in the bare-metal stack.
+    private static void RequireSupportedFlags(SocketFlags flags)
+    {
+        if (flags != SocketFlags.None)
+        {
+            throw new NotSupportedException($"Socket flags {flags} are not supported.");
+        }
+    }
+
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(Socket aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
 
@@ -61,6 +72,11 @@ public static class SocketPlug
     [PlugMember(".ctor")]
     public static void Ctor(Socket aThis, AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
     {
+        if (addressFamily != AddressFamily.InterNetwork)
+        {
+            throw new NotSupportedException($"Socket address family {addressFamily} is not supported by the current IPv4 stack.");
+        }
+
         CheckSocket(aThis, socketType, protocolType);
     }
 
@@ -312,6 +328,13 @@ public static class SocketPlug
     [PlugMember]
     public static void Listen(Socket aThis, int backlog)
     {
+        // A negative queue capacity is invalid, even when the current TCP
+        // implementation can have only one pending connection per listener.
+        if (backlog < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(backlog));
+        }
+
         int id = GetId(aThis);
         if (_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Tcp)
         {
@@ -431,7 +454,7 @@ public static class SocketPlug
         if (sm.Status == Status.ESTABLISHED)
         {
             Log.WriteString("[SocketPlug] Client must be closed before setting a new connection.\n");
-            throw new Exception("Client must be closed before setting a new connection.");
+            throw new InvalidOperationException("Client must be closed before setting a new connection.");
         }
 
         // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
@@ -469,7 +492,7 @@ public static class SocketPlug
 
         if (!sm.WaitStatus(Status.ESTABLISHED, 5000))
         {
-            throw new Exception("Failed to open TCP connection!");
+            throw new InvalidOperationException("Failed to open TCP connection!");
         }
     }
 
@@ -495,6 +518,7 @@ public static class SocketPlug
     [PlugMember]
     public static int Send(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
+        RequireSupportedFlags(socketFlags);
         int id = GetId(aThis);
         if (!_protocolTypes.TryGetValue(id, out var proto))
         {
@@ -545,7 +569,7 @@ public static class SocketPlug
         if (sm.Status != Status.ESTABLISHED)
         {
             Log.WriteString("[SocketPlug] Client must be connected before sending data.\n");
-            throw new Exception("Client must be connected before sending data.");
+            throw new InvalidOperationException("Client must be connected before sending data.");
         }
 
         ThrowIfRangeInvalid(buffer, offset, size);
@@ -632,6 +656,7 @@ public static class SocketPlug
     [PlugMember]
     public static int SendTo(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, global::System.Net.EndPoint remoteEP)
     {
+        RequireSupportedFlags(socketFlags);
         int id = GetId(aThis);
         if (!_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {
@@ -689,6 +714,7 @@ public static class SocketPlug
     [PlugMember]
     public static int Receive(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
+        RequireSupportedFlags(socketFlags);
         int id = GetId(aThis);
         if (!_protocolTypes.TryGetValue(id, out var proto))
         {
@@ -793,6 +819,7 @@ public static class SocketPlug
     [PlugMember]
     public static int ReceiveFrom(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, ref global::System.Net.EndPoint remoteEP)
     {
+        RequireSupportedFlags(socketFlags);
         int id = GetId(aThis);
         if (!_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {

@@ -114,6 +114,7 @@ public class RingBuffer<T> : IEnumerable<T>
         public Enumerator(RingBuffer<T> buffer)
         {
             _buffer = buffer;
+            _current = default!;
         }
 
         private readonly RingBuffer<T> _buffer;
@@ -121,8 +122,14 @@ public class RingBuffer<T> : IEnumerable<T>
         /// <inheritdoc />
         public bool MoveNext()
         {
-            return _buffer.Pop(out _current);
+            if (!_buffer.Pop(out T? current))
+            {
+                _current = default!;
+                return false;
+            }
 
+            _current = current!;
+            return true;
         }
 
         /// <inheritdoc />

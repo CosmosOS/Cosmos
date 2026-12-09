@@ -105,7 +105,7 @@ internal static unsafe class Heap
         // unwind would otherwise leave the locked section through a funclet.
         if (unknownPage)
         {
-            throw new Exception();
+            throw new InvalidOperationException("Encountered an unknown heap page type during resize.");
         }
 
         return (byte*)0;

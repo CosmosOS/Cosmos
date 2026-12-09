@@ -55,7 +55,7 @@ public class UdpPacketTest
                 Assert.That(packet.Checksum, Is.EqualTo(0x3cc5));
                 Assert.That(packet.VerifyChecksum(), Is.True);
                 Assert.That(packet.GetUdpData(), Is.EqualTo(Payload()));
-                Assert.That(packet.RawData, Has.Length.EqualTo(58));
+                Assert.That(packet.GetRawData(), Has.Length.EqualTo(58));
             });
         }
 
@@ -89,7 +89,7 @@ public class UdpPacketTest
         public void GivenAPayloadWrittenAfterConstruction_WriteChecksumSettlesIt()
         {
             UdpPacket packet = new(s_localV4, s_peerV4, SourcePort, DestinationPort, (ushort)Payload().Length);
-            Payload().CopyTo(packet.RawData.AsSpan(packet.Network.DataOffset + 8));
+            Payload().CopyTo(packet.GetRawData().AsSpan(packet.Network.DataOffset + 8));
 
             packet.WriteChecksum();
 
@@ -104,18 +104,18 @@ public class UdpPacketTest
         public void GivenACorruptedPayload_TheChecksumDoesNotVerify()
         {
             UdpPacket packet = new(s_localV4, s_peerV4, SourcePort, DestinationPort, Payload());
-            packet.RawData[^1] ^= 0x01;
+            packet.GetRawData()[^1] ^= 0x01;
 
-            Assert.That(new UdpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new UdpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
 
         [Test]
         public void GivenACorruptedSourceAddress_TheChecksumDoesNotVerify()
         {
             UdpPacket packet = new(s_localV4, s_peerV4, SourcePort, DestinationPort, Payload());
-            packet.RawData[26] ^= 0x01;
+            packet.GetRawData()[26] ^= 0x01;
 
-            Assert.That(new UdpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new UdpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
     }
 
@@ -140,7 +140,7 @@ public class UdpPacketTest
                 Assert.That(packet.Checksum, Is.EqualTo(0xd415));
                 Assert.That(packet.VerifyChecksum(), Is.True);
                 Assert.That(packet.GetUdpData(), Is.EqualTo(Payload()));
-                Assert.That(packet.RawData, Has.Length.EqualTo(78));
+                Assert.That(packet.GetRawData(), Has.Length.EqualTo(78));
             });
         }
 
@@ -175,18 +175,18 @@ public class UdpPacketTest
         public void GivenACorruptedPayload_TheChecksumDoesNotVerify()
         {
             UdpPacket packet = new(s_localV6, s_peerV6, SourcePort, DestinationPort, Payload());
-            packet.RawData[^1] ^= 0x01;
+            packet.GetRawData()[^1] ^= 0x01;
 
-            Assert.That(new UdpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new UdpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
 
         [Test]
         public void GivenACorruptedSourceAddress_TheChecksumDoesNotVerify()
         {
             UdpPacket packet = new(s_localV6, s_peerV6, SourcePort, DestinationPort, Payload());
-            packet.RawData[IPv6Packet.SourceOffset + 15] ^= 0x01;
+            packet.GetRawData()[IPv6Packet.SourceOffset + 15] ^= 0x01;
 
-            Assert.That(new UdpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new UdpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
     }
 

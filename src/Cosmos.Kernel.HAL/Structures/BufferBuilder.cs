@@ -84,7 +84,7 @@ public struct BufferBuilder<T> : IDisposable
     ///     Provides a builder to manage and construct sequences of buffer chunks represented by <see cref="BufferChunk{T}" />.
     ///     This structure facilitates efficient memory management and construction of buffer-based data.
     /// </summary>
-    /// <typeparam name="T">The type of elements contained within the buffer chunks managed by the builder.</typeparam>
+    /// <remarks>The element type is the enclosing <see cref="BufferBuilder{T}"/> type parameter.</remarks>
     public BufferBuilder()
     {
         _chunks = new RentedList<BufferChunk<T>>();

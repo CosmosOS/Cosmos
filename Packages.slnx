@@ -1,5 +1,7 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Cosmos.BCL/Cosmos.BCL.csproj" />
+    <Project Path="src/Cosmos.Kernel.Contracts/Cosmos.Kernel.Contracts.csproj" />
     <Project Path="src/Cosmos.Build.Analyzer.Patcher.CodeFixes/Cosmos.Build.Analyzer.Patcher.CodeFixes.csproj" />
     <Project Path="src/Cosmos.Build.Analyzer.Patcher.Package/Cosmos.Build.Analyzer.Patcher.Package.csproj" />
     <Project Path="src/Cosmos.Build.Analyzer.Patcher/Cosmos.Build.Analyzer.Patcher.csproj" />

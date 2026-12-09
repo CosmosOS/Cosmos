@@ -24,6 +24,11 @@ namespace Cosmos.Kernel.Plugs.System;
 [Plug("Interop/Sys")]
 public static class InteropSysPlug
 {
+    // Unix errno belongs to the calling thread, not to the whole kernel.
+    // Marshal.GetLastSystemError / SetLastSystemError call these plugged methods.
+    [ThreadStatic]
+    private static int s_errno;
+
     // Simple LFSR-based pseudo-random number generator state
     private static ulong s_randomState = 0x853c49e6748fea9bUL;
 
@@ -103,14 +108,13 @@ public static class InteropSysPlug
     [PlugMember]
     public static int GetErrNo()
     {
-        // Always return 0 (no error) for now
-        return 0;
+        return s_errno;
     }
 
     [PlugMember]
     public static void SetErrNo(int value)
     {
-        // No-op for now
+        s_errno = value;
     }
 
     /// <summary>

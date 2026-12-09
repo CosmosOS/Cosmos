@@ -1,4 +1,4 @@
-﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 namespace Cosmos.Kernel.System.Graphics;
 
@@ -18,7 +18,13 @@ public abstract class Image
     /// canvases that read pixels back both live in this assembly, and
     /// nothing outside it derives an image.
     /// </remarks>
-    public int[] RawData { get; internal set; } = null!;
+    internal int[] RawData { get; set; } = null!;
+
+    /// <summary>
+    /// Returns the live pixel array, not a copy. Changes to its elements alter
+    /// this image; callers must maintain its width, height and pixel format.
+    /// </summary>
+    public int[] GetRawData() => RawData;
 
     /// <summary>
     /// The width of the image.

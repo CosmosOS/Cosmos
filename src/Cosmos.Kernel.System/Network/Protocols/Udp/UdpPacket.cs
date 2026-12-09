@@ -47,7 +47,10 @@ public class UdpPacket
     /// <summary>
     /// The complete wire image of the frame, Ethernet header included.
     /// </summary>
-    public byte[] RawData => Network.RawData;
+    internal byte[] RawData => Network.RawData;
+
+    /// <summary>Returns the live, writable frame array containing this datagram.</summary>
+    public byte[] GetRawData() => RawData;
 
     /// <summary>
     /// The source address of the carrying internet packet.

@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
 namespace Cosmos.Kernel.System.Audio;
@@ -19,7 +19,7 @@ public static class AudioManager
     private static KitAudioConsumer? s_consumer;
 
     /// <summary>Whether audio support is compiled into this kernel.</summary>
-    public static bool IsEnabled => CosmosFeatures.AudioEnabled;
+    public static bool IsEnabled => KernelFeatures.Audio;
 
     /// <summary>How many outputs are published now. Any context.</summary>
     public static int Count => s_consumer?.Count ?? 0;

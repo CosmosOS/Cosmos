@@ -1,4 +1,5 @@
-﻿namespace BigGustave
+#nullable enable annotations
+namespace BigGustave
 {
     /// <summary>
     /// A pixel in a <see cref="Png"/> image.

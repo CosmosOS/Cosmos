@@ -1,4 +1,5 @@
-﻿namespace BigGustave
+#nullable enable annotations
+namespace BigGustave
 {
     /// <summary>
     /// Settings to use when opening a PNG using <see cref="Png.Open(System.IO.Stream,PngOpenerSettings)"/>

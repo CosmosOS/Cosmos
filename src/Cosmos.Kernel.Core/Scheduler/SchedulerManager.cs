@@ -1109,13 +1109,15 @@ public static class SchedulerManager
         }
 
         PerCpuState state = s_cpuStates[cpuId];
+
+        // Expired sleepers must be readied even if this CPU currently has no
+        // running thread. The wake requests a reschedule on interrupt exit.
+        CheckSleepingThreads();
+
         if (state.CurrentThread is null)
         {
             return;
         }
-
-        // Check and wake up sleeping threads whose timeout has expired
-        CheckSleepingThreads(elapsedNs);
 
         // Update timing and check if preemption needed
         bool needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
@@ -1131,7 +1133,7 @@ public static class SchedulerManager
     /// Called from timer interrupt handler to implement timed waits.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CheckSleepingThreads(ulong elapsedNs)
+    private static void CheckSleepingThreads()
     {
         if (s_allThreads is null)
         {

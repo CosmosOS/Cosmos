@@ -321,6 +321,28 @@ public abstract class ConsoleSession
         InputSignal.Signal();
     }
 
+    /// <summary>Shows one earlier screen of terminal output (local consoles).</summary>
+    internal void ScrollPageUp()
+    {
+        Screen.ScrollPage(+1);
+        Flush();
+    }
+
+    /// <summary>Shows one later screen of output, until the live prompt is visible.</summary>
+    internal void ScrollPageDown()
+    {
+        Screen.ScrollPage(-1);
+        Flush();
+    }
+
+    /// <summary>Returns to the live prompt before editing or executing a line.</summary>
+    internal void ShowLatestOutput()
+    {
+        // The line editor flushes after applying its edit. Avoid an extra
+        // canvas refresh for every printable character typed at the prompt.
+        Screen.ShowLatestOutput();
+    }
+
     /// <summary>Wakes the session's reader to look at its input again: the session was just shown, so it now polls the keyboards.</summary>
     internal void WakeReader() => InputSignal.Signal();
 

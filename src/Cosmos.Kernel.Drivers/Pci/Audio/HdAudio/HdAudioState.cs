@@ -3,7 +3,6 @@
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.HAL.Devices.Audio;
 using Cosmos.Kernel.HAL.DriverKit;
-using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
 using Cosmos.Kernel.HAL.DriverKit.Threading;
 
@@ -350,8 +349,7 @@ internal sealed class HdAudioState : IAudioOutput
     /// the ring room came free. Interrupt context, so it allocates nothing,
     /// takes no lock and touches only the register window and the sink.
     /// </summary>
-    /// <param name="context">The kit's interrupt context.</param>
-    internal void OnInterrupt(InterruptContext context)
+    internal void OnInterrupt()
     {
         byte status = _registers.Read8(_streamBase + HdAudioRegisters.StreamStatus);
         if ((status & HdAudioRegisters.StreamStatusWriteClearMask) == 0)

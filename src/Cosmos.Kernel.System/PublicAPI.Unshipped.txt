@@ -411,7 +411,7 @@ Cosmos.Kernel.System.Graphics.DisplayDevice.Width.get -> int
 Cosmos.Kernel.System.Graphics.DisplayManager
 Cosmos.Kernel.System.Graphics.Fonts.Font
 Cosmos.Kernel.System.Graphics.Fonts.Font.ConvertByteToBitAddress(byte byteToConvert, int bitToReturn) -> bool
-Cosmos.Kernel.System.Graphics.Fonts.Font.Data.get -> byte[]!
+Cosmos.Kernel.System.Graphics.Fonts.Font.Data.get -> System.ReadOnlySpan<byte>
 Cosmos.Kernel.System.Graphics.Fonts.Font.Font(byte width, byte height, byte[]! data) -> void
 Cosmos.Kernel.System.Graphics.Fonts.Font.Height.get -> byte
 Cosmos.Kernel.System.Graphics.Fonts.Font.Width.get -> byte
@@ -436,7 +436,7 @@ Cosmos.Kernel.System.Graphics.Image
 Cosmos.Kernel.System.Graphics.Image.ColorDepth.get -> Cosmos.Kernel.System.Graphics.ColorDepth
 Cosmos.Kernel.System.Graphics.Image.Height.get -> int
 Cosmos.Kernel.System.Graphics.Image.Image(int width, int height, Cosmos.Kernel.System.Graphics.ColorDepth colorDepth) -> void
-Cosmos.Kernel.System.Graphics.Image.RawData.get -> int[]!
+Cosmos.Kernel.System.Graphics.Image.GetRawData() -> int[]!
 Cosmos.Kernel.System.Graphics.Image.Width.get -> int
 Cosmos.Kernel.System.Graphics.KernelConsole
 Cosmos.Kernel.System.Graphics.KernelConsole.Canvas.get -> Cosmos.Kernel.System.Graphics.Canvas!
@@ -912,7 +912,7 @@ override Cosmos.Kernel.System.Network.Address6.ToString() -> string!
 override Cosmos.Kernel.System.Network.EndPoint.Equals(object? obj) -> bool
 override Cosmos.Kernel.System.Network.EndPoint.GetHashCode() -> int
 override Cosmos.Kernel.System.Network.EndPoint.ToString() -> string!
-override Cosmos.Kernel.System.Network.MaskedAddress.Equals(object! obj) -> bool
+override Cosmos.Kernel.System.Network.MaskedAddress.Equals(object? obj) -> bool
 override Cosmos.Kernel.System.Network.MaskedAddress.GetHashCode() -> int
 override Cosmos.Kernel.System.Network.NetworkAdapter.Equals(object? obj) -> bool
 override Cosmos.Kernel.System.Network.NetworkAdapter.GetHashCode() -> int
@@ -1055,9 +1055,9 @@ static Cosmos.Kernel.System.KernelFeatures.Timer.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.Uart.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.Usb.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.BootConsole.get -> bool
-static Cosmos.Kernel.System.Network.Address.operator !=(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> bool
+static Cosmos.Kernel.System.Network.Address.operator !=(Cosmos.Kernel.System.Network.Address? a, Cosmos.Kernel.System.Network.Address? b) -> bool
 static Cosmos.Kernel.System.Network.Address.operator &(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> Cosmos.Kernel.System.Network.MaskedAddress
-static Cosmos.Kernel.System.Network.Address.operator ==(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> bool
+static Cosmos.Kernel.System.Network.Address.operator ==(Cosmos.Kernel.System.Network.Address? a, Cosmos.Kernel.System.Network.Address? b) -> bool
 static Cosmos.Kernel.System.Network.Address.Parse(System.ReadOnlySpan<char> addr) -> Cosmos.Kernel.System.Network.Address?
 static Cosmos.Kernel.System.Network.Address4.Broadcast.get -> Cosmos.Kernel.System.Network.Address4!
 static Cosmos.Kernel.System.Network.Address4.CIDRToAddress(int cidr) -> Cosmos.Kernel.System.Network.Address4?
@@ -1236,7 +1236,7 @@ virtual Cosmos.Kernel.System.Sessions.ConsoleSession.OnWritten(char value, bool 
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Arp.ArpRequestEthernet.ArpRequestEthernet(byte[]! rawData) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Arp.ArpRequestEthernet.ArpRequestEthernet(Cosmos.Kernel.HAL.Devices.Network.MacAddress! ourMac, Cosmos.Kernel.System.Network.Address! ourIP, Cosmos.Kernel.HAL.Devices.Network.MacAddress! targetMac, Cosmos.Kernel.System.Network.Address! targetIP, Cosmos.Kernel.HAL.Devices.Network.MacAddress! arpTargetMac) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer.Address.get -> byte[]?
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer.Address.get -> System.ReadOnlyMemory<byte>?
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer.CanonicalName.get -> string?
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer.Class.get -> ushort
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Dns.DnsAnswer.DataLength.get -> ushort
@@ -1277,14 +1277,16 @@ virtual Cosmos.Kernel.System.Sessions.ConsoleSession.OnWritten(char value, bool 
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.DestinationMac.get -> Cosmos.Kernel.HAL.Devices.Network.MacAddress!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.EthernetPacket(byte[]! rawData) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.EthernetType.get -> ushort
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.RawData.get -> byte[]!
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.GetRawData() -> byte[]!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.EthernetPacket.SourceMac.get -> Cosmos.Kernel.HAL.Devices.Network.MacAddress!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.InternetPacket
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.InternetPacket.InternetPacket(byte[]! rawData) -> void
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.InternetPacket.InternetPacket(Cosmos.Kernel.HAL.Devices.Network.MacAddress! destinationMac, Cosmos.Kernel.HAL.Devices.Network.MacAddress! sourceMac, ushort etherType, int packetSize) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpDiscover
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpDiscover.DhcpDiscover(byte[]! rawData) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpDiscover.DhcpDiscover(Cosmos.Kernel.HAL.Devices.Network.MacAddress! sourceMac) -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption.Data.get -> byte[]!
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption.Data.get -> System.ReadOnlyMemory<byte>
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption.Data.init -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption.DhcpOption() -> void
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp.DhcpOption.Length.get -> byte
@@ -1345,7 +1347,7 @@ virtual Cosmos.Kernel.System.Sessions.ConsoleSession.OnWritten(char value, bool 
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpFlags.SYN = 2 -> Cosmos.Kernel.System.Network.Protocols.Tcp.TcpFlags
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpFlags.URG = 32 -> Cosmos.Kernel.System.Network.Protocols.Tcp.TcpFlags
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption.Data.get -> byte[]?
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption.Data.get -> System.ReadOnlyMemory<byte>?
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption.Kind.get -> byte
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption.Length.get -> byte
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption.TcpOption() -> void
@@ -1358,7 +1360,7 @@ virtual Cosmos.Kernel.System.Sessions.ConsoleSession.OnWritten(char value, bool 
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.GetFlags() -> string!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.Network.get -> Cosmos.Kernel.System.Network.Protocols.InternetPacket!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.Options.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Network.Protocols.Tcp.TcpOption!>?
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.RawData.get -> byte[]!
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.GetRawData() -> byte[]!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.SequenceNumber.get -> uint
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.SourceIP.get -> Cosmos.Kernel.System.Network.Address!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Tcp.TcpPacket.SourcePort.get -> ushort
@@ -1376,7 +1378,7 @@ virtual Cosmos.Kernel.System.Sessions.ConsoleSession.OnWritten(char value, bool 
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.DestinationPort.get -> ushort
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.GetUdpData() -> byte[]!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.Network.get -> Cosmos.Kernel.System.Network.Protocols.InternetPacket!
-[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.RawData.get -> byte[]!
+[COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.GetRawData() -> byte[]!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.SourceIP.get -> Cosmos.Kernel.System.Network.Address!
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.SourcePort.get -> ushort
 [COSMOS0002]Cosmos.Kernel.System.Network.Protocols.Udp.UdpPacket.UdpDataLength.get -> ushort

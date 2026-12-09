@@ -21,6 +21,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Cosmos.Kernel.Contracts\Cosmos.Kernel.Contracts.csproj" PrivateAssets="none" />
     <ProjectReference Include="..\Cosmos.Kernel.Core\Cosmos.Kernel.Core.csproj" PrivateAssets="none" />
     <ProjectReference Include="..\Cosmos.Kernel.HAL\Cosmos.Kernel.HAL.csproj" PrivateAssets="none" />
     <ProjectReference Include="..\Cosmos.Build.Analyzer.Patcher\Cosmos.Build.Analyzer.Patcher.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
@@ -44,6 +45,7 @@
     </PropertyGroup>
     <ItemGroup>
       <_KernelVersionCsLine Include="// &lt;auto-generated/&gt;" />
+      <_KernelVersionCsLine Include="#nullable enable" />
       <_KernelVersionCsLine Include="namespace Cosmos.Kernel.System%3B" />
       <_KernelVersionCsLine Include="public abstract partial class Kernel" />
       <_KernelVersionCsLine Include="{" />

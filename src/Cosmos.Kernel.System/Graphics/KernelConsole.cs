@@ -25,8 +25,21 @@ public class KernelConsole
     private int _charWidth;
     private int _charHeight;
 
-    // Cell buffer - stores all characters and their colors
+    // The live grid. These cells always represent the newest output, even while
+    // the user is paging through older lines.
     private Cell[] _cells;
+
+    // The most recent lines that have scrolled off the live grid. Preallocate
+    // one bounded ring per console so scrolling never allocates while the
+    // console spinlock is held and interrupts are disabled.
+    private const int ScrollbackCapacity = 512;
+    private Cell[] _scrollback = Array.Empty<Cell>();
+    private int _scrollbackCount;
+    private int _scrollbackNext;
+
+    // Zero displays live output; positive values move the viewport backwards
+    // by that many lines. Writes keep updating _cells while history is shown.
+    private int _scrollbackOffset;
 
     // Current colors
     private uint _foregroundColor = (uint)Color.White.ToArgb();
@@ -122,6 +135,7 @@ public class KernelConsole
                     Cols = Canvas.Width / _charWidth;
                     Rows = Canvas.Height / _charHeight;
                     _cells = new Cell[Cols * Rows];
+                    ResetScrollback();
 
                     ClearCells();
 
@@ -286,6 +300,7 @@ public class KernelConsole
         _cells = new Cell[Cols * Rows];
 
         ClearCells();
+        ResetScrollback();
     }
 
     /// <summary>
@@ -314,6 +329,7 @@ public class KernelConsole
         _visible = false;
 
         ClearCells();
+        ResetScrollback();
     }
 
     /// <summary>
@@ -445,6 +461,9 @@ public class KernelConsole
                 _cells = cells;
                 Cols = cols;
                 Rows = rows;
+                // An old history row has the old width. Discard history on a
+                // resize rather than rendering it at the wrong cell stride.
+                ResetScrollback();
                 _cursorX = Math.Min(_cursorX, cols - 1);
                 _cursorY -= dropped;
                 _cursorDrawn = false;
@@ -498,6 +517,103 @@ public class KernelConsole
         for (int i = 0; i < _cells.Length; i++)
         {
             _cells[i] = Cell.Empty(_foregroundColor, _backgroundColor);
+        }
+    }
+
+    /// <summary>
+    /// Clears the history and returns to live output. Called with the console
+    /// lock held when a screen is cleared, resized or its font is changed.
+    /// </summary>
+    private void ResetScrollback()
+    {
+        // A screen clear only resets indexes; a font/size change rebuilds
+        // storage for the new column stride. Neither scroll nor clear allocates.
+        if (_scrollback.Length != ScrollbackCapacity * Cols)
+        {
+            _scrollback = new Cell[ScrollbackCapacity * Cols];
+        }
+        _scrollbackCount = 0;
+        _scrollbackNext = 0;
+        _scrollbackOffset = 0;
+    }
+
+    /// <summary>
+    /// Saves the top live line before it is shifted off the grid. The caller
+    /// holds the console lock; the stored cells retain their original colours.
+    /// </summary>
+    private void RememberTopLine()
+    {
+        Array.Copy(_cells, 0, _scrollback, _scrollbackNext * Cols, Cols);
+        _scrollbackNext = (_scrollbackNext + 1) % ScrollbackCapacity;
+        if (_scrollbackCount < ScrollbackCapacity)
+        {
+            _scrollbackCount++;
+        }
+    }
+
+    /// <summary>
+    /// Returns the cell visible at the requested screen coordinate. The
+    /// history ring is ordered oldest to newest relative to _scrollbackNext.
+    /// </summary>
+    private Cell DisplayCell(int row, int col)
+    {
+        int logicalRow = _scrollbackCount - _scrollbackOffset + row;
+        if (logicalRow >= _scrollbackCount)
+        {
+            return _cells[GetIndex(logicalRow - _scrollbackCount, col)];
+        }
+
+        int oldestSlot = (_scrollbackNext - _scrollbackCount + ScrollbackCapacity) % ScrollbackCapacity;
+        int storedSlot = (oldestSlot + logicalRow) % ScrollbackCapacity;
+        return _scrollback[storedSlot * Cols + col];
+    }
+
+    /// <summary>
+    /// Scrolls the visible local console by one screenful. Positive is up,
+    /// negative is down; the live cursor and output are never moved.
+    /// </summary>
+    internal void ScrollPage(int direction)
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            _lock.Acquire();
+            try
+            {
+                int page = Math.Max(1, Rows - 1);
+                int requested = _scrollbackOffset + direction * page;
+                int target = Math.Clamp(requested, 0, _scrollbackCount);
+                if (target != _scrollbackOffset)
+                {
+                    EraseCursor();
+                    _scrollbackOffset = target;
+                    RedrawInternal();
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+    }
+
+    /// <summary>Shows the newest output without altering the user's pending input.</summary>
+    internal void ShowLatestOutput()
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            _lock.Acquire();
+            try
+            {
+                if (_scrollbackOffset != 0)
+                {
+                    _scrollbackOffset = 0;
+                    RedrawInternal();
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
         }
     }
 
@@ -568,7 +684,7 @@ public class KernelConsole
     /// </summary>
     private void DrawCursor()
     {
-        if (!_visible || !_cursorVisible || _cursorDrawn || !FitsCanvas(_cursorX, _cursorY))
+        if (!_visible || !_cursorVisible || _cursorDrawn || _scrollbackOffset != 0 || !FitsCanvas(_cursorX, _cursorY))
         {
             return;
         }
@@ -610,20 +726,16 @@ public class KernelConsole
     /// <summary>
     /// Draws a character at a specific cell position.
     /// </summary>
-    private void DrawCharAt(int col, int row)
+    private void DrawCharAt(int col, int row, bool fromViewport = false)
     {
-        if (!_visible || !FitsCanvas(col, row))
+        // Incremental writes must not overwrite the page of history the
+        // user is reading. Full redraws explicitly render viewport cells.
+        if (!_visible || (_scrollbackOffset != 0 && !fromViewport) || !FitsCanvas(col, row))
         {
             return;
         }
 
-        int index = GetIndex(row, col);
-        if (index < 0 || index >= _cells.Length)
-        {
-            return;
-        }
-
-        ref Cell cell = ref _cells[index];
+        Cell cell = fromViewport ? DisplayCell(row, col) : _cells[GetIndex(row, col)];
         int pixelX = col * _charWidth;
         int pixelY = row * _charHeight;
 
@@ -667,7 +779,7 @@ public class KernelConsole
         {
             for (int col = 0; col < Cols; col++)
             {
-                DrawCharAt(col, row);
+                DrawCharAt(col, row, fromViewport: true);
             }
         }
 
@@ -885,8 +997,22 @@ public class KernelConsole
     /// </summary>
     private void Scroll()
     {
+        RememberTopLine();
         Array.Copy(_cells, Cols, _cells, 0, (Rows - 1) * Cols);
         Array.Fill(_cells, Cell.Empty(_foregroundColor, _backgroundColor), (Rows - 1) * Cols, Cols);
+
+        if (_scrollbackOffset != 0)
+        {
+            // Freeze the same historical page while new output arrives. If
+            // the finite ring overwrites its oldest line, refresh the view.
+            int previousOffset = _scrollbackOffset;
+            _scrollbackOffset = Math.Min(_scrollbackOffset + 1, _scrollbackCount);
+            if (previousOffset == _scrollbackOffset)
+            {
+                RedrawInternal();
+            }
+            return;
+        }
 
         if (!_visible)
         {
@@ -935,6 +1061,7 @@ public class KernelConsole
             try
             {
                 EraseCursor();
+                ResetScrollback();
                 ClearCells();
                 if (_visible)
                 {

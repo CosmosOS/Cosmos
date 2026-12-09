@@ -77,7 +77,7 @@ internal class MemoryBlock
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             return *(uint*)(Base + aByteOffset);
         }
@@ -85,7 +85,7 @@ internal class MemoryBlock
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             (*(uint*)(Base + aByteOffset)) = value;
         }
@@ -245,9 +245,9 @@ internal class MemoryBlock
     /// <exception cref="OverflowException">Thrown if aData length in greater then Int32.MaxValue.</exception>
     public void Copy(int[] aData, int aIndex, int aCount)
     {
-        if (aData.Length < aCount)
+        if (aIndex < 0 || aCount < 0 || aIndex > aData.Length || aCount > aData.Length - aIndex)
         {
-            throw new IndexOutOfRangeException();
+            throw new ArgumentOutOfRangeException(nameof(aCount), "Requested source slice exceeds the source array.");
         }
         Copy(0, aData, aIndex, aCount);
     }
@@ -315,16 +315,37 @@ internal class MemoryBlock
     }
 
     /// <summary>
-    /// Move data inside the block. Undone.
+    /// Moves bytes safely within the block, including overlapping upward moves.
     /// </summary>
-    /// <remarks>Always throw. Yet to be done.</remarks>
-    /// <param name="aDest">A destination address.</param>
-    /// <param name="aSrc">A source address.</param>
+    /// <param name="aDest">Destination byte offset.</param>
+    /// <param name="aSrc">Source byte offset.</param>
     /// <param name="aCount">Number of bytes to move.</param>
-    /// <exception cref="Exception">Thrown always.</exception>
-    public void MoveUp(uint aDest, uint aSrc, uint aCount)
+    /// <exception cref="ArgumentOutOfRangeException">The source or destination extends beyond this block.</exception>
+    public unsafe void MoveUp(uint aDest, uint aSrc, uint aCount)
     {
-        throw new Exception("TODO");
+        if (aSrc > Size || aDest > Size || aCount > Size - aSrc || aCount > Size - aDest)
+        {
+            throw new ArgumentOutOfRangeException(nameof(aCount), "Memory move must remain within this block.");
+        }
+
+        byte* source = (byte*)(Base + aSrc);
+        byte* destination = (byte*)(Base + aDest);
+        if (aDest <= aSrc)
+        {
+            for (uint index = 0; index < aCount; index++)
+            {
+                destination[index] = source[index];
+            }
+        }
+        else
+        {
+            // Copy from the end so moving toward higher addresses cannot
+            // overwrite source bytes that have not yet been read.
+            for (uint remaining = aCount; remaining != 0; remaining--)
+            {
+                destination[remaining - 1] = source[remaining - 1];
+            }
+        }
     }
 
     #region ReadWrite
@@ -338,7 +359,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -356,7 +377,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -374,7 +395,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -392,7 +413,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -410,7 +431,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -428,7 +449,7 @@ internal class MemoryBlock
     {
         if (aBuffer.Length >= Size)
         {
-            throw new Exception("Memory access violation");
+            throw new InvalidOperationException("Memory access violation");
         }
         for (int i = 0; i < aBuffer.Length; i++)
         {
@@ -503,7 +524,7 @@ internal class MemoryBlock08
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             return *(byte*)(Base + aByteOffset);
         }
@@ -511,7 +532,7 @@ internal class MemoryBlock08
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             (*(byte*)(Base + aByteOffset)) = value;
         }
@@ -555,7 +576,7 @@ internal class MemoryBlock16
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             return *(ushort*)(Base + aByteOffset);
         }
@@ -563,7 +584,7 @@ internal class MemoryBlock16
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             (*(ushort*)(Base + aByteOffset)) = value;
         }
@@ -608,7 +629,7 @@ internal class MemoryBlock32
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             return *(uint*)(Base + aByteOffset);
         }
@@ -616,7 +637,7 @@ internal class MemoryBlock32
         {
             if (aByteOffset >= Size)
             {
-                throw new Exception("Memory access violation");
+                throw new InvalidOperationException("Memory access violation");
             }
             (*(uint*)(Base + aByteOffset)) = value;
         }

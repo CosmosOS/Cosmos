@@ -488,7 +488,7 @@ internal static unsafe partial class GarbageCollector
         // Pinned objects bypass TLABs
         if ((flags & GC_ALLOC_FLAGS.GC_ALLOC_PINNED_OBJECT_HEAP) != 0)
         {
-            GCObject* pinned = AllocPinnedObject(size, flags);
+            GCObject* pinned = AllocPinnedObject(size);
             if (pinned != null)
             {
                 ref AllocContext pac = ref GetCurrentAllocContext();

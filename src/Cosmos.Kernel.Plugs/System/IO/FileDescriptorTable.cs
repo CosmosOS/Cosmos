@@ -75,6 +75,116 @@ internal static unsafe class FileDescriptorTable
         public int Index { get; set; }
     }
 
+    private sealed class AdvisoryLock
+    {
+        internal required int Descriptor { get; init; }
+        internal required string Path { get; init; }
+        internal required bool Exclusive { get; init; }
+        internal required bool IsRegion { get; init; }
+        internal required long Offset { get; init; }
+        // Length zero locks to end of file.
+        internal required long Length { get; init; }
+    }
+
+    private static readonly List<AdvisoryLock> s_advisoryLocks = [];
+
+    private static bool Overlap(long startA, long lengthA, long startB, long lengthB)
+    {
+        long endA = lengthA == 0 || lengthA > long.MaxValue - startA ? long.MaxValue : startA + lengthA;
+        long endB = lengthB == 0 || lengthB > long.MaxValue - startB ? long.MaxValue : startB + lengthB;
+        return startA < endB && startB < endA;
+    }
+
+    internal static PalError LockDescriptor(int fd, int operation)
+    {
+        OpenFileState? file = GetOpenFile(fd);
+        if (file is null)
+        {
+            return PalError.EBADF;
+        }
+        const int Shared = 1, Exclusive = 2, NonBlocking = 4, Unlock = 8;
+        if ((operation & ~(Shared | Exclusive | NonBlocking | Unlock)) != 0)
+        {
+            return PalError.EINVAL;
+        }
+
+        bool unlock = (operation & Unlock) != 0;
+        bool exclusive = (operation & Exclusive) != 0;
+        bool shared = (operation & Shared) != 0;
+        if (unlock ? (exclusive || shared) : (exclusive == shared))
+        {
+            return PalError.EINVAL;
+        }
+
+        // A blocking request cannot wait on an entirely non-blocking kernel
+        // lock subsystem. Return EAGAIN on conflicts rather than deadlocking.
+        if (!unlock)
+        {
+            foreach (AdvisoryLock held in s_advisoryLocks)
+            {
+                if (held.Descriptor != fd && held.Path == file.Path &&
+                    (held.Exclusive || exclusive))
+                {
+                    return PalError.EAGAIN;
+                }
+            }
+        }
+
+        s_advisoryLocks.RemoveAll(item => item.Descriptor == fd && !item.IsRegion);
+        if (!unlock)
+        {
+            s_advisoryLocks.Add(new AdvisoryLock
+            {
+                Descriptor = fd, Path = file.Path, Exclusive = exclusive,
+                IsRegion = false, Offset = 0, Length = 0
+            });
+        }
+        return PalError.SUCCESS;
+    }
+
+    internal static PalError LockRegion(int fd, long offset, long length, int lockType)
+    {
+        OpenFileState? file = GetOpenFile(fd);
+        if (file is null)
+        {
+            return PalError.EBADF;
+        }
+        if (offset < 0 || length < 0 || length > long.MaxValue - offset ||
+            lockType < 0 || lockType > 2)
+        {
+            return PalError.EINVAL;
+        }
+
+        bool unlock = lockType == 2;
+        bool exclusive = lockType == 1;
+        if (!unlock)
+        {
+            foreach (AdvisoryLock held in s_advisoryLocks)
+            {
+                if (held.Descriptor != fd && held.Path == file.Path &&
+                    Overlap(held.Offset, held.Length, offset, length) &&
+                    (held.Exclusive || exclusive))
+                {
+                    return PalError.EAGAIN;
+                }
+            }
+        }
+        s_advisoryLocks.RemoveAll(item => item.Descriptor == fd && item.IsRegion &&
+            item.Offset == offset && item.Length == length);
+        if (!unlock)
+        {
+            s_advisoryLocks.Add(new AdvisoryLock
+            {
+                Descriptor = fd, Path = file.Path, Exclusive = exclusive,
+                IsRegion = true, Offset = offset, Length = length
+            });
+        }
+        return PalError.SUCCESS;
+    }
+
+    internal static PalError CheckDescriptor(int fd)
+        => GetOpenFile(fd) is null ? PalError.EBADF : PalError.SUCCESS;
+
     private static readonly OpenFileState?[] s_openFiles = new OpenFileState?[MaxOpenFiles];
     private static readonly DirectoryStreamState?[] s_directoryStreams = new DirectoryStreamState?[MaxDirectoryStreams];
 
@@ -187,6 +297,8 @@ internal static unsafe class FileDescriptorTable
 
         // A pending unlink on the node executes inside Dispose once this was
         // the last open handle — VfsManager tracks its own handles.
+        // POSIX closes also release advisory locks held through the descriptor.
+        s_advisoryLocks.RemoveAll(item => item.Descriptor == fd);
         file.Handle.Dispose();
         s_openFiles[fd - FirstFileDescriptor] = null;
         return PalError.SUCCESS;
@@ -461,7 +573,7 @@ internal static unsafe class FileDescriptorTable
         return ApplyMode(file.Handle.Inode, mode);
     }
 
-    internal static PalError CopyDescriptor(int sourceFd, int destinationFd)
+    internal static PalError CopyDescriptor(int sourceFd, int destinationFd, long sourceLength)
     {
         OpenFileState? source = GetOpenFile(sourceFd);
         OpenFileState? destination = GetOpenFile(destinationFd);
@@ -470,14 +582,22 @@ internal static unsafe class FileDescriptorTable
             return PalError.EBADF;
         }
 
-        byte[] chunk = new byte[CopyChunkBytes];
-        while (true)
+        if (sourceLength < 0)
         {
-            long read = source.Handle.Read(chunk);
+            return PalError.EINVAL;
+        }
+
+        byte[] chunk = new byte[CopyChunkBytes];
+        long remaining = sourceLength;
+        while (remaining > 0)
+        {
+            int requested = remaining < chunk.Length ? (int)remaining : chunk.Length;
+            long read = source.Handle.Read(chunk.AsSpan(0, requested));
             if (read <= 0)
             {
                 return PalError.SUCCESS;
             }
+            remaining -= read;
 
             int total = 0;
             while (total < (int)read)
@@ -491,6 +611,8 @@ internal static unsafe class FileDescriptorTable
                 total += (int)written;
             }
         }
+
+        return PalError.SUCCESS;
     }
 
     /// <summary>Routes fd 1/2 writes (Debug/stderr output from the BCL) to the serial console.</summary>

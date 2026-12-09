@@ -398,7 +398,7 @@ internal class TcpConnection : IDisposable
         }
         else if (packet._syn)
         {
-            LocalEndPoint.Address = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
+            LocalEndPoint.Address = IPConfig.FindNetwork(packet.SourceIP) ?? throw new InvalidOperationException("Cannot accept TCP connection without a local network address");
             RemoteEndPoint.Address = packet.SourceIP;
             RemoteEndPoint.Port = packet.SourcePort;
 

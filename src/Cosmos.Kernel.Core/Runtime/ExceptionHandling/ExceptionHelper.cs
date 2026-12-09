@@ -907,7 +907,7 @@ internal static unsafe partial class ExceptionHelper
             ExceptionIDs.InvalidCast => new InvalidCastException(),
             ExceptionIDs.Overflow => new OverflowException(),
             ExceptionIDs.ArrayTypeMismatch => new ArrayTypeMismatchException(),
-            _ => new Exception($"Unknown runtime exception: {id}"),
+            _ => new InvalidOperationException($"Unknown runtime exception: {id}"),
         };
     }
 }

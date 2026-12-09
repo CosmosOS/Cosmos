@@ -1,3 +1,4 @@
+#nullable enable annotations
 namespace BigGustave
 {
     using System;

@@ -230,6 +230,11 @@ public static class UdpClientPlug
     [PlugMember]
     public static void Dispose(UdpClient aThis, bool disposing)
     {
+        if (!disposing)
+        {
+            return;
+        }
+
         int id = GetId(aThis);
         if (_clientSockets.TryGetValue(id, out var socket))
         {

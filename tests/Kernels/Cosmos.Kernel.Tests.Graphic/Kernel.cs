@@ -414,13 +414,13 @@ public class Kernel : Sys.Kernel
     private static void TestBitmaps()
     {
         Assert.True(s_bitmap.Width == 10 && s_bitmap.Height == 10, "Bitmap width and height set correctly");
-        Assert.True(s_bitmap.RawData.Length == 100, "Bitmap data size makes sense");
+        Assert.True(s_bitmap.GetRawData().Length == 100, "Bitmap data size makes sense");
         MemoryStream savedBitmap = new MemoryStream();
         s_letter.Save(savedBitmap);
         byte[] bitmapData = savedBitmap.ToArray();
         Assert.Equal(bitmapData, s_letterData, "Saving a bitmap creates the same data as used to create it");
         Bitmap letter2 = new Bitmap(bitmapData);
-        Assert.Equal(letter2.RawData, s_letter.RawData, "Creating a new bitmap from saved bitmap creates same bitmap");
+        Assert.Equal(letter2.GetRawData(), s_letter.GetRawData(), "Creating a new bitmap from saved bitmap creates same bitmap");
 
         // A 1x1 32-bit BI_RGB BMP whose fourth byte is 0: the byte is unused,
         // so the pixel loads opaque instead of invisible.
@@ -432,7 +432,7 @@ public class Kernel : Sys.Kernel
             0, 0, 0, 0, 0, 0, 0, 0,
             0x10, 0x20, 0x30, 0x00,                            // B, G, R, unused
         ];
-        Assert.Equal(unchecked((int)0xFF302010), new Bitmap(noAlpha).RawData[0], "A 32-bit BMP without alpha loads opaque");
+        Assert.Equal(unchecked((int)0xFF302010), new Bitmap(noAlpha).GetRawData()[0], "A 32-bit BMP without alpha loads opaque");
     }
 
 
@@ -501,20 +501,20 @@ public class Kernel : Sys.Kernel
             "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAJklEQVR4nF3JMQ4AIBDDMPd+zsvLAAPCW5SURoFG6K1jfOb9lbUBeK8JgkrGyJkAAAAASUVORK5CYII="));
 
         Assert.True(rgba.Width == 4 && rgba.Height == 4, "PNG width and height decoded correctly");
-        Assert.Equal(rgba.RawData[0], unchecked((int)0xFFFF0000), "PNG top-left pixel is red");
-        Assert.Equal(rgba.RawData[3], unchecked((int)0xFF00FF00), "PNG top-right pixel is green");
-        Assert.Equal(rgba.RawData[1], unchecked((int)0xFF0000FF), "PNG background pixel is blue");
-        Assert.Equal(rgba.RawData[12], unchecked((int)0xFFFFFFFF), "PNG bottom-left pixel is white");
-        Assert.Equal(rgba.RawData[15], unchecked((int)0x80FF0000), "PNG alpha channel is preserved");
+        Assert.Equal(rgba.GetRawData()[0], unchecked((int)0xFFFF0000), "PNG top-left pixel is red");
+        Assert.Equal(rgba.GetRawData()[3], unchecked((int)0xFF00FF00), "PNG top-right pixel is green");
+        Assert.Equal(rgba.GetRawData()[1], unchecked((int)0xFF0000FF), "PNG background pixel is blue");
+        Assert.Equal(rgba.GetRawData()[12], unchecked((int)0xFFFFFFFF), "PNG bottom-left pixel is white");
+        Assert.Equal(rgba.GetRawData()[15], unchecked((int)0x80FF0000), "PNG alpha channel is preserved");
 
         /* 4x4 paletted PNG (PLTE chunk): color index cycles red, green, blue */
         Png paletted = new Png(Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAMAAACeL25MAAADAFBMVEX/AAAA/wAAAP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUz4tDAAAAE0lEQVR4nGNgYGRiAGFGBiYYEwAApwAQmSkL9AAAAABJRU5ErkJggg=="));
 
         Assert.True(paletted.Width == 4 && paletted.Height == 4, "Paletted PNG width and height decoded correctly");
-        Assert.Equal(paletted.RawData[0], unchecked((int)0xFFFF0000), "Paletted PNG index 0 maps to red");
-        Assert.Equal(paletted.RawData[1], unchecked((int)0xFF00FF00), "Paletted PNG index 1 maps to green");
-        Assert.Equal(paletted.RawData[2], unchecked((int)0xFF0000FF), "Paletted PNG index 2 maps to blue");
+        Assert.Equal(paletted.GetRawData()[0], unchecked((int)0xFFFF0000), "Paletted PNG index 0 maps to red");
+        Assert.Equal(paletted.GetRawData()[1], unchecked((int)0xFF00FF00), "Paletted PNG index 1 maps to green");
+        Assert.Equal(paletted.GetRawData()[2], unchecked((int)0xFF0000FF), "Paletted PNG index 2 maps to blue");
     }
 
     private static void TestColorClass()
@@ -608,10 +608,10 @@ public class Kernel : Sys.Kernel
         canvas.DrawImage(s_bitmap, 10, 10);
         // DrawImage blends, and the letter is transparent around the glyph:
         // copy it raw so GetImage reads back exactly its pixels.
-        canvas.DrawArray(s_letter.RawData, 50, 10, s_letter.Width, s_letter.Height);
+        canvas.DrawArray(s_letter.GetRawData(), 50, 10, s_letter.Width, s_letter.Height);
 
         Bitmap GetImageTest = canvas.GetImage(50, 10, (int)s_letter.Width, (int)s_letter.Height);
-        Assert.Equal(GetImageTest.RawData, s_letter.RawData, "GetImage returns correct values");
+        Assert.Equal(GetImageTest.GetRawData(), s_letter.GetRawData(), "GetImage returns correct values");
 
         /* Drawing BitmapHeaderV5 image */
         Bitmap v5header = new Bitmap(Convert.FromBase64String(s_parrot));
@@ -851,8 +851,8 @@ public class Kernel : Sys.Kernel
     {
         // A two-pixel image: opaque red, then half-transparent green.
         Bitmap image = new(2, 1, ColorDepth.ColorDepth32);
-        image.RawData[0] = OpaqueRed;
-        image.RawData[1] = HalfGreen;
+        image.GetRawData()[0] = OpaqueRed;
+        image.GetRawData()[1] = HalfGreen;
 
         // DrawImage over an opaque canvas: opaque pixels replace, translucent
         // ones blend with exact rounding and stay opaque.
@@ -865,7 +865,7 @@ public class Kernel : Sys.Kernel
 
         // DrawArray is the raw copy: the translucent pixel replaces the blue.
         canvas.Clear(OpaqueBlue);
-        canvas.DrawArray(image.RawData, 1, 1, 2, 1);
+        canvas.DrawArray(image.GetRawData(), 1, 1, 2, 1);
         Assert.Equal(HalfGreen, canvas.GetRawPointColor(2, 1), "DrawArray copies a translucent pixel raw");
 
         // A translucent DrawPoint blends the same way as DrawImage.

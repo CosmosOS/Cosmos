@@ -114,7 +114,7 @@ public class IcmpPacket : IPPacket
         {
             case 0: // Echo reply
                 Serial.WriteString("[ICMP] Received echo reply from ");
-                Serial.WriteString(icmpPacket.SourceIP.ToString());
+                Serial.WriteString((icmpPacket.SourceIP.ToString()) ?? string.Empty);
                 Serial.WriteString("\n");
 
                 IcmpClient? receiver = IcmpClient.GetClient(icmpPacket.SourceIP);
@@ -127,7 +127,7 @@ public class IcmpPacket : IPPacket
                 IcmpEchoReply reply = new(request);
 
                 Serial.WriteString("[ICMP] Sending echo reply to ");
-                Serial.WriteString(reply.DestinationIP.ToString());
+                Serial.WriteString((reply.DestinationIP.ToString()) ?? string.Empty);
                 Serial.WriteString("\n");
 
                 IPv4OutgoingBuffer.AddPacket(reply);

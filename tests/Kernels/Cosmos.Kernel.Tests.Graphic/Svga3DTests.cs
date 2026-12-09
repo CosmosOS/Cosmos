@@ -620,9 +620,9 @@ public static class Svga3DTests
             uint start = adapter.NextCommand;
 
             Bitmap image = new(SmallImageSide, SmallImageSide, ColorDepth.ColorDepth32);
-            for (int i = 0; i < image.RawData.Length; i++)
+            for (int i = 0; i < image.GetRawData().Length; i++)
             {
-                image.RawData[i] = unchecked((int)0xFF204060u) + i;
+                image.GetRawData()[i] = unchecked((int)0xFF204060u) + i;
             }
 
             Texture texture = canvas.CreateTexture(image);

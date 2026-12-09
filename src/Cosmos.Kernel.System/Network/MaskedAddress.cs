@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System;
 using System.Runtime.CompilerServices;
 
 namespace Cosmos.Kernel.System.Network;
@@ -125,22 +126,22 @@ public readonly ref struct MaskedAddress : IEquatable<MaskedAddress>
     }
 
     /// <summary>
-    /// Not supported: a stack-only value is never boxed, so there is no object to compare with.
+    /// This stack-only value cannot be boxed into an object; an object is never equal to it.
     /// </summary>
-    /// <param name="obj">Ignored.</param>
-    /// <exception cref="NotImplementedException">Always.</exception>
-    public override bool Equals(object obj)
-    {
-        throw new NotImplementedException();
-    }
+    /// <param name="obj">The other object.</param>
+    /// <returns>Always false, because the address cannot be boxed.</returns>
+    public override bool Equals(object? obj) => obj?.GetType() == typeof(MaskedAddress);
 
-    /// <summary>
-    ///
-    /// </summary>
-    /// <returns></returns>
-    /// <exception cref="NotImplementedException"></exception>
+    /// <summary>A hash that includes the address family and all 128 address bits.</summary>
+    /// <returns>The hash of the full masked address.</returns>
     public override int GetHashCode()
     {
-        throw new NotImplementedException();
+        HashCode hash = new();
+        hash.Add(AddressFamily);
+        hash.Add(Segment1);
+        hash.Add(Segment2);
+        hash.Add(Segment3);
+        hash.Add(Segment4);
+        return hash.ToHashCode();
     }
 }

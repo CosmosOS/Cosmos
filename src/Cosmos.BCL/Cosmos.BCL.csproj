@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- This project contains portable BCL implementations, not NativeAOT platform glue. -->
+    <PackageId>Cosmos.BCL</PackageId>
+    <Title>Cosmos Portable BCL Support</Title>
+    <Description>Portable BCL functionality factored out of Cosmos kernel plugs.</Description>
+    <PackageTags>cosmos;bcl;portable;multikernel</PackageTags>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

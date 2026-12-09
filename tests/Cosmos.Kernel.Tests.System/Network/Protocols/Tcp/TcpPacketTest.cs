@@ -99,9 +99,9 @@ public class TcpPacketTest
         {
             TcpPacket packet = new(s_localV4, s_peerV4, LocalPort, PeerPort,
                 2000, 3000, 20, (byte)(TcpFlags.PSH | TcpFlags.ACK), 8192, 0, Payload());
-            packet.RawData[^1] ^= 0x01;
+            packet.GetRawData()[^1] ^= 0x01;
 
-            Assert.That(new TcpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new TcpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
     }
 
@@ -159,9 +159,9 @@ public class TcpPacketTest
         {
             TcpPacket packet = new(s_localV6, s_peerV6, LocalPort, PeerPort,
                 1000, 0, 20, (byte)TcpFlags.SYN, 8192, 0);
-            packet.RawData[IPv6Packet.DestinationOffset + 15] ^= 0x01;
+            packet.GetRawData()[IPv6Packet.DestinationOffset + 15] ^= 0x01;
 
-            Assert.That(new TcpPacket(packet.RawData).VerifyChecksum(), Is.False);
+            Assert.That(new TcpPacket(packet.GetRawData()).VerifyChecksum(), Is.False);
         }
     }
 
@@ -192,7 +192,7 @@ public class TcpPacketTest
                 // the flags byte only when the IPv4 header carries no options.
                 // Here byte 47 sits inside the acknowledgment number and reads
                 // zero, so every flag came back clear.
-                Assert.That(packet.RawData[47], Is.EqualTo(0));
+                Assert.That(packet.GetRawData()[47], Is.EqualTo(0));
                 Assert.That(packet.GetFlags(), Is.EqualTo("SYN|ACK"));
                 Assert.That(packet.Checksum, Is.EqualTo(0x8a9b));
                 Assert.That(packet.VerifyChecksum(), Is.True);

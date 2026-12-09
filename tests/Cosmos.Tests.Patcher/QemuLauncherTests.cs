@@ -171,6 +171,25 @@ public class QemuLauncherTests
         Assert.Contains(" -device virtio-blk-pci,drive=vblkdisk1,bus=rp1,id=vblk1", text);
     }
 
+    [Fact]
+    public void QemuLaunchOptions_DefaultToFourVirtualCpus()
+    {
+        QemuLaunchOptions options = new() { Architecture = "x64", IsoPath = "/tmp/kernel.iso" };
+        Assert.Equal(4, options.CpuCount);
+    }
+
+    [Fact]
+    public void AppendArm64Args_EmitsFourVirtualCpus()
+    {
+        StringBuilder args = new();
+        QemuLauncher.AppendArm64Args(args, new QemuLaunchOptions
+        {
+            Architecture = "arm64",
+            IsoPath = "/tmp/kernel.iso"
+        });
+        Assert.Contains(" -smp 4", args.ToString());
+    }
+
     // The virt machine turns -cdrom into a virtio-blk-pci function a
     // virtio-blk driver would bind; virtio-scsi keeps the ISO off the block
     // layer (stage9-experiments.md E5).

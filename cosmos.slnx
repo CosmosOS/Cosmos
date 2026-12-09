@@ -5,6 +5,8 @@
         <Project Path="examples\VisualBasicKernel\VisualBasicKernel.vbproj" />
     </Folder>
     <Folder Name="/src/">
+        <Project Path="src/Cosmos.BCL/Cosmos.BCL.csproj" />
+        <Project Path="src/Cosmos.Kernel.Contracts/Cosmos.Kernel.Contracts.csproj" />
         <Project Path="src/Cosmos.Kernel.Boot.Limine/Cosmos.Kernel.Boot.Limine.csproj" />
         <Project Path="src/Cosmos.Kernel.Core/Cosmos.Kernel.Core.csproj" />
         <Project Path="src/Cosmos.Kernel.Core.X64/Cosmos.Kernel.Core.X64.csproj" />
