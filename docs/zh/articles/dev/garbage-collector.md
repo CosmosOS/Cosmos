@@ -1,5 +1,5 @@
 ---
-source_hash: 7a98b9587c6319ec3ecd457a661dc8f81c832486
+source_hash: d2cbe2f379efb79c21910f4fb1b44ef5863aa015
 ---
 ![猎户座的 212 小时曝光照片](images/orion-gc.jpg)
 
@@ -36,7 +36,7 @@ GC 通常在多线程内核中运行，但并不依赖多线程。[调度器](sc
 
 ### MethodTable
 
-ILC（NativeAOT 的预先编译器；参见[内核编译步骤](build/kernel-compilation-steps.md)）编译的每个托管类型都有一个 `MethodTable`，这是一个位于内核数据段中的类型描述符，从不位于 GC 堆上。GC 会读取其中的几个字段：
+每个托管类型都有一个 `MethodTable`，这是一个从不位于 GC 堆上的类型描述符。ILC（NativeAOT 的预先编译器；参见[内核编译步骤](build/kernel-compilation-steps.md)）把它编译的每个类型的 `MethodTable` 生成到内核数据段中。GC 会读取其中的几个字段：
 
 | 字段 | 用途 |
 |-------|---------|
@@ -45,7 +45,9 @@ ILC（NativeAOT 的预先编译器；参见[内核编译步骤](build/kernel-com
 | `HasComponentSize` | 对数组和字符串为 true |
 | `ContainsGCPointers` | 如果实例包含 GC 必须追踪的引用，则为 true |
 
-由于 `MethodTable` 指针总是位于内核空间、堆之外，GC 将其用作有效性过滤器：如果候选对象的第一个字为 null、指向 GC 堆内部，或位于 `AddressSpace.KernelSpaceStart` 之下，它就不可能是真正的对象。
+少数类型在内核运行期间才得到它们的 `MethodTable`。对于一个泛型虚方法，ILC 只为所有可用来调用它的引用类型编译一次，而这段共享代码所指名的类型，由运行时的类型加载器在首次调用时构建：LINQ 的 `Where(...).Select(...)` 作用于引用类型时背后的迭代器就是常见的例子。类型加载器从非托管堆中取得这块内存，而该堆在 x64 上位于高半区，在 ARM64 上位于其物理地址处，因此没有哪个地址界限能把这样的 `MethodTable` 与数据区分开来。
+
+GC 把这两个位置用作有效性过滤器（`IsMethodTable`）：当候选对象的第一个字指向内核镜像或非托管堆内部时，它就是一个 `MethodTable`。如果候选对象的第一个字为 null、指向 GC 堆内部，或其低半部分为零，它就不可能是真正的对象。低半部分为零，是遍历落在存放相邻对象[运行时对象头](gc-concepts/object-header.md)的槽位上时该对象头读出来的样子（参见[清除阶段](#sweep-phase)）：瘦锁的线程 ID 在那里读作该 ID 乘以 4 GiB，在 ARM64 上这可能是非托管堆中的一个地址。
 
 这些字段唯一没有描述的，是实例内部引用所在的位置。这一布局存放在紧挨 `MethodTable` 之前的 GCDesc 中（参见 [GCDesc](#gcdesc)）。
 
@@ -414,9 +416,9 @@ flowchart TD
     POP -->|no| READ["PopMarkStack(),
     GetMethodTable() masks
     off the mark bit"]
-    READ --> MT{"Plausible MethodTable?
-    (not null, not inside the GC heap,
-    not below KernelSpaceStart)"}
+    READ --> MT{"IsMethodTable()?
+    (in the kernel image or
+    in the unmanaged heap)"}
     MT -->|no| POP
     MT -->|yes| MARKED{"IsMarked?"}
     MARKED -->|yes| POP
@@ -541,7 +543,7 @@ flowchart TD
 清除阶段从 `Start` 到 `Bump` 线性遍历每个段，把连续的死空间累积成一个空闲区间。有三类非存活的字会被并入该区间：
 
 - 先前垃圾回收留下的空闲块（第一个字等于空闲标识 `MethodTable`），按其存储的大小跨过；
-- 第一个字不可能是 `MethodTable` 的填充字（为 null、低于内核空间，或位于 GC 堆内部）。它们来自太小而无法打上标记的已清零 TLAB 空隙、在空隙旁边写入 `objRef - 4` 处的运行时对象头，或过时数据。它们每次跳过一个指针大小的字；
+- 第一个字不可能是 `MethodTable` 的填充字（为 null、低半部分为零，或位于 GC 堆内部）。它们来自太小而无法打上标记的已清零 TLAB 空隙、在空隙旁边写入 `objRef - 4` 处的运行时对象头，或过时数据。它们每次跳过一个指针大小的字；
 - 未标记的对象，计为已释放。
 
 遇到已标记的对象时，会为下一轮取消其标记，并把待处理的区间作为 `FreeBlock` 写入空闲链表（减去 8 字节的保留尾部，这部分会被清理而不是回收再利用）。小于 32 字节的区间（即[空闲链表](#free-lists)中的登记下限）会被丢弃，成为下一次清除时的填充。到达 `Bump` 的区间则改为通过把 `Bump` 往回移来回收，正是这一点让清空的段可以归还给页分配器。
@@ -616,7 +618,7 @@ flowchart TD
 
 ## 测试
 
-[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 96 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
+[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 100 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
 
 - 精确的回收统计（`GC_CollectBasic`、`GC_UnreachableExactCount`），
 - 弱句柄和依赖句柄的行为（`GC_WeakReference`、`GC_DependentHandle`、`GC_DependentHandleCleanup`），以及两个线程同时扩展句柄存储区（`GC_HandleStore_ConcurrentSegmentGrowth`），
@@ -624,6 +626,7 @@ flowchart TD
 - 通过句柄主干实现的静态字段可达性（`GC_StaticOnlyReachability`），
 - 精确栈扫描与 funclet 栈帧（`GC_PreciseStackScan`、`GC_FuncletNoFalseRoot`、`GC_FuncletNoCrashOnAllocInCatch`、`GC_StackScanPaddingStress`），
 - malloc 堆保持不被触及（`GC_MallocHeapNotSwept`），
+- 类型由类型加载器在内核运行期间构建的对象（`GC_RuntimeBuiltType_*`，位于 `RuntimeBuiltTypeTests.cs`）：被标记并与其引用的对象一同保留、能通过内部指针找到、在固定堆上保留，并被清除阶段按其大小跨过，
 - 反复垃圾回收下的多线程分配（`GC_MultithreadChurnUnderCollect`），
 - 当位于引导加载程序栈上的主线程被切换出去时，由工作线程执行的一次垃圾回收（`GC_CollectFromWorkerThread`），
 - TLAB 统计与空隙标记（`GC_TLAB_*`），
