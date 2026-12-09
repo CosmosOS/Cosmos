@@ -15,6 +15,75 @@ namespace DevKernel.Storage;
 /// </summary>
 internal static class StorageView
 {
+    /// <summary>
+    /// Developer-customisable drive display/parse policy; not an ABI choice
+    /// made by the Cosmos kernel. Swap this policy to use other names.
+    /// </summary>
+    public static IDriveIdentifierPolicy Identifiers { get; set; } = new AlphabeticDriveIdentifiers();
+
+    /// <summary>
+    /// The fixed kernel boot disk always appears as drive A, regardless of
+    /// controller discovery order; other disks keep their relative order.
+    /// The same mapping is used for both display and command parsing.
+    /// </summary>
+    private static int BootPhysicalIndex()
+    {
+        IReadOnlyList<IBlockDevice> devices = StorageManager.Devices;
+        for (int i = 0; i < devices.Count; i++)
+        {
+            if (BootDiskSafety.IsProtectedDisk(devices[i]))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int ToLogicalIndex(int physicalIndex)
+    {
+        int boot = BootPhysicalIndex();
+        if (boot < 0)
+        {
+            return physicalIndex;
+        }
+        if (physicalIndex == boot)
+        {
+            return 0;
+        }
+        return physicalIndex < boot ? physicalIndex + 1 : physicalIndex;
+    }
+
+    private static int ToPhysicalIndex(int logicalIndex)
+    {
+        int boot = BootPhysicalIndex();
+        if (boot < 0)
+        {
+            return logicalIndex;
+        }
+        if (logicalIndex == 0)
+        {
+            return boot;
+        }
+        return logicalIndex <= boot ? logicalIndex - 1 : logicalIndex;
+    }
+
+    public static string DriveName(int diskIndex) => Identifiers.Drive(ToLogicalIndex(diskIndex));
+    public static string PartitionName(int partIndex) => Identifiers.Partition(partIndex);
+    public static string VolumeName(int diskIndex, int partIndex) => DriveName(diskIndex) + " " + PartitionName(partIndex);
+
+    public static bool TryParseDrive(string name, out int diskIndex)
+    {
+        diskIndex = -1;
+        if (!Identifiers.TryDrive(name, out int logicalIndex))
+        {
+            return false;
+        }
+        diskIndex = ToPhysicalIndex(logicalIndex);
+        return true;
+    }
+
+    public static bool TryParsePartition(string name, out int partIndex) => Identifiers.TryPartition(name, out partIndex);
+
     /// <summary>Column width (chars) used to pad the labels of the disk listings.</summary>
     public const int DiskLabelColumnWidth = 17;
 
@@ -57,7 +126,7 @@ internal static class StorageView
     public static void PrintDeviceBlock(int index, IBlockDevice device, bool detailed)
     {
         ulong totalBytes = device.BlockCount * device.BlockSize;
-        Terminal.InfoLine($"[{index}] Name", device.Name, DiskLabelColumnWidth);
+        Terminal.InfoLine($"[{DriveName(index)}] Name", device.Name, DiskLabelColumnWidth);
         if (detailed)
         {
             Terminal.InfoLine("    Block Size", device.BlockSize.ToString() + " B", DiskLabelColumnWidth);
@@ -117,7 +186,19 @@ internal static class StorageView
             };
         }
 
-        return "unknown";
+        // Newly created user-data partitions are all-zero and deliberately
+        // contain no filesystem. Say UNFORMATTED rather than suggesting the
+        // partition table itself is defective.
+        bool anyData = false;
+        for (int i = 0; i < boot.Length; i++)
+        {
+            if (boot[i] != 0)
+            {
+                anyData = true;
+                break;
+            }
+        }
+        return anyData ? "unknown" : "UNFORMATTED";
     }
 
     /// <summary>

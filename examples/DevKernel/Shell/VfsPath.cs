@@ -23,6 +23,14 @@ internal static class VfsPath
     /// <summary>Makes <paramref name="path"/> absolute, anchoring a relative one at <paramref name="cwd"/>.</summary>
     public static string Resolve(string cwd, string path)
     {
+        // The shell supports logical volume names without requiring the user
+        // to know the VFS mountpoint or the physical disk number.
+        if (path.StartsWith("Users:", StringComparison.OrdinalIgnoreCase))
+        {
+            string suffix = path.Substring("Users:".Length).Replace('\\', '/');
+            return "/Users" + (suffix.Length == 0 ? "" : suffix[0] == '/' ? suffix : "/" + suffix);
+        }
+
         if (path.Length > 0 && path[0] == Separator)
         {
             return path;
@@ -34,6 +42,20 @@ internal static class VfsPath
         }
 
         return cwd + Separator + path;
+    }
+
+    /// <summary>Display a logical storage name, not the internal mount path.</summary>
+    public static string Display(string path)
+    {
+        if (path == "/Users")
+        {
+            return "Users:";
+        }
+        if (path.StartsWith("/Users/", StringComparison.Ordinal))
+        {
+            return "Users:" + path.Substring("/Users".Length);
+        }
+        return path;
     }
 
     /// <summary>Collapses <c>.</c> and <c>..</c> components; returns <see cref="Root"/> when nothing remains.</summary>

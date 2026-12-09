@@ -67,7 +67,7 @@ internal static class DiskCommands
                         return;
                     }
 
-                    DiskRead(lba);
+                    DiskRead(context, lba);
                 },
             },
             new ShellCommand
@@ -85,7 +85,7 @@ internal static class DiskCommands
                         return;
                     }
 
-                    DiskWrite(lba, value);
+                    DiskWrite(context, lba, value);
                 },
             },
             new ShellCommand
@@ -93,7 +93,7 @@ internal static class DiskCommands
                 Name = "disktest",
                 Usage = "disktest",
                 Description = "Run a quick write/read roundtrip on the primary disk",
-                Execute = static (context, args) => DiskTest(),
+                Execute = static (context, args) => DiskTest(context),
             });
     }
 
@@ -121,11 +121,17 @@ internal static class DiskCommands
         return false;
     }
 
-    private static void DiskRead(ulong lba)
+    private static void DiskRead(ShellContext context, ulong lba)
     {
         IBlockDevice? device = RequirePrimaryDevice();
         if (device == null || !IsAddressable(device, lba, "LBA"))
         {
+            return;
+        }
+
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required for raw disk reads.");
             return;
         }
 
@@ -149,11 +155,23 @@ internal static class DiskCommands
         Console.WriteLine();
     }
 
-    private static void DiskWrite(ulong lba, byte value)
+    private static void DiskWrite(ShellContext context, ulong lba, byte value)
     {
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required for raw disk operations.");
+            return;
+        }
+
         IBlockDevice? device = RequirePrimaryDevice();
         if (device == null || !IsAddressable(device, lba, "LBA"))
         {
+            return;
+        }
+
+        if (BootDiskSafety.IsProtectedDisk(device))
+        {
+            Terminal.Error("Raw writes to the boot disk are prohibited. Use 'format' on a non-boot partition.");
             return;
         }
 
@@ -164,11 +182,23 @@ internal static class DiskCommands
         Terminal.Success($"Wrote {device.BlockSize} bytes of 0x{value:X2} to LBA {lba}.");
     }
 
-    private static void DiskTest()
+    private static void DiskTest(ShellContext context)
     {
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required for raw disk operations.");
+            return;
+        }
+
         IBlockDevice? device = RequirePrimaryDevice();
         if (device == null || !IsAddressable(device, DiskTestLba, "Test LBA"))
         {
+            return;
+        }
+
+        if (BootDiskSafety.IsProtectedDisk(device))
+        {
+            Terminal.Error("Raw disk tests are disabled on the protected boot disk.");
             return;
         }
 

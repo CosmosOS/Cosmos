@@ -56,7 +56,7 @@ internal static class FileCommands
                 Name = "pwd",
                 Usage = "pwd",
                 Description = "Print current directory",
-                Execute = static (context, args) => Terminal.Info(context.Cwd),
+                Execute = static (context, args) => Terminal.Info(VfsPath.Display(context.Cwd)),
             },
             new ShellCommand
             {
@@ -165,7 +165,7 @@ internal static class FileCommands
             return;
         }
 
-        Terminal.Header("Contents of " + fullPath + ":");
+        Terminal.Header("Contents of " + VfsPath.Display(fullPath) + ":");
 
         if (entries.Count == 0)
         {

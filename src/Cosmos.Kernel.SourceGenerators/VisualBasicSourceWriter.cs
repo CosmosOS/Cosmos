@@ -35,7 +35,9 @@ internal sealed class VisualBasicSourceWriter : SourceWriter
         builder.Append("    Public Module CosmosEntryPoint\n");
         builder.Append("        ''' <summary>").Append(MainSummary).Append("</summary>\n");
         builder.Append("        Public Sub Main()\n");
+        builder.Append("            Global.Cosmos.Kernel.System.Diagnostics.BootTiming.Begin(Global.System.Diagnostics.Stopwatch.GetTimestamp())\n");
         builder.Append("            Global.").Append(InternalNamespace).Append(".DriverManifest.Register()\n");
+        builder.Append("            Global.Cosmos.Kernel.System.Diagnostics.BootTiming.Mark(\"Driver manifest registered\")\n");
         builder.Append("            Global.").Append(KernelEntryType).Append(".Start(New Global.").Append(kernelClass).Append("())\n");
         builder.Append("        End Sub\n");
         builder.Append("    End Module\n");

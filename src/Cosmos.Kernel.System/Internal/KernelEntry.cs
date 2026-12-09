@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.ComponentModel;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.Core.IO;
 
 namespace Cosmos.Kernel.System.Internal;
@@ -27,6 +28,7 @@ public static class KernelEntry
     {
         Serial.WriteString("[KernelEntry] Registering kernel\n");
         Kernel.Current = kernel;
+        BootTiming.Mark("Kernel registered");
 
         Serial.WriteString("[KernelEntry] Start called\n");
 

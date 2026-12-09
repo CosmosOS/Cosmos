@@ -1,6 +1,8 @@
 using System;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Timers;
+using DevKernel.Diagnostics;
 using DevKernel.Shell;
 using Sys = Cosmos.Kernel.System;
 
@@ -60,6 +62,14 @@ internal static class SystemCommands
                 Usage = "info",
                 Description = "Show system information",
                 Execute = static (context, args) => PrintSystemInfo(),
+            },
+            new ShellCommand
+            {
+                Name = "bootime",
+                Usage = "bootime [details]",
+                Description = "Kernel-to-shell startup time (or stage breakdown)",
+                MaxArgs = 1,
+                Execute = static (context, args) => ShowBootTime(args),
             },
             new ShellCommand
             {
@@ -125,6 +135,50 @@ internal static class SystemCommands
             Terminal.InfoLine(
                 "Framebuffer",
                 mode.Width + "x" + mode.Height + "x" + (int)mode.ColorDepth + " (" + KernelConsole.Default.Canvas.Name + ")");
+        }
+    }
+
+    private static void ShowBootTime(CommandArgs args)
+    {
+        if (args.Count != 0 && !string.Equals(args[0], "details", StringComparison.OrdinalIgnoreCase))
+        {
+            Terminal.Error("Usage: bootime [details]");
+            return;
+        }
+
+        if (!BootTiming.IsComplete)
+        {
+            Terminal.Warning("Boot timing has not finished (the primary shell is not ready yet).");
+            return;
+        }
+
+        Terminal.Header("Managed Kernel Boot Timing:");
+        Terminal.InfoLine("Kernel to shell", BootTiming.TotalMilliseconds.ToString("F3") + " ms");
+        if (BootTimeHistory.HasPrevious)
+        {
+            double previousMs = BootTimeHistory.PreviousMilliseconds;
+            Terminal.InfoLine("Previous boot", previousMs.ToString("F3") + " ms");
+            Terminal.InfoLine("Difference", (BootTiming.TotalMilliseconds - previousMs).ToString("+0.000;-0.000;0.000") + " ms");
+        }
+        else
+        {
+            Terminal.InfoLine("Previous boot", "Unavailable (requires a formatted Users volume)");
+        }
+
+        if (args.Count == 0)
+        {
+            Terminal.Hint("Run 'bootime details' for each stage and its duration.");
+            return;
+        }
+
+        Console.WriteLine();
+        Terminal.Header("Stage                              Delta (ms)   Total (ms)");
+        for (int i = 0; i < BootTiming.StageCount; i++)
+        {
+            Console.Write(BootTiming.StageName(i).PadRight(35));
+            Console.Write(BootTiming.StageDurationMilliseconds(i).ToString("F3").PadLeft(10));
+            Console.Write("   ");
+            Console.WriteLine(BootTiming.ElapsedMilliseconds(i).ToString("F3").PadLeft(10));
         }
     }
 

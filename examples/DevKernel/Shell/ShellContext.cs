@@ -13,11 +13,19 @@ internal sealed class ShellContext
     /// <summary>Name shown before the colon in the prompt.</summary>
     private const string DefaultPrompt = "cosmos";
 
-    public ShellContext(CommandShell shell, NetworkSession network)
+    public ShellContext(CommandShell shell, NetworkSession network, bool trustedLocalAdministrator = false)
     {
         Shell = shell;
         Network = network;
+        IsAdministrator = trustedLocalAdministrator;
     }
+
+    /// <summary>
+    /// Trusted boot policy: the local primary development shell is an admin;
+    /// sibling and Telnet shells are normal users by default. This is a
+    /// DevKernel demonstration, not authentication or OS-wide isolation.
+    /// </summary>
+    public bool IsAdministrator { get; }
 
     /// <summary>The registry backing this session, so <c>help</c> can enumerate it.</summary>
     public CommandShell Shell { get; }

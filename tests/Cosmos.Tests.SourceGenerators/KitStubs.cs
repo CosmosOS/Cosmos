@@ -112,6 +112,16 @@ internal static class KitStubs
             }
         }
 
+        namespace Cosmos.Kernel.System.Diagnostics
+        {
+            public static class BootTiming
+            {
+                public static long StartedAt;
+                public static void Begin(long timestamp) { StartedAt = timestamp; }
+                public static void Mark(string name) { if (name.Length == 0) StartedAt++; }
+            }
+        }
+
         namespace Cosmos.Kernel.System.Internal
         {
             public static class KernelEntry

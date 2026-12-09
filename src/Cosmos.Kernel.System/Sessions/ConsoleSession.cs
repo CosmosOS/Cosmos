@@ -47,6 +47,34 @@ public abstract class ConsoleSession
     private const int InputQueueCapacity = 64;
 
     private readonly Queue<KeyEvent> _input = new(InputQueueCapacity);
+
+    /// <summary>The shell explicitly enables history; unrelated readline users do not.</summary>
+    internal bool IsCommandHistoryEnabled { get; set; }
+
+    /// <summary>Per-session input history, never shared between virtual/remote consoles.</summary>
+    internal List<string> CommandHistory { get; } = new();
+
+    /// <summary>Bounded history avoids retaining unlimited user input in the kernel.</summary>
+    internal void RecordCommandLine(string line)
+    {
+        if (!IsCommandHistoryEnabled || string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        int count = CommandHistory.Count;
+        if (count != 0 && CommandHistory[count - 1] == line)
+        {
+            return;
+        }
+
+        const int maxEntries = 128;
+        if (count == maxEntries)
+        {
+            CommandHistory.RemoveAt(0);
+        }
+        CommandHistory.Add(line);
+    }
     private int _closed;
 
     /// <summary>

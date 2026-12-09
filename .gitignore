@@ -479,3 +479,8 @@ disk-audio.img
 
 # Build transcripts are local diagnostics, not source.
 /Logs/
+
+# Raw QEMU persistent guest disks must NEVER be accidentally committed.
+*.img
+*.raw
+*.qcow2

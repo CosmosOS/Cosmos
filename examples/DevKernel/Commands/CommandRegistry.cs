@@ -15,6 +15,7 @@ internal static class CommandRegistry
 
         SystemCommands.Register(shell);
         SessionCommands.Register(shell);
+        AccessCommands.Register(shell);
         KeyboardCommands.Register(shell);
         MemoryCommands.Register(shell);
         SchedulerCommands.Register(shell);
@@ -26,6 +27,8 @@ internal static class CommandRegistry
         DiskCommands.Register(shell);
         PartitionCommands.Register(shell);
         MountCommands.Register(shell);
+        FsInfoCommands.Register(shell);
+        UsersCommands.Register(shell);
         FileCommands.Register(shell);
         LuaCommands.Register(shell);
 

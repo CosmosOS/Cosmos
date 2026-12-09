@@ -2,6 +2,9 @@
 
 using System;
 using System.IO;
+using Cosmos.Kernel.System.Diagnostics;
+using Cosmos.Kernel.System.Sessions;
+using DevKernel.Diagnostics;
 
 namespace DevKernel.Shell;
 
@@ -22,13 +25,39 @@ internal static class ShellLoop
 
     /// <summary>Prompts for one command line and runs it.</summary>
     /// <returns>False once the shell should stop: the session closed, <c>exit</c> was typed, or a command failed with an error other than I/O.</returns>
-    public static bool RunOnce(ShellContext context)
+    public static bool RunOnce(ShellContext context, bool isPrimary = false)
     {
-        Terminal.WritePrompt(context.Prompt, context.Cwd);
+        // Only interactive shells retain command history. Other Console.ReadLine
+        // consumers (such as password prompts) do not opt in by default.
+        Terminal.WritePrompt(context.Prompt, VfsPath.Display(context.Cwd));
+
+        // A virtual console may already have a pending ReadLine; only the
+        // primary console defines the end of kernel-to-shell startup.
+        if (isPrimary)
+        {
+            BootTiming.Complete("Primary shell accepting input");
+        }
 
         try
         {
-            string? input = Console.ReadLine();
+            string? input;
+            ConsoleLineHistory.EnableForCurrentSession();
+            try
+            {
+                input = Console.ReadLine();
+            }
+            finally
+            {
+                // Never store a program's later password or data input in
+                // the shell's history: only commands typed at this prompt.
+                ConsoleLineHistory.DisableForCurrentSession();
+            }
+            if (isPrimary && input is not null)
+            {
+                // Persist only after input has been accepted, so disk I/O
+                // cannot artificially shorten the measured time to readiness.
+                BootTimeHistory.TrySaveCurrent();
+            }
             if (input is null)
             {
                 // No console left to read from; end the loop rather than

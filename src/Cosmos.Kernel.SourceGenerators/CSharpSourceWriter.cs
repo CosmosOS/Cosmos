@@ -31,7 +31,9 @@ internal sealed class CSharpSourceWriter : SourceWriter
         builder.Append("public static class CosmosEntryPoint\n{\n");
         builder.Append("    /// <summary>").Append(MainSummary).Append("</summary>\n");
         builder.Append("    public static void Main()\n    {\n");
+        builder.Append("        global::Cosmos.Kernel.System.Diagnostics.BootTiming.Begin(global::System.Diagnostics.Stopwatch.GetTimestamp());\n");
         builder.Append("        global::").Append(InternalNamespace).Append(".DriverManifest.Register();\n");
+        builder.Append("        global::Cosmos.Kernel.System.Diagnostics.BootTiming.Mark(\"Driver manifest registered\");\n");
         builder.Append("        global::").Append(KernelEntryType).Append(".Start(new global::").Append(kernelClass).Append("());\n");
         builder.Append("    }\n}\n");
         return builder.ToString();

@@ -18,14 +18,12 @@ internal static class VfsGuards
         }
 
         Terminal.Warning("No filesystem mounted.");
-        Terminal.Hint("To mount a filesystem and use 'ls':");
-        Terminal.Info("  1. lsdisk                 - show attached disks");
-        Terminal.Info("  2. lspart                 - list partitions on each disk");
-        Terminal.Info("  3. mkgpt <d>              - if disk has no partition table");
-        Terminal.Info("  4. mkpart <d> <mb>        - create a partition of <mb> MiB (or 'mkpart <d> <start> <mb>')");
-        Terminal.Info("  5. format <d> <p> [fs]    - format disk <d> partition <p> (fs: fat | fat12 | fat16 | fat32)");
-        Terminal.Info("  6. mount <d> <p> <path>   - mount disk <d> partition <p> at any path (e.g. /mnt)");
-        Terminal.Info("  7. cd <mountpoint>        - change into it, then 'ls'");
+        Terminal.Hint("For the fixed Cosmos disk, configure the blank Users partition:");
+        Terminal.Info("  1. lspart                   - find the UNFORMATTED second partition");
+        Terminal.Info("  2. format A 2 fat32     - format ONLY that data partition");
+        Terminal.Info("  3. users use A 2        - select the persistent Users store");
+        Terminal.Info("  4. cd Users:                - use the logical volume; then ls/write/cat");
+        Terminal.Info("For other disks, mkmbr/mkgpt, mkpart and mount remain available.");
         return false;
     }
 

@@ -1,6 +1,7 @@
 using System;
 using Cosmos.Kernel.System.Diagnostics;
 using DevKernel.Commands;
+using DevKernel.Diagnostics;
 using DevKernel.Network;
 using DevKernel.Shell;
 using DevKernel.Storage;
@@ -21,13 +22,19 @@ public class Kernel : Sys.Kernel
     /// <summary>Virtual consoles opened at boot beside the primary one, as tty2 onwards.</summary>
     private const int BootVirtualConsoles = 3;
 
-    private readonly ShellContext _shell = new(CommandRegistry.CreateDefault(), new NetworkSession());
+    private readonly ShellContext _shell = new(CommandRegistry.CreateDefault(), new NetworkSession(), trustedLocalAdministrator: true);
 
     protected override void BeforeRun()
     {
         Log.WriteString("[DevKernel] BeforeRun() called\n");
 
         FatBootstrap.RegisterAndAutoMount();
+        BootTiming.Mark("Filesystem mount attempted");
+        BootTimeHistory.TryLoadPrevious();
+        if (FatBootstrap.UsersReady)
+        {
+            _shell.Cwd = FatBootstrap.UsersMountPoint;
+        }
 
         Console.Clear();
         Console.WriteLine(BannerRule);
@@ -54,12 +61,13 @@ public class Kernel : Sys.Kernel
         Console.WriteLine("Type 'help' for available commands.");
 
         OpenVirtualConsoles();
+        BootTiming.Mark("Virtual consoles initialized");
         Console.WriteLine();
     }
 
     protected override void Run()
     {
-        if (!ShellLoop.RunOnce(_shell))
+        if (!ShellLoop.RunOnce(_shell, isPrimary: true))
         {
             Stop();
         }

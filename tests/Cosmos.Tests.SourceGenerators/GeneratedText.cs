@@ -27,7 +27,9 @@ internal static class GeneratedText
             + "public static class CosmosEntryPoint\n{\n"
             + "    /// <summary>Called by the runtime startup code once the managed world is up.</summary>\n"
             + "    public static void Main()\n    {\n"
+            + "        global::Cosmos.Kernel.System.Diagnostics.BootTiming.Begin(global::System.Diagnostics.Stopwatch.GetTimestamp());\n"
             + "        global::Cosmos.Kernel.System.Internal.DriverManifest.Register();\n"
+            + "        global::Cosmos.Kernel.System.Diagnostics.BootTiming.Mark(\"Driver manifest registered\");\n"
             + $"        global::Cosmos.Kernel.System.Internal.KernelEntry.Start(new global::{kernelClass}());\n"
             + "    }\n}\n";
     }
@@ -75,7 +77,9 @@ internal static class GeneratedText
             + "    Public Module CosmosEntryPoint\n"
             + "        ''' <summary>Called by the runtime startup code once the managed world is up.</summary>\n"
             + "        Public Sub Main()\n"
+            + "            Global.Cosmos.Kernel.System.Diagnostics.BootTiming.Begin(Global.System.Diagnostics.Stopwatch.GetTimestamp())\n"
             + "            Global.Cosmos.Kernel.System.Internal.DriverManifest.Register()\n"
+            + "            Global.Cosmos.Kernel.System.Diagnostics.BootTiming.Mark(\"Driver manifest registered\")\n"
             + $"            Global.Cosmos.Kernel.System.Internal.KernelEntry.Start(New Global.{kernelClass}())\n"
             + "        End Sub\n"
             + "    End Module\n"

@@ -79,7 +79,7 @@ try {
     # public repository. Leave the index intact for inspection if aborted.
     foreach ($file in $staged) {
         if ($file -match '(^|/)(\.env(?:\..*)?|Logs|artifacts|output[^/]*)(/|$)' -or
-            $file -match '\.(?:pem|p12|pfx|key|iso|nupkg|binlog|log)$') {
+            $file -match '\.(?:pem|p12|pfx|key|iso|img|raw|qcow2|nupkg|binlog|log)$') {
             throw "Sensitive or generated path is staged: $file. Unstage it before committing."
         }
     }

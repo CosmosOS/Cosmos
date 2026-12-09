@@ -2,6 +2,7 @@
 
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Hosting;
 using Cosmos.Kernel.System.Graphics;
 using CoreGC = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
@@ -65,6 +66,8 @@ public abstract partial class Kernel
             InternalCpu.EnableInterrupts();
         }
 
+        BootTiming.Mark("Interrupt setup complete");
+
         // Finalizers on a thread of their own, as in .NET, rather than on the
         // thread that collected or allocated next, which may hold a plain
         // SpinLock a finalizer needs (KernelConsole allocates under its lock).
@@ -78,20 +81,25 @@ public abstract partial class Kernel
             CoreGC.ThreadedFinalizer = true;
         }
 
+        BootTiming.Mark("Finalizer setup complete");
+
         // The driver stage: offers every node published so far to the
         // drivers in the manifest, children included, and returns once
         // every one of them has been offered.
         Serial.WriteString("[Kernel] Starting drivers...\n");
         new MonolithicDriverHost().Start();
+        BootTiming.Mark("Driver initialization complete");
         Serial.WriteString("[Kernel] Calling OnBoot()...\n");
 
         OnBoot();
+        BootTiming.Mark("OnBoot complete");
 
         EarlyGop.Enabled = false;
 
 
         Serial.WriteString("[Kernel] Calling BeforeRun()...\n");
         BeforeRun();
+        BootTiming.Mark("BeforeRun complete");
 
         Started = true;
 

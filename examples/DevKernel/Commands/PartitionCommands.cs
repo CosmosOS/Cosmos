@@ -33,74 +33,74 @@ internal static class PartitionCommands
                 Name = "lspart",
                 Usage = "lspart",
                 Description = "List partitions, grouped under each disk",
-                Execute = static (context, args) => ListPartitions(),
+                Execute = static (context, args) => ListPartitions(context),
             },
             new ShellCommand
             {
                 Name = "mkmbr",
-                Usage = "mkmbr <disk>",
+                Usage = "mkmbr <drive>",
                 Description = "Write a fresh empty MBR to a disk",
                 MinArgs = 1,
                 MaxArgs = 1,
                 Execute = static (context, args) =>
                 {
-                    if (!args.TryGetInt(0, out int diskNumber))
+                    if (!StorageView.TryParseDrive(args[0], out int diskNumber))
                     {
                         args.PrintUsage();
                         return;
                     }
 
-                    CreateTable(diskNumber, gpt: false);
+                    CreateTable(context, diskNumber, gpt: false);
                 },
             },
             new ShellCommand
             {
                 Name = "mkgpt",
-                Usage = "mkgpt <disk>",
+                Usage = "mkgpt <drive>",
                 Description = "Write a fresh empty GPT to a disk",
                 MinArgs = 1,
                 MaxArgs = 1,
                 Execute = static (context, args) =>
                 {
-                    if (!args.TryGetInt(0, out int diskNumber))
+                    if (!StorageView.TryParseDrive(args[0], out int diskNumber))
                     {
                         args.PrintUsage();
                         return;
                     }
 
-                    CreateTable(diskNumber, gpt: true);
+                    CreateTable(context, diskNumber, gpt: true);
                 },
             },
             new ShellCommand
             {
                 Name = "mkpart",
-                Usage = "mkpart <disk> [start_lba] <size_mb>",
+                Usage = "mkpart <drive> [start_lba] <size_mb>",
                 Description = "Create a partition (start LBA optional, appended when omitted)",
                 MinArgs = 2,
                 MaxArgs = 3,
-                Execute = static (context, args) => CreatePartitionEntry(args),
+                Execute = static (context, args) => CreatePartitionEntry(context, args),
             },
             new ShellCommand
             {
                 Name = "rmpart",
-                Usage = "rmpart <disk> <part>",
+                Usage = "rmpart <drive> <part>",
                 Description = "Delete a partition",
                 MinArgs = 2,
                 MaxArgs = 2,
                 Execute = static (context, args) =>
                 {
-                    if (!args.TryGetInt(0, out int diskNumber) || !args.TryGetInt(1, out int partitionNumber))
+                    if (!StorageView.TryParseDrive(args[0], out int diskNumber) || !StorageView.TryParsePartition(args[1], out int partitionNumber))
                     {
                         args.PrintUsage();
                         return;
                     }
 
-                    DeletePartitionEntry(diskNumber, partitionNumber);
+                    DeletePartitionEntry(context, diskNumber, partitionNumber);
                 },
             });
     }
 
-    private static void ListPartitions()
+    private static void ListPartitions(ShellContext context)
     {
         if (!StorageManager.IsEnabled)
         {
@@ -126,7 +126,11 @@ internal static class PartitionCommands
             IReadOnlyList<Partition> onDisk = StorageManager.GetPartitions(devices[i]);
             for (int p = 0; p < onDisk.Count; p++)
             {
-                PrintPartitionLine(p, onDisk[p]);
+                if (!context.IsAdministrator && BootDiskSafety.IsProtectedPartition(onDisk[p]))
+                {
+                    continue;
+                }
+                PrintPartitionLine(i, p, onDisk[p]);
             }
 
             if (onDisk.Count == 0)
@@ -136,13 +140,13 @@ internal static class PartitionCommands
         }
     }
 
-    private static void PrintPartitionLine(int localIndex, Partition partition)
+    private static void PrintPartitionLine(int diskIndex, int localIndex, Partition partition)
     {
         ulong sizeBytes = partition.BlockCount * partition.BlockSize;
 
         Console.Write(PartitionIndent);
         Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.Write("[" + localIndex + "] ");
+        Console.Write("[" + StorageView.VolumeName(diskIndex, localIndex) + "] ");
         Console.ResetColor();
         Console.ForegroundColor = ConsoleColor.White;
         Console.Write(partition.Name);
@@ -155,15 +159,33 @@ internal static class PartitionCommands
         Console.ForegroundColor = ConsoleColor.Magenta;
         Console.Write("  " + StorageView.DetectFilesystem(partition));
         Console.ResetColor();
+        if (BootDiskSafety.IsProtectedPartition(partition))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.Write("  BOOT [PROTECTED]");
+            Console.ResetColor();
+        }
         Console.WriteLine();
     }
 
-    private static void CreateTable(int diskNumber, bool gpt)
+    private static void CreateTable(ShellContext context, int diskNumber, bool gpt)
     {
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required to change a partition table.");
+            return;
+        }
+
         IBlockDevice? device = StorageManager.GetDevice(diskNumber);
         if (device == null)
         {
             Terminal.Error("Invalid disk number.");
+            return;
+        }
+
+        if (BootDiskSafety.IsProtectedDisk(device))
+        {
+            Terminal.Error("This is the Cosmos boot disk. Its partition table is protected; use 'lspart' and format only the Users partition.");
             return;
         }
 
@@ -177,16 +199,16 @@ internal static class PartitionCommands
         }
 
         StorageManager.RescanPartitions(device);
-        Terminal.Success((gpt ? "GPT" : "MBR") + " table written to disk " + diskNumber + ".");
+        Terminal.Success((gpt ? "GPT" : "MBR") + " table written to drive " + StorageView.DriveName(diskNumber) + ".");
     }
 
     /// <summary>
     /// Two accepted shapes: <c>mkpart &lt;disk&gt; &lt;size_mb&gt;</c> appends after
     /// the last partition, <c>mkpart &lt;disk&gt; &lt;start&gt; &lt;size_mb&gt;</c> places it explicitly.
     /// </summary>
-    private static void CreatePartitionEntry(CommandArgs args)
+    private static void CreatePartitionEntry(ShellContext context, CommandArgs args)
     {
-        if (!args.TryGetInt(0, out int diskNumber))
+        if (!StorageView.TryParseDrive(args[0], out int diskNumber))
         {
             args.PrintUsage();
             return;
@@ -213,11 +235,17 @@ internal static class PartitionCommands
             startSector = explicitStart;
         }
 
-        CreatePartitionEntry(diskNumber, startSector, sizeMb);
+        CreatePartitionEntry(context, diskNumber, startSector, sizeMb);
     }
 
-    private static void CreatePartitionEntry(int diskNumber, ulong? startSectorOrAuto, int sizeMb)
+    private static void CreatePartitionEntry(ShellContext context, int diskNumber, ulong? startSectorOrAuto, int sizeMb)
     {
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required to change a partition table.");
+            return;
+        }
+
         if (sizeMb <= 0)
         {
             Terminal.Error("Partition size must be greater than 0 MB.");
@@ -293,7 +321,7 @@ internal static class PartitionCommands
             ulong end = partition.StartSector + partition.BlockCount;
             if (startSector < end && startSector + sectorCount > partition.StartSector)
             {
-                Terminal.Error("Range overlaps partition [" + partition.StartSector + ".." + end + ").");
+                Terminal.Error("Range overlaps another partition.");
                 return false;
             }
         }
@@ -323,12 +351,34 @@ internal static class PartitionCommands
         return startSector;
     }
 
-    private static void DeletePartitionEntry(int diskNumber, int partitionNumber)
+    private static void DeletePartitionEntry(ShellContext context, int diskNumber, int partitionNumber)
     {
+        if (!context.IsAdministrator)
+        {
+            Terminal.Error("Administrator permission required to change a partition table.");
+            return;
+        }
+
         if (!StorageView.TryResolvePartition(diskNumber, partitionNumber, out Partition? partition))
         {
             Terminal.Error("Invalid disk/partition. Use 'lspart' to list.");
             return;
+        }
+
+        if (BootDiskSafety.IsProtectedPartition(partition))
+        {
+            Terminal.Error("Boot partition is protected: rmpart is prohibited for the kernel partition.");
+            return;
+        }
+
+        IReadOnlyList<Cosmos.Kernel.System.FileSystem.VfsMount> mounted = Cosmos.Kernel.System.FileSystem.VfsManager.Mounts;
+        for (int i = 0; i < mounted.Count; i++)
+        {
+            if (ReferenceEquals(mounted[i].Partition, partition))
+            {
+                Terminal.Error("Partition is mounted; unmount it before deleting it.");
+                return;
+            }
         }
 
         IBlockDevice host = partition.Host;
@@ -342,6 +392,6 @@ internal static class PartitionCommands
         }
 
         StorageManager.RescanPartitions(host);
-        Terminal.Success("Disk " + diskNumber + " partition " + partitionNumber + " deleted (LBA " + start + ", " + count + " sectors).");
+        Terminal.Success("Partition " + StorageView.VolumeName(diskNumber, partitionNumber) + " deleted (LBA " + start + ", " + count + " sectors).");
     }
 }

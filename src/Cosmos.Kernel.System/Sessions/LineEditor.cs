@@ -22,6 +22,8 @@ internal static class LineEditor
 
         // Position of the cursor within the line.
         int cursor = 0;
+        int historyIndex = session.CommandHistory.Count;
+        string unsentDraft = string.Empty;
 
         while (true)
         {
@@ -51,7 +53,9 @@ internal static class LineEditor
                     session.ShowLatestOutput();
                     session.Write('\n');
                     session.Flush();
-                    return line.ToString();
+                    string completed = line.ToString();
+                    session.RecordCommandLine(completed);
+                    return completed;
 
                 case Key.Backspace:
                     if (cursor > 0)
@@ -71,6 +75,30 @@ internal static class LineEditor
                         session.ShowLatestOutput();
                         line.Remove(cursor, 1);
                         RedrawTail(session, line, cursor);
+                        session.Flush();
+                    }
+                    break;
+
+                case Key.UpArrow:
+                    if (session.IsCommandHistoryEnabled && historyIndex > 0)
+                    {
+                        if (historyIndex == session.CommandHistory.Count)
+                        {
+                            unsentDraft = line.ToString();
+                        }
+                        historyIndex--;
+                        ReplaceLine(session, line, ref cursor, session.CommandHistory[historyIndex]);
+                        session.Flush();
+                    }
+                    break;
+
+                case Key.DownArrow:
+                    if (session.IsCommandHistoryEnabled && historyIndex < session.CommandHistory.Count)
+                    {
+                        historyIndex++;
+                        string next = historyIndex == session.CommandHistory.Count
+                            ? unsentDraft : session.CommandHistory[historyIndex];
+                        ReplaceLine(session, line, ref cursor, next);
                         session.Flush();
                     }
                     break;
@@ -133,6 +161,46 @@ internal static class LineEditor
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Replaces a recalled command and places the caret at its end. The
+    /// writer already handles clearing cells and remote-terminal updates.
+    /// </summary>
+    private static void ReplaceLine(ConsoleSession session, StringBuilder line, ref int cursor, string replacement)
+    {
+        session.ShowLatestOutput();
+        int oldLength = line.Length;
+        int originColumn = session.CursorLeft - cursor;
+        int originRow = session.CursorTop;
+        // Move to the first editable column. Keep the normal unwrapped case
+        // allocation-free except for the actual replacement string.
+        while (originColumn < 0 && originRow > 0)
+        {
+            originColumn += session.Cols;
+            originRow--;
+        }
+        if (originColumn < 0)
+        {
+            originColumn = 0;
+        }
+        session.SetCursorPosition(originColumn, originRow);
+        line.Clear();
+        line.Append(replacement);
+        int drawLength = oldLength > line.Length ? oldLength : line.Length;
+        for (int i = 0; i < drawLength; i++)
+        {
+            session.Write(i < line.Length ? line[i] : ' ');
+        }
+        cursor = line.Length;
+        int cursorColumn = originColumn + cursor;
+        int cursorRow = originRow + cursorColumn / session.Cols;
+        if (cursorRow < session.Rows)
+        {
+            session.SetCursorPosition(cursorColumn % session.Cols, cursorRow);
+        }
+        // When an exceptionally long command scrolls, the current cursor is
+        // already at the end; the shell remains editable normally.
     }
 
     /// <summary>Inserts a character at the cursor and moves the cursor past it.</summary>

@@ -27,37 +27,37 @@ internal static class MountCommands
             new ShellCommand
             {
                 Name = "format",
-                Usage = "format <disk> <part> [fs_type]",
+                Usage = "format <drive> <part> [fs_type]",
                 Description = "Format a partition (fs: fat | fat12 | fat16 | fat32, default fat)",
                 MinArgs = 2,
                 MaxArgs = 3,
                 Execute = static (context, args) =>
                 {
-                    if (!args.TryGetInt(0, out int diskNumber) || !args.TryGetInt(1, out int partitionNumber))
+                    if (!StorageView.TryParseDrive(args[0], out int diskNumber) || !StorageView.TryParsePartition(args[1], out int partitionNumber))
                     {
                         args.PrintUsage();
                         return;
                     }
 
-                    FormatPartition(diskNumber, partitionNumber, args.Count >= 3 ? args.GetLower(2) : DefaultFsType);
+                    FormatPartition(context, diskNumber, partitionNumber, args.Count >= 3 ? args.GetLower(2) : DefaultFsType);
                 },
             },
             new ShellCommand
             {
                 Name = "mount",
-                Usage = "mount <disk> <part> <mountpoint>",
-                Description = "Mount a partition at <mountpoint> (e.g. mount 0 0 /mnt)",
+                Usage = "mount <drive> <part> <mountpoint>",
+                Description = "Mount a partition at <mountpoint> (e.g. mount A 2 /Users)",
                 MinArgs = 3,
                 MaxArgs = 3,
                 Execute = static (context, args) =>
                 {
-                    if (!args.TryGetInt(0, out int diskNumber) || !args.TryGetInt(1, out int partitionNumber))
+                    if (!StorageView.TryParseDrive(args[0], out int diskNumber) || !StorageView.TryParsePartition(args[1], out int partitionNumber))
                     {
                         args.PrintUsage();
                         return;
                     }
 
-                    MountPartition(diskNumber, partitionNumber, args[2]);
+                    MountPartition(context, diskNumber, partitionNumber, args[2]);
                 },
             },
             new ShellCommand
@@ -74,7 +74,7 @@ internal static class MountCommands
                 Name = "mounts",
                 Usage = "mounts",
                 Description = "Show mounted filesystems",
-                Execute = static (context, args) => ShowMountPoints(),
+                Execute = static (context, args) => ShowMountPoints(context),
             });
     }
 
@@ -101,11 +101,19 @@ internal static class MountCommands
         }
     }
 
-    private static void FormatPartition(int diskNumber, int partitionNumber, string fsType)
+    private static void FormatPartition(ShellContext context, int diskNumber, int partitionNumber, string fsType)
     {
         if (!StorageView.TryResolvePartition(diskNumber, partitionNumber, out Partition? target))
         {
             Terminal.Error("Invalid disk/partition. Use 'lspart' to list.");
+            return;
+        }
+
+        if (BootDiskSafety.IsProtectedPartition(target))
+        {
+            Terminal.Error(context.IsAdministrator
+                ? "Boot partition is protected: formatting the kernel partition is prohibited."
+                : "Partition not available for formatting.");
             return;
         }
 
@@ -133,14 +141,14 @@ internal static class MountCommands
         {
             ulong sizeMiB = Units.ToMiB(target.BlockCount * target.BlockSize);
             Terminal.Error("Format failed: partition is likely too small for " + fsType.ToUpper() +
-                " (" + sizeMiB + " MiB). Try 'format " + diskNumber + " " + partitionNumber + " fat' to auto-pick a variant.");
+                " (" + sizeMiB + " MiB). Try 'format " + StorageView.VolumeName(diskNumber, partitionNumber) + " fat' to auto-pick a variant.");
             return;
         }
 
-        Terminal.Success("Disk " + diskNumber + " partition " + partitionNumber + " formatted as " + fsType.ToUpper() + ".");
+        Terminal.Success("Partition " + StorageView.VolumeName(diskNumber, partitionNumber) + " formatted as " + fsType.ToUpper() + ".");
     }
 
-    private static void MountPartition(int diskNumber, int partitionNumber, string mountPoint)
+    private static void MountPartition(ShellContext context, int diskNumber, int partitionNumber, string mountPoint)
     {
         if (!StorageView.TryResolvePartition(diskNumber, partitionNumber, out Partition? target))
         {
@@ -148,19 +156,32 @@ internal static class MountCommands
             return;
         }
 
-        if (string.IsNullOrEmpty(mountPoint) || mountPoint[0] != VfsPath.Separator)
+        if (BootDiskSafety.IsProtectedPartition(target))
         {
-            Terminal.Error("Mount point must be an absolute path (e.g. /mnt).");
+            // Mounts are system-wide. Allowing a per-shell administrator to
+            // mount Boot would expose its files to every ordinary shell.
+            // It stays unmounted until an OS-wide access-control policy exists.
+            Terminal.Error(context.IsAdministrator
+                ? "The protected boot partition cannot be mounted from the shell."
+                : "Partition not available for mounting.");
             return;
         }
 
-        if (!VfsManager.TryMount(FatBootstrap.DriverName, target, MountFlags.None, mountPoint, out _))
+        if (string.IsNullOrEmpty(mountPoint) || mountPoint[0] != VfsPath.Separator)
+        {
+            Terminal.Error("Mount point must be an absolute path (e.g. /Users).");
+            return;
+        }
+
+        if (!VfsManager.TryMount(FatBootstrap.DriverName, target,
+            MountFlags.None, mountPoint, out _))
         {
             Terminal.Error("Mount failed (not FAT or unreadable).");
             return;
         }
 
-        Terminal.Success("Disk " + diskNumber + " partition " + partitionNumber + " mounted at " + mountPoint);
+        Terminal.Success("Partition " + StorageView.VolumeName(diskNumber, partitionNumber) +
+            " mounted at " + mountPoint);
     }
 
     /// <summary>
@@ -201,7 +222,7 @@ internal static class MountCommands
         }
     }
 
-    private static void ShowMountPoints()
+    private static void ShowMountPoints(ShellContext context)
     {
         Terminal.Header("Mounted Filesystems:");
 
@@ -215,9 +236,14 @@ internal static class MountCommands
         for (int i = 0; i < mounts.Count; i++)
         {
             VfsMount mount = mounts[i];
+            if (!context.IsAdministrator && mount.Partition is { } partition
+                && BootDiskSafety.IsProtectedPartition(partition))
+            {
+                continue;
+            }
             Console.Write("  ");
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.Write(mount.MountPoint);
+            Console.Write(VfsPath.Display(mount.MountPoint));
             Console.ResetColor();
             Console.Write(" -> ");
 
@@ -252,7 +278,7 @@ internal static class MountCommands
         }
 
         Console.ForegroundColor = ConsoleColor.White;
-        Console.Write("disk " + diskNumber + " part " + partitionNumber);
+        Console.Write(StorageView.VolumeName(diskNumber, partitionNumber));
         Console.ResetColor();
         Console.ForegroundColor = ConsoleColor.Gray;
         Console.Write("  " + partition.Name);
