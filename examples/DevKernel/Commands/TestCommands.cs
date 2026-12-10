@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
+using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.HAL.Devices.Audio;
 using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.Audio;
@@ -37,6 +39,13 @@ internal static class TestCommands
     private const string TestFileName = "cosmos-kernel-selftest.tmp";
     private static volatile int s_timerFired;
     private static volatile int s_threadFired;
+    // The SMP probe uses independently observable worker progress. These
+    // counters are never used as proof of CPU affinity by themselves.
+    private static int s_smpStop;
+    private static readonly int[] s_smpProgress = new int[4];
+    private const int SmpWorkerCount = 4;
+    private const uint SmpObservationMs = 1200;
+    private const uint SmpShutdownMs = 200;
     private static int s_running;
     private static bool s_haveReport;
     private static int s_previousPassed;
@@ -111,7 +120,9 @@ internal static class TestCommands
         new("memory", GroupKernel, "Physical page counts and page size are valid", MemoryStatistics),
         new("scheduler", GroupKernel, "Scheduler is initialized and running", SchedulerState),
         new("cpu-count", GroupKernel, "Scheduler reports at least one processor", CpuCount),
-        new("smp-topology", GroupKernel, "Four CPUs are visible to the scheduler", SmpTopology),
+        new("smp-native", GroupKernel, "Execute independent arithmetic on each native application processor", SmpNative),
+        new("smp-topology", GroupKernel, "Four *online scheduler* CPUs (not QEMU configuration)", SmpTopology),
+        new("smp-execute", GroupKernel, "Run four worker threads and verify CPU-time on four separate CPUs", SmpExecute, extended: true),
         new("threads", GroupKernel, "A managed thread executes its callback", ThreadDispatch),
         new("timer", GroupKernel, "Kernel timer delivers a callback", TimerCallback),
         new("drivers", GroupHardware, "Driver kit is started with registered drivers", DriverState),
@@ -174,7 +185,7 @@ internal static class TestCommands
         Console.WriteLine("  testgroup <group>         Run safe tests in one group");
         Console.WriteLine("  testgroup <group> full    Include extended tests in the group");
         Console.WriteLine("  testall                  Run safe tests in every group");
-        Console.WriteLine("  testall full             Also run extended tests (writes a temporary file and beeps)");
+        Console.WriteLine("  testall full             Also run extended tests (CPU stress, temporary file and beep)");
         Console.WriteLine("  testreport               Show the most recent PASS/FAIL/SKIP summary");
         Console.WriteLine("  tests                    Display this catalogue");
         Console.WriteLine("SKIP means a required service/device is unavailable, not a successful test.");
@@ -568,11 +579,184 @@ internal static class TestCommands
         return Result.Check(count > 0, "CPUs reported=" + count);
     }
 
+    /// <summary>
+    /// Proves secondary processors actually ran native arithmetic. This is not
+    /// evidence of managed multi-core scheduling; smp-execute tests that.
+    /// </summary>
+    private static Result SmpNative()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint online = SmpHardwareDiagnostics.OnlineCount;
+        WriteLine("[SMP] Limine discovered=" + count + " online native=" + online
+            + " managed scheduler=" + SchedulerDiagnostics.CpuCount);
+        if (count < 4 || online < 4)
+        {
+            return Result.Fail("Only " + online + " native CPUs online; four are required");
+        }
+
+        ulong epoch = SmpHardwareDiagnostics.BeginProbe();
+        TimerManager.Wait(300);
+        int workers = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            if (SmpHardwareDiagnostics.CompletedEpoch(i) >= epoch)
+            {
+                workers++;
+                WriteLine("[SMP] CPU record " + i + " LAPIC=" + SmpHardwareDiagnostics.ApicId(i)
+                    + " result=0x" + SmpHardwareDiagnostics.Digest(i).ToString("X16"));
+            }
+        }
+        return Result.Check(workers >= (int)online - 1,
+            "Native APs executed=" + workers + " of " + (online - 1)
+            + "; scheduler CPUs=" + SchedulerDiagnostics.CpuCount);
+    }
+
     private static Result SmpTopology()
     {
         if (!SchedulerDiagnostics.IsInitialized) { return Result.Skip("scheduler not initialized"); }
         uint count = SchedulerDiagnostics.CpuCount;
         return Result.Check(count >= 4, "CPUs reported=" + count + " (requires four)");
+    }
+
+    /// <summary>
+    /// Tests actual multi-processor execution, not merely the number of vCPUs
+    /// provided by QEMU. A worker can be scheduled on one CPU while four
+    /// virtual CPUs exist, so progress alone is not sufficient evidence.
+    /// The scheduler's per-thread CPU assignments and charged runtime must
+    /// demonstrate work on *each* of CPU 0..3 for this to pass.
+    /// </summary>
+    private static Result SmpExecute()
+    {
+        if (!SchedulerDiagnostics.IsRunning)
+        {
+            return Result.Skip("scheduler not running");
+        }
+
+        uint online = SchedulerDiagnostics.CpuCount;
+        // Preserve the highest registered kernel thread ID before starting
+        // the workers. New managed worker threads are distinguished from
+        // long-running driver and shell service threads by this watermark.
+        uint watermark = 0;
+        for (int slot = 0; slot < SchedulerDiagnostics.ThreadSlotCount; slot++)
+        {
+            if (SchedulerDiagnostics.TryGetThreadInSlot(slot, out KernelThreadInfo info)
+                && info.Id > watermark)
+            {
+                watermark = info.Id;
+            }
+        }
+
+        Interlocked.Exchange(ref s_smpStop, 0);
+        for (int i = 0; i < SmpWorkerCount; i++)
+        {
+            Volatile.Write(ref s_smpProgress[i], 0);
+        }
+
+        // These are real System.Threading.Thread workers. No host process or
+        // synthetic counter increments on behalf of an unstarted processor.
+        int started = 0;
+        uint activeMask = 0;
+        try
+        {
+            for (int i = 0; i < SmpWorkerCount; i++)
+            {
+                int workerIndex = i;
+                Thread worker = new(() => SmpWorker(workerIndex));
+                worker.Start();
+                started++;
+            }
+
+            // The primary shell sleeps to allow scheduler ticks to charge
+            // CPU time to the test workers, including on application CPUs.
+            TimerManager.Wait(SmpObservationMs);
+
+            int totalProgress = 0;
+            for (int i = 0; i < SmpWorkerCount; i++)
+            {
+                int count = Volatile.Read(ref s_smpProgress[i]);
+                totalProgress += count;
+                WriteLine("[SMP] worker " + i + " work batches=" + count);
+            }
+
+            for (int slot = 0; slot < SchedulerDiagnostics.ThreadSlotCount; slot++)
+            {
+                if (!SchedulerDiagnostics.TryGetThreadInSlot(slot, out KernelThreadInfo info)
+                    || !info.IsManaged || info.IsIdle || info.Id <= watermark)
+                {
+                    continue;
+                }
+
+                WriteLine("[SMP] thread " + info.Id + " assigned CPU " + info.CpuId
+                    + " runtime=" + info.TotalRuntimeNs + "ns state=" + (int)info.State);
+
+                // A merely allocated per-CPU state does not pass. The
+                // scheduler must have charged nonzero execution time to
+                // a newly created test worker on the corresponding CPU.
+                if (info.CpuId < SmpWorkerCount && info.TotalRuntimeNs > 0)
+                {
+                    activeMask |= (uint)(1 << (int)info.CpuId);
+                }
+            }
+
+            WriteLine("[SMP] scheduler online CPUs=" + online
+                + ", worker CPU-time mask=0x" + activeMask.ToString("X")
+                + ", worker work batches=" + totalProgress);
+
+            if (online < SmpWorkerCount)
+            {
+                return Result.Fail("only " + online + " CPU(s) online; AP startup / per-CPU interrupts still required");
+            }
+
+            if (totalProgress == 0)
+            {
+                return Result.Fail("worker threads did not execute");
+            }
+
+            if ((activeMask & 0xFU) != 0xFU)
+            {
+                return Result.Fail("no measured worker CPU time on every core (mask 0x"
+                    + activeMask.ToString("X") + ", expected 0xF)");
+            }
+
+            return Result.Pass("four CPUs each charged real managed-worker runtime");
+        }
+        finally
+        {
+            // Workers have bounded computational loops and a stop flag; do
+            // not block the shell forever if the scheduler is defective.
+            Interlocked.Exchange(ref s_smpStop, 1);
+            if (started > 0)
+            {
+                TimerManager.Wait(SmpShutdownMs);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pure bounded arithmetic executed on the managed kernel scheduler.
+    /// The observable progress counter is only liveness evidence; the
+    /// separate CPU-time snapshots above establish core attribution.
+    /// </summary>
+    private static void SmpWorker(int index)
+    {
+        uint value = (uint)(index + 1);
+        int batches = 0;
+        // The deadline ensures no worker runs forever if the main shell
+        // cannot regain control to raise the stop flag.
+        long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3;
+        while (Volatile.Read(ref s_smpStop) == 0 && Stopwatch.GetTimestamp() < deadline)
+        {
+            for (int n = 0; n < 4096; n++)
+            {
+                value = unchecked(value * 1664525U + 1013904223U);
+            }
+            Volatile.Write(ref s_smpProgress[index], ++batches);
+        }
+        // Avoid making the arithmetic a dead loop in optimised builds.
+        if (value == 0U)
+        {
+            Interlocked.Increment(ref s_smpProgress[index]);
+        }
     }
 
     private static Result ThreadDispatch()

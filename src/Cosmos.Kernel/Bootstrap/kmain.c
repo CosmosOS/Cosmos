@@ -79,6 +79,15 @@ void kmain()
     RhpRegisterOsModule(__kernel_start);
     __managed__Startup();
 
+    // === Phase 3b: SMP native AP bring-up ===
+    // APs execute freestanding C only. Managed threads remain BSP-bound until
+    // the garbage collector, interrupts, TLS and scheduler are SMP-safe.
+    __cosmos_serial_write("[KMAIN] Phase 3b: Starting native application processors\n");
+    __cosmos_smp_start();
+    __cosmos_serial_write("[KMAIN] SMP CPUs discovered: ");
+    __cosmos_serial_write_hex_u64((uint64_t)__cosmos_smp_discovered_count());
+    __cosmos_serial_write("\n");
+
     // === Phase 4: User Kernel ===
     __cosmos_serial_write("\n");
     __cosmos_serial_write("[KMAIN] Phase 4: User kernel\n");

@@ -11,12 +11,9 @@ public static class Limine
     public static readonly LimineEfiSystemTableRequest EfiSystemTable = new();
     public static readonly LimineExecutableCmdlineRequest ExecutableCmdline = new();
     public static readonly LimineStackSizeRequest StackSize = new(LimineStackSizeRequest.DefaultRequestedSize);
+    public static readonly LimineSmpRequest SMP = new();
 
-    /// <summary>
-    /// Pointer to the kernel command line (null-terminated C string) passed
-    /// via <c>cmdline:</c> in limine.conf. Returns null if Limine did not
-    /// answer the request or the cmdline is unset.
-    /// </summary>
+    /// <summary>Limine's command line or null when unavailable.</summary>
     public static unsafe byte* Cmdline
     {
         get
@@ -26,8 +23,6 @@ public static class Limine
                 return null;
             }
             return ExecutableCmdline.Response->Cmdline;
-
-
         }
     }
 }
