@@ -14,6 +14,13 @@ internal unsafe partial class FrozenObjectHeapManagerPlug
     [PlugMember]
     private static void* ClrVirtualReserve(nuint size)
     {
+        // The underlying heap uses a 32-bit size. Never truncate a request
+        // for more than 4 GiB into a smaller, unsafe reservation.
+        if (size == 0 || size > uint.MaxValue)
+        {
+            return null;
+        }
+
         return Heap.Alloc((uint)size);
     }
 
@@ -23,6 +30,13 @@ internal unsafe partial class FrozenObjectHeapManagerPlug
     [PlugMember]
     private static void* ClrVirtualCommit(void* pBase, nuint size)
     {
+        // Cosmos's heap returns committed storage at reserve time. A zero
+        // length or absent reservation cannot be committed successfully.
+        if (pBase == null || size == 0 || size > uint.MaxValue)
+        {
+            return null;
+        }
+
         return pBase;
     }
 

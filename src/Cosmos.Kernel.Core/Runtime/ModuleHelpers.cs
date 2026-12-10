@@ -46,8 +46,27 @@ internal static unsafe class ModuleHelpers
     [RuntimeExport("RhpGetClasslibFunctionFromCodeAddress")]
     internal static unsafe void* RhpGetClasslibFunctionFromCodeAddress(IntPtr address, ClassLibFunctionId id)
     {
-        //Requires some work;
-        return (void*)IntPtr.Zero;
+        // Cosmos links the managed modules into one kernel image and gives
+        // them a common OS handle. Runtime exception dispatch needs the
+        // module's classlib callbacks, not an unconditional null pointer.
+        // A null code address, or a call before module initialisation, has no
+        // owner and must not be dereferenced.
+        if (address == IntPtr.Zero || ManagedModule.ModuleCount == 0)
+        {
+            return null;
+        }
+
+        TypeManagerHandle[] modules = ManagedModule.Modules;
+        for (int i = 0; i < ManagedModule.ModuleCount; i++)
+        {
+            TypeManager* manager = modules[i].AsTypeManager();
+            if (manager != null && manager->OsHandle == OsModule)
+            {
+                return manager->GetClassLibFunction(id);
+            }
+        }
+
+        return null;
     }
 
     [RuntimeExport("RhpGetClasslibFunctionFromEEType")]
@@ -59,7 +78,10 @@ internal static unsafe class ModuleHelpers
     [RuntimeExport("RhGetOSModuleFromPointer")]
     internal static IntPtr RhGetOSModuleFromPointer(IntPtr ptr)
     {
-        return (nint)OsModule;
+        // A null pointer has no containing image. The non-null addresses
+        // belong to Cosmos's one linked kernel image (until module loading
+        // supplies separate executable address ranges).
+        return ptr == IntPtr.Zero ? IntPtr.Zero : OsModule;
     }
 
     [RuntimeExport("RhFindBlob")]

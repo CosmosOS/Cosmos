@@ -10,6 +10,12 @@
     <BuildOutputTargetFolder>tasks</BuildOutputTargetFolder>
     <GenerateDependencyFile>true</GenerateDependencyFile>
     <IncludeBuildOutput>true</IncludeBuildOutput>
+    <!-- This package contains an MSBuild task and its runtime dependencies in
+         tasks/netstandard2.0, not a public compile-time library. The task's
+         dependencies are already copied beside its DLL by
+         CopyProjectReferencesToPackage. Do not advertise them as a NuGet
+         dependency group for ordinary consumers (NU5128). -->
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 

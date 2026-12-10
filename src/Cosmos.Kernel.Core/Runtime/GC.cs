@@ -190,7 +190,9 @@ internal static unsafe class GC
     [RuntimeExport("RhGetGcCollectionCount")]
     internal static int RhGetGcCollectionCount(int generation, bool getSpecialGCCount)
     {
-        if (generation != 0)
+        // This collector has no special/background collection counter.
+        // CoreLib's regular collection-count queries still see gen 0.
+        if (getSpecialGCCount || generation != 0)
         {
             return 0;
         }

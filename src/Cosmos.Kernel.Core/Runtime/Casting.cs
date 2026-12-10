@@ -95,6 +95,21 @@ internal static unsafe class Casting
     [RuntimeExport("RhTypeCast_CheckCastAny")]
     internal static unsafe object RhTypeCast_CheckCastAny(object obj, MethodTable* typeHandle)
     {
+        // NativeAOT's castclass accepts a null object, but a non-null object
+        // must be assignment-compatible with the requested target type. The
+        // former stub returned every object unchanged, including bad casts.
+        if (obj is null)
+        {
+            return null!;
+        }
+
+        if (typeHandle == null ||
+            !TypeVariance.AreTypesAssignableInternal(obj.GetMethodTable(), typeHandle,
+                TypeVariance.AssignmentVariation.BoxedSource, null))
+        {
+            throw new InvalidCastException();
+        }
+
         return obj;
     }
 

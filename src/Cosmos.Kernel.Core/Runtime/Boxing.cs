@@ -2,6 +2,7 @@ using System.Runtime;
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
+using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Runtime;
@@ -110,7 +111,46 @@ internal static class Boxing
     [RuntimeExport("RhUnbox2")]
     public static unsafe byte* RhUnbox2(MethodTable* pUnboxToEEType, void* obj)
     {
-        Serial.WriteString(nameof(RhUnbox2));
+        // Runtime.Base's RhUnbox2 requires the boxed value to have the exact
+        // target MethodTable, except for identical primitive/enum element
+        // kinds. Returning an arbitrary object's data as another type is
+        // unsafe and violates the NativeAOT unbox contract.
+        if (obj == null)
+        {
+            throw ExceptionHelper.GetRuntimeException(global::Cosmos.Kernel.Core.Runtime.ExceptionHandling.ExceptionIDs.NullReference);
+        }
+
+        if (pUnboxToEEType == null)
+        {
+            throw new InvalidCastException();
+        }
+
+        MethodTable* actualType = *(MethodTable**)obj;
+        if (actualType != pUnboxToEEType)
+        {
+            if (actualType->ElementType != pUnboxToEEType->ElementType)
+            {
+                throw new InvalidCastException();
+            }
+
+            switch (pUnboxToEEType->ElementType)
+            {
+                case EETypeElementType.Byte:
+                case EETypeElementType.SByte:
+                case EETypeElementType.Int16:
+                case EETypeElementType.UInt16:
+                case EETypeElementType.Int32:
+                case EETypeElementType.UInt32:
+                case EETypeElementType.Int64:
+                case EETypeElementType.UInt64:
+                case EETypeElementType.IntPtr:
+                case EETypeElementType.UIntPtr:
+                    break;
+                default:
+                    throw new InvalidCastException();
+            }
+        }
+
         return (byte*)obj + sizeof(MethodTable*);
     }
 }

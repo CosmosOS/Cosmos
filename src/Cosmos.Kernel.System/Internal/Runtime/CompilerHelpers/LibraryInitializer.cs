@@ -3,6 +3,7 @@
 using Cosmos.Kernel.Core;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Bridge.Interop;
 using Cosmos.Kernel.HAL.Boot;
 using Cosmos.Kernel.System.Audio;
 using Cosmos.Kernel.System.Graphics;
@@ -58,6 +59,10 @@ internal static class LibraryInitializer
                 {
                     Serial.WriteString("[KERNEL]   - Initializing network manager...\n");
                     NetworkManager.Initialize();
+                    // Optional Unix System.Native socket bridge. Register only
+                    // when the kernel developer enabled network support.
+                    NativeSocketDescriptors.RegisterFactory(new NativeUdpSocketBackend());
+                    NativeTcpSocketDescriptors.RegisterFactory(new NativeTcpSocketBackend());
                 }
 
                 // The display manager's consumer lists the firmware framebuffer

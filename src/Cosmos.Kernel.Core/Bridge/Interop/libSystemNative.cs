@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
@@ -20,7 +20,9 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetCpuUtilization")]
     internal static unsafe double SystemNative_GetCpuUtilization(ProcessCpuInformation* previousCpuInfo)
     {
-        if (SchedulerManager.Threads is null)
+        // This is a public native ABI entry point: a malformed caller must
+        // not be able to dereference a null state pointer in the kernel.
+        if (previousCpuInfo == null || SchedulerManager.Threads is null)
         {
             return 0.0;
         }
@@ -42,7 +44,7 @@ internal static unsafe partial class libSystemNative
 
         // Window too short for meaningful sample (< 5 ticks at 10 ms quantum).
         // Leave snapshot untouched so the next call sees a longer window.
-        if (currentTime - lastTime < 50_000_000UL)
+        if (currentTime <= lastTime || currentTime - lastTime < 50_000_000UL)
         {
             return 0.0;
         }
@@ -50,11 +52,13 @@ internal static unsafe partial class libSystemNative
         double utilization = 0.0;
         if (busyTime >= lastBusy)
         {
-            ulong totalElapsed = (currentTime - lastTime) * SchedulerManager.CpuCount;
+            // Convert before multiplying by CPU count: an unsigned integer
+            // product can wrap after long uptimes or across large samples.
+            double availableCpuTime = (double)(currentTime - lastTime) * SchedulerManager.CpuCount;
             ulong busyElapsed = busyTime - lastBusy;
-            if (totalElapsed > 0 && busyElapsed > 0)
+            if (availableCpuTime > 0.0 && busyElapsed > 0)
             {
-                utilization = (double)busyElapsed * 100.0 / (double)totalElapsed;
+                utilization = (double)busyElapsed * 100.0 / availableCpuTime;
                 if (utilization > 100.0)
                 {
                     utilization = 100.0;
@@ -225,6 +229,13 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetDomainSocketSizes")]
     internal static void SystemNative_GetDomainSocketSizes(int* pathOffset, int* pathSize, int* addressSize)
     {
+        // This entry point has a void return, so malformed native callers
+        // cannot receive an error code. Do not dereference missing outputs.
+        if (pathOffset == null || pathSize == null || addressSize == null)
+        {
+            return;
+        }
+
         // sockaddr_un: sun_family (2 bytes), then sun_path[108].
         *pathOffset = 2;
         *pathSize = 108;
@@ -234,7 +245,18 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetAddressFamily")]
     internal static int SystemNative_GetAddressFamily(byte* socketAddress, int socketAddressLen, int* addressFamily)
     {
-        if (socketAddress == null || addressFamily == null || socketAddressLen < 2)
+        if (addressFamily == null)
+        {
+            return ErrorEfault;
+        }
+
+        *addressFamily = PalAfUnspec;
+        if (socketAddressLen < 2)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -261,7 +283,12 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetAddressFamily")]
     internal static int SystemNative_SetAddressFamily(byte* socketAddress, int socketAddressLen, int addressFamily)
     {
-        if (socketAddress == null || socketAddressLen < 2)
+        if (socketAddressLen < 2)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -292,7 +319,18 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPort")]
     internal static int SystemNative_GetPort(byte* socketAddress, int socketAddressLen, ushort* port)
     {
-        if (socketAddress == null || port == null || socketAddressLen < 4)
+        if (port == null)
+        {
+            return ErrorEfault;
+        }
+
+        *port = 0;
+        if (socketAddressLen < 4)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -310,7 +348,12 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetPort")]
     internal static int SystemNative_SetPort(byte* socketAddress, int socketAddressLen, ushort port)
     {
-        if (socketAddress == null || socketAddressLen < 4)
+        if (socketAddressLen < 4)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -329,7 +372,18 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetIPv4Address")]
     internal static int SystemNative_GetIPv4Address(byte* socketAddress, int socketAddressLen, uint* address)
     {
-        if (socketAddress == null || address == null || socketAddressLen < SockaddrInSize)
+        if (address == null)
+        {
+            return ErrorEfault;
+        }
+
+        *address = 0;
+        if (socketAddressLen < SockaddrInSize)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -347,7 +401,12 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetIPv4Address")]
     internal static int SystemNative_SetIPv4Address(byte* socketAddress, int socketAddressLen, uint address)
     {
-        if (socketAddress == null || socketAddressLen < SockaddrInSize)
+        if (socketAddressLen < SockaddrInSize)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null)
         {
             return ErrorEfault;
         }
@@ -360,7 +419,18 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetIPv6Address")]
     internal static int SystemNative_GetIPv6Address(byte* socketAddress, int socketAddressLen, byte* address, int addressLen, uint* scopeId)
     {
-        if (socketAddress == null || address == null || scopeId == null || socketAddressLen < SockaddrIn6Size || addressLen < 16)
+        if (scopeId == null)
+        {
+            return ErrorEfault;
+        }
+
+        *scopeId = 0;
+        if (socketAddressLen < SockaddrIn6Size || addressLen < 16)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null || address == null)
         {
             return ErrorEfault;
         }
@@ -379,6 +449,40 @@ internal static unsafe partial class libSystemNative
         return ErrorSuccess;
     }
 
+    /// <summary>
+    /// The NativeAOT System.Net SocketAddressPal.Unix IPv6 setter. The matching
+    /// getter above reads from Linux's sockaddr_in6 offsets: family at 0,
+    /// address bytes at 8..23 and scope ID at 24..27. The public PAL uses
+    /// exactly this ABI for IPAddress/IPv6 IPEndPoint serialization.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetIPv6Address")]
+    internal static int SystemNative_SetIPv6Address(byte* socketAddress, int socketAddressLen, byte* address, int addressLen, uint scopeId)
+    {
+        // Reject undersized buffers *before* touching the pointers. The
+        // source is a caller-controlled 16-byte IPv6 address, not an arbitrary
+        // C string; never read beyond its reported length.
+        if (socketAddressLen < SockaddrIn6Size || addressLen < 16)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddress == null || address == null)
+        {
+            return ErrorEfault;
+        }
+
+        // Set the family, IPv6 payload and interface scope; preserve the
+        // caller's port/flowinfo fields just as the IPv4 setter preserves port.
+        *(ushort*)socketAddress = LinuxAfInet6;
+        for (int i = 0; i < 16; i++)
+        {
+            socketAddress[8 + i] = address[i];
+        }
+
+        *(uint*)(socketAddress + 24) = scopeId;
+        return ErrorSuccess;
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_PlatformSupportsDualModeIPv4PacketInfo")]
     internal static int SystemNative_PlatformSupportsDualModeIPv4PacketInfo()
     {
@@ -392,113 +496,666 @@ internal static unsafe partial class libSystemNative
         return 0;
     }
 
-    // --------------- BSD sockets: none ---------------
-    // Creating one fails (EAFNOSUPPORT, as for an unsupported family), so no
-    // socket handle exists for the others, which report EBADF.
+    // Native sockaddr_in contains family (host order), port (network order)
+    // and IPv4 octets (network order). Bounds checks precede all reads.
+    private static bool TryReadIPv4Address(byte* bytes, int length, out uint address, out ushort port)
+    {
+        address = 0;
+        port = 0;
+        if (bytes == null || length < SockaddrInSize || *(ushort*)bytes != LinuxAfInet)
+        {
+            return false;
+        }
+        port = (ushort)((bytes[2] << 8) | bytes[3]);
+        address = ((uint)bytes[4] << 24) | ((uint)bytes[5] << 16)
+                | ((uint)bytes[6] << 8) | bytes[7];
+        return true;
+    }
+
+    private static void WriteIPv4Address(byte* bytes, uint address, ushort port)
+    {
+        *(ushort*)bytes = LinuxAfInet;
+        bytes[2] = (byte)(port >> 8);
+        bytes[3] = (byte)port;
+        bytes[4] = (byte)(address >> 24);
+        bytes[5] = (byte)(address >> 16);
+        bytes[6] = (byte)(address >> 8);
+        bytes[7] = (byte)address;
+        for (int i = 8; i < SockaddrInSize; i++)
+        {
+            bytes[i] = 0;
+        }
+    }
+
+    // --------------- BSD sockets: IPv4 UDP via optional System bridge ---------------
+    // TCP, IPv6 and socket-event operations remain unsupported.
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Socket")]
     internal static int SystemNative_Socket(int addressFamily, int socketType, int protocolType, nint* socket)
     {
-        if (socket != null)
+        if (socket == null)
         {
-            *socket = -1;
+            return ErrorEfault;
         }
 
-        return ErrorEafnosupport;
+        *socket = -1;
+        if (addressFamily != PalAfUnspec && addressFamily != PalAfUnix &&
+            addressFamily != PalAfInet && addressFamily != PalAfInet6)
+        {
+            return ErrorEafnosupport;
+        }
+
+        // Reject malformed values before consulting the optional provider.
+        // Only actual registered descriptors are handed back to CoreLib.
+        if (socketType <= 0 || protocolType < 0)
+        {
+            return ErrorEinval;
+        }
+
+        // TCP stream endpoints are backed by the optional native TCP client
+        // bridge. Connect is nonblocking; event ports and listen are not yet
+        // provided, so CoreLib cannot assume ordinary BSD readiness semantics.
+        if (addressFamily == PalAfInet && socketType == 1 &&
+            (protocolType == 0 || protocolType == 6))
+        {
+            int tcpResult = NativeTcpSocketDescriptors.Open(out nint tcpDescriptor);
+            *socket = tcpDescriptor;
+            return tcpResult;
+        }
+
+        // UDP keeps its existing tested path. IPv6 and other socket types
+        // remain unsupported rather than reporting an illusory success.
+        if (addressFamily != PalAfInet || socketType != 2 ||
+            (protocolType != 0 && protocolType != 17))
+        {
+            return ErrorEafnosupport;
+        }
+
+        int result = NativeSocketDescriptors.Open(out nint descriptor);
+        *socket = descriptor;
+        return result;
+    }
+
+    // Native kernel exports need to distinguish an explicitly invalid handle
+    // from a nonnegative numeric handle for which no native service is active.
+    // Live native UDP descriptors are instead looked up in the registry.
+    private static int NativeSocketUnavailable(nint socket)
+    {
+        return socket < 0 ? ErrorEbadf : ErrorEnotsup;
+    }
+
+    // These exports mirror the bundled System.Native declarations. Registered
+    // IPv4 UDP sockets are real Cosmos UDP clients. Unregistered handles and
+    // unsupported TCP/IPv6 operations must never report false success.
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Bind")]
+    internal static int SystemNative_Bind(nint socket, int socketProtocolType, byte* socketAddress, int socketAddressLen)
+    {
+        if (socketProtocolType < 0 || socketAddressLen < 2)
+        {
+            return ErrorEinval;
+        }
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            if (socketProtocolType != 0 && socketProtocolType != 6)
+            {
+                return ErrorEnotsup;
+            }
+            if (socketAddress == null) { return ErrorEfault; }
+            if (!TryReadIPv4Address(socketAddress, socketAddressLen, out uint tcpAddress, out ushort tcpPort))
+            {
+                return ErrorEafnosupport;
+            }
+            return NativeTcpSocketDescriptors.Bind(socket, tcpAddress, tcpPort);
+        }
+        if (socketProtocolType != 0 && socketProtocolType != 17)
+        {
+            return ErrorEnotsup;
+        }
+
+        if (socketAddress == null)
+        {
+            return ErrorEfault;
+        }
+
+        if (!TryReadIPv4Address(socketAddress, socketAddressLen, out uint address, out ushort port))
+        {
+            return ErrorEafnosupport;
+        }
+        if (!NativeSocketDescriptors.Contains(socket))
+        {
+            return NativeSocketUnavailable(socket);
+        }
+        return NativeSocketDescriptors.Bind(socket, address, port);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Listen")]
+    internal static int SystemNative_Listen(nint socket, int backlog)
+    {
+        if (backlog < 0)
+        {
+            return ErrorEinval;
+        }
+
+        return NativeSocketUnavailable(socket);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Accept")]
+    internal static int SystemNative_Accept(nint socket, byte* socketAddress, int* socketAddressLen, nint* acceptedFd)
+    {
+        if (socketAddressLen == null || acceptedFd == null)
+        {
+            return ErrorEfault;
+        }
+
+        // Never expose an uninitialised native descriptor or address length
+        // to the managed Accept wrapper on its error path.
+        int capacity = *socketAddressLen;
+        *socketAddressLen = 0;
+        *acceptedFd = -1;
+        if (capacity < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (capacity > 0 && socketAddress == null)
+        {
+            return ErrorEfault;
+        }
+
+        return NativeSocketUnavailable(socket);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Shutdown")]
+    internal static int SystemNative_Shutdown(nint socket, int how)
+    {
+        // SocketShutdown.Receive=0, Send=1, Both=2.
+        if (how < 0 || how > 2)
+        {
+            return ErrorEinval;
+        }
+
+        return NativeSocketUnavailable(socket);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Disconnect")]
+    internal static int SystemNative_Disconnect(nint socket)
+    {
+        // Disconnect is supported only through the managed socket plug.
+        return NativeSocketUnavailable(socket);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Connect")]
-    internal static int SystemNative_Connect(nint socket, byte* socketAddress, int socketAddressLen) => ErrorEbadf;
+    internal static int SystemNative_Connect(nint socket, byte* socketAddress, int socketAddressLen)
+    {
+        if (socketAddressLen < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (socketAddressLen > 0 && socketAddress == null)
+        {
+            return ErrorEfault;
+        }
+
+        if (!TryReadIPv4Address(socketAddress, socketAddressLen, out uint address, out ushort port))
+        {
+            return ErrorEafnosupport;
+        }
+        return NativeTcpSocketDescriptors.Contains(socket)
+            ? NativeTcpSocketDescriptors.Connect(socket, address, port)
+            : NativeSocketDescriptors.Connect(socket, address, port);
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Connectx")]
     internal static int SystemNative_Connectx(nint socket, byte* socketAddress, int socketAddressLen, byte* buffer, int bufferLen, int enableTfo, int* sent)
     {
-        if (sent != null)
+        if (sent == null)
         {
-            *sent = 0;
+            return ErrorEfault;
         }
 
+        *sent = 0;
+        if (socketAddressLen < 0 || bufferLen < 0 || (enableTfo != 0 && enableTfo != 1))
+        {
+            return ErrorEinval;
+        }
+
+        if ((socketAddressLen > 0 && socketAddress == null) || (bufferLen > 0 && buffer == null))
+        {
+            return ErrorEfault;
+        }
+
+        return ErrorEbadf;
+    }
+
+
+    /// <summary>
+    /// The out-of-band mark query is part of the same NativeAOT socket PAL.
+    /// Initialise the native output even when no BSD socket backend exists.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetAtOutOfBandMark")]
+    internal static int SystemNative_GetAtOutOfBandMark(nint socket, int* atMark)
+    {
+        if (atMark == null)
+        {
+            return ErrorEfault;
+        }
+
+        *atMark = 0;
         return ErrorEbadf;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetBytesAvailable")]
     internal static int SystemNative_GetBytesAvailable(nint socket, int* available)
     {
-        if (available != null)
+        if (available == null)
         {
-            *available = 0;
+            return ErrorEfault;
+        }
+
+        *available = 0;
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            int tcpResult = NativeTcpSocketDescriptors.GetBytesAvailable(socket, out int tcpCount);
+            *available = tcpCount;
+            return tcpResult;
+        }
+        if (!NativeSocketDescriptors.Contains(socket))
+        {
+            return ErrorEbadf;
+        }
+        int result = NativeSocketDescriptors.GetBytesAvailable(socket, out int count);
+        *available = count;
+        return result;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPeerName")]
+    internal static int SystemNative_GetPeerName(nint socket, byte* socketAddress, int* socketAddressLen)
+    {
+        if (!NativeSocketDescriptors.Contains(socket) && !NativeTcpSocketDescriptors.Contains(socket))
+        {
+            return GetUnimplementedSocketAddress(socketAddress, socketAddressLen);
+        }
+        return GetNativeSocketAddress(socket, socketAddress, socketAddressLen, peer: true);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetSockName")]
+    internal static int SystemNative_GetSockName(nint socket, byte* socketAddress, int* socketAddressLen)
+    {
+        if (!NativeSocketDescriptors.Contains(socket) && !NativeTcpSocketDescriptors.Contains(socket))
+        {
+            return GetUnimplementedSocketAddress(socketAddress, socketAddressLen);
+        }
+        return GetNativeSocketAddress(socket, socketAddress, socketAddressLen, peer: false);
+    }
+
+    private static int GetNativeSocketAddress(nint socket, byte* buffer, int* length, bool peer)
+    {
+        if (length == null)
+        {
+            return ErrorEfault;
+        }
+        int capacity = *length;
+        *length = 0;
+        if (capacity < 0)
+        {
+            return ErrorEinval;
+        }
+        if (capacity > 0 && buffer == null)
+        {
+            return ErrorEfault;
+        }
+        uint address;
+        ushort port;
+        int result = NativeTcpSocketDescriptors.Contains(socket)
+            ? NativeTcpSocketDescriptors.GetAddress(socket, peer, out address, out port)
+            : NativeSocketDescriptors.GetAddress(socket, peer, out address, out port);
+        if (result == ErrorEbadf)
+        {
+            return GetUnimplementedSocketAddress(buffer, length);
+        }
+        if (result != ErrorSuccess)
+        {
+            return result;
+        }
+        if (capacity < SockaddrInSize)
+        {
+            return ErrorEinval;
+        }
+        WriteIPv4Address(buffer, address, port);
+        *length = SockaddrInSize;
+        return ErrorSuccess;
+    }
+
+    // Both getsockname and getpeername receive a buffer capacity and return
+    // an actual address length. Never leave stale lengths behind on failure.
+    private static int GetUnimplementedSocketAddress(byte* socketAddress, int* socketAddressLen)
+    {
+        if (socketAddressLen == null)
+        {
+            return ErrorEfault;
+        }
+
+        int capacity = *socketAddressLen;
+        *socketAddressLen = 0;
+        if (capacity < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (capacity > 0 && socketAddress == null)
+        {
+            return ErrorEfault;
         }
 
         return ErrorEbadf;
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPeerName")]
-    internal static int SystemNative_GetPeerName(nint socket, byte* socketAddress, int* socketAddressLen) => ErrorEbadf;
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetSockName")]
-    internal static int SystemNative_GetSockName(nint socket, byte* socketAddress, int* socketAddressLen) => ErrorEbadf;
-
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetSocketErrorOption")]
-    internal static int SystemNative_GetSocketErrorOption(nint socket, int* socketError) => ErrorEbadf;
+    internal static int SystemNative_GetSocketErrorOption(nint socket, int* socketError)
+    {
+        if (socketError == null)
+        {
+            return ErrorEfault;
+        }
+
+        *socketError = 0;
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            int error = NativeTcpSocketDescriptors.GetConnectionError(socket, out int currentError);
+            *socketError = currentError;
+            return error;
+        }
+        return ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetSocketType")]
-    internal static int SystemNative_GetSocketType(nint socket, int* addressFamily, int* socketType, int* protocolType, int* isListening) => ErrorEbadf;
+    internal static int SystemNative_GetSocketType(nint socket, int* addressFamily, int* socketType, int* protocolType, int* isListening)
+    {
+        if (addressFamily == null || socketType == null || protocolType == null || isListening == null)
+        {
+            return ErrorEfault;
+        }
+
+        *addressFamily = PalAfUnspec;
+        *socketType = 0;
+        *protocolType = 0;
+        *isListening = 0;
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            *addressFamily = PalAfInet;
+            *socketType = 1; // SocketType.Stream
+            *protocolType = 6; // ProtocolType.Tcp
+            return ErrorSuccess;
+        }
+        if (NativeSocketDescriptors.Contains(socket))
+        {
+            *addressFamily = PalAfInet;
+            *socketType = 2; // SocketType.Dgram
+            *protocolType = 17; // ProtocolType.Udp
+            return ErrorSuccess;
+        }
+        return ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetSockOpt")]
-    internal static int SystemNative_GetSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int* optionLen) => ErrorEbadf;
+    internal static int SystemNative_GetSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int* optionLen)
+    {
+        if (optionLen == null)
+        {
+            return ErrorEfault;
+        }
+
+        int capacity = *optionLen;
+        *optionLen = 0;
+        if (capacity < 0 || optionLevel < 0 || optionName < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (capacity > 0 && optionValue == null)
+        {
+            return ErrorEfault;
+        }
+
+        return ErrorEbadf;
+    }
+
+
+    /// <summary>
+    /// The raw socket-option PAL entry points are separate native symbols.
+    /// They share the existing unimplemented-socket semantics, including
+    /// capacity validation and zeroing the returned buffer length.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetRawSockOpt")]
+    internal static int SystemNative_GetRawSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int* optionLen)
+    {
+        if (optionLen == null)
+        {
+            return ErrorEfault;
+        }
+
+        int capacity = *optionLen;
+        *optionLen = 0;
+        if (capacity < 0 || optionLevel < 0 || optionName < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (capacity > 0 && optionValue == null)
+        {
+            return ErrorEfault;
+        }
+
+        return ErrorEbadf;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetRawSockOpt")]
+    internal static int SystemNative_SetRawSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int optionLen)
+    {
+        if (optionLen < 0 || optionLevel < 0 || optionName < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (optionLen > 0 && optionValue == null)
+        {
+            return ErrorEfault;
+        }
+
+        return ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetSockOpt")]
-    internal static int SystemNative_SetSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int optionLen) => ErrorEbadf;
+    internal static int SystemNative_SetSockOpt(nint socket, int optionLevel, int optionName, byte* optionValue, int optionLen)
+    {
+        if (optionLen < 0 || optionLevel < 0 || optionName < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (optionLen > 0 && optionValue == null)
+        {
+            return ErrorEfault;
+        }
+
+        return ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetLingerOption")]
-    internal static int SystemNative_GetLingerOption(nint socket, void* option) => ErrorEbadf;
+    internal static int SystemNative_GetLingerOption(nint socket, void* option)
+    {
+        return option == null ? ErrorEfault : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetLingerOption")]
-    internal static int SystemNative_SetLingerOption(nint socket, void* option) => ErrorEbadf;
+    internal static int SystemNative_SetLingerOption(nint socket, void* option)
+    {
+        return option == null ? ErrorEfault : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetSendTimeout")]
-    internal static int SystemNative_SetSendTimeout(nint socket, int millisecondsTimeout) => ErrorEbadf;
+    internal static int SystemNative_SetSendTimeout(nint socket, int millisecondsTimeout)
+    {
+        return millisecondsTimeout < -1 ? ErrorEinval : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetReceiveTimeout")]
-    internal static int SystemNative_SetReceiveTimeout(nint socket, int millisecondsTimeout) => ErrorEbadf;
+    internal static int SystemNative_SetReceiveTimeout(nint socket, int millisecondsTimeout)
+    {
+        return millisecondsTimeout < -1 ? ErrorEinval : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetIPv4MulticastOption")]
-    internal static int SystemNative_GetIPv4MulticastOption(nint socket, int multicastOption, void* option) => ErrorEbadf;
+    internal static int SystemNative_GetIPv4MulticastOption(nint socket, int multicastOption, void* option)
+    {
+        if (option == null)
+        {
+            return ErrorEfault;
+        }
+
+        return multicastOption < 0 ? ErrorEinval : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetIPv4MulticastOption")]
-    internal static int SystemNative_SetIPv4MulticastOption(nint socket, int multicastOption, void* option) => ErrorEbadf;
+    internal static int SystemNative_SetIPv4MulticastOption(nint socket, int multicastOption, void* option)
+    {
+        if (option == null)
+        {
+            return ErrorEfault;
+        }
+
+        return multicastOption < 0 ? ErrorEinval : ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetIPv6MulticastOption")]
-    internal static int SystemNative_GetIPv6MulticastOption(nint socket, int multicastOption, void* option) => ErrorEbadf;
+    internal static int SystemNative_GetIPv6MulticastOption(nint socket, int multicastOption, void* option)
+    {
+        if (option == null)
+        {
+            return ErrorEfault;
+        }
+
+        return multicastOption < 0 ? ErrorEinval : ErrorEbadf;
+    }
+
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetIPv6MulticastOption")]
+    internal static int SystemNative_SetIPv6MulticastOption(nint socket, int multicastOption, void* option)
+    {
+        if (option == null)
+        {
+            return ErrorEfault;
+        }
+
+        // The bundled PAL declares MULTICAST_ADD=0, DROP=1, IF=2.
+        // Do not accept an unknown operation and silently claim it succeeded.
+        if (multicastOption < 0 || multicastOption > 2)
+        {
+            return ErrorEinval;
+        }
+
+        // A managed network stack exists, but there is no native BSD socket
+        // registration for this handle; do not fabricate a successful option.
+        return ErrorEbadf;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Receive")]
     internal static int SystemNative_Receive(nint socket, byte* buffer, int bufferLen, int flags, int* received)
     {
-        if (received != null)
+        if (received == null)
         {
-            *received = 0;
+            return ErrorEfault;
         }
 
-        return ErrorEbadf;
+        *received = 0;
+        if (bufferLen < 0 || flags < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (bufferLen > 0 && buffer == null)
+        {
+            return ErrorEfault;
+        }
+
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            if (flags != 0) { return ErrorEnotsup; }
+            int tcpResult = NativeTcpSocketDescriptors.Receive(socket, new Span<byte>(buffer, bufferLen), out int tcpCount);
+            *received = tcpCount;
+            return tcpResult;
+        }
+        if (!NativeSocketDescriptors.Contains(socket))
+        {
+            return ErrorEbadf;
+        }
+        if (flags != 0)
+        {
+            return ErrorEnotsup;
+        }
+        int result = NativeSocketDescriptors.Receive(socket, new Span<byte>(buffer, bufferLen), out int count);
+        *received = count;
+        return result;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Send")]
     internal static int SystemNative_Send(nint socket, byte* buffer, int bufferLen, int flags, int* sent)
     {
-        if (sent != null)
+        if (sent == null)
         {
-            *sent = 0;
+            return ErrorEfault;
         }
 
-        return ErrorEbadf;
+        *sent = 0;
+        if (bufferLen < 0 || flags < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (bufferLen > 0 && buffer == null)
+        {
+            return ErrorEfault;
+        }
+
+        if (NativeTcpSocketDescriptors.Contains(socket))
+        {
+            if (flags != 0) { return ErrorEnotsup; }
+            int tcpResult = NativeTcpSocketDescriptors.Send(socket, new ReadOnlySpan<byte>(buffer, bufferLen), out int tcpCount);
+            *sent = tcpCount;
+            return tcpResult;
+        }
+        if (!NativeSocketDescriptors.Contains(socket))
+        {
+            return ErrorEbadf;
+        }
+        if (flags != 0)
+        {
+            return ErrorEnotsup;
+        }
+        int result = NativeSocketDescriptors.Send(socket, new ReadOnlySpan<byte>(buffer, bufferLen), out int count);
+        *sent = count;
+        return result;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ReceiveMessage")]
     internal static int SystemNative_ReceiveMessage(nint socket, void* messageHeader, int flags, long* received)
     {
-        if (received != null)
+        if (received == null)
         {
-            *received = 0;
+            return ErrorEfault;
+        }
+
+        *received = 0;
+        if (flags < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (messageHeader == null)
+        {
+            return ErrorEfault;
         }
 
         return ErrorEbadf;
@@ -507,9 +1164,20 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_SendMessage")]
     internal static int SystemNative_SendMessage(nint socket, void* messageHeader, int flags, long* sent)
     {
-        if (sent != null)
+        if (sent == null)
         {
-            *sent = 0;
+            return ErrorEfault;
+        }
+
+        *sent = 0;
+        if (flags < 0)
+        {
+            return ErrorEinval;
+        }
+
+        if (messageHeader == null)
+        {
+            return ErrorEfault;
         }
 
         return ErrorEbadf;
@@ -518,66 +1186,226 @@ internal static unsafe partial class libSystemNative
     // fcntl on a socket or a memory-mapped file's descriptor: -1, as for a bad descriptor.
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_FcntlSetIsNonBlocking")]
-    internal static int SystemNative_FcntlSetIsNonBlocking(nint fd, int isNonBlocking) => -1;
+    internal static int SystemNative_FcntlSetIsNonBlocking(nint fd, int isNonBlocking)
+    {
+        if (NativeTcpSocketDescriptors.Contains(fd))
+        {
+            return NativeTcpSocketDescriptors.SetIsNonBlocking(fd, isNonBlocking) == ErrorSuccess ? 0 : -1;
+        }
+        return NativeSocketDescriptors.SetIsNonBlocking(fd, isNonBlocking) == ErrorSuccess ? 0 : -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_FcntlGetIsNonBlocking")]
-    internal static int SystemNative_FcntlGetIsNonBlocking(nint fd, int* isNonBlocking) => -1;
+    internal static int SystemNative_FcntlGetIsNonBlocking(nint fd, int* isNonBlocking)
+    {
+        if (isNonBlocking == null)
+        {
+            return -1;
+        }
+        int value;
+        int result = NativeTcpSocketDescriptors.Contains(fd)
+            ? NativeTcpSocketDescriptors.GetIsNonBlocking(fd, out value)
+            : NativeSocketDescriptors.GetIsNonBlocking(fd, out value);
+        *isNonBlocking = value;
+        return result == ErrorSuccess ? 0 : -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_FcntlSetFD")]
-    internal static int SystemNative_FcntlSetFD(nint fd, int flags) => -1;
+    internal static int SystemNative_FcntlSetFD(nint fd, int flags)
+    {
+        return NativeTcpSocketDescriptors.Contains(fd)
+            ? NativeTcpSocketDescriptors.SetDescriptorFlags(fd, flags)
+            : NativeSocketDescriptors.SetDescriptorFlags(fd, flags);
+    }
 
-    // The socket event engine (epoll): none.
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_FcntlGetFD")]
+    internal static int SystemNative_FcntlGetFD(nint fd)
+    {
+        if (NativeTcpSocketDescriptors.Contains(fd))
+        {
+            return NativeTcpSocketDescriptors.GetDescriptorFlags(fd);
+        }
+        if (!NativeSocketDescriptors.Contains(fd))
+        {
+            return -1;
+        }
+        return NativeSocketDescriptors.GetDescriptorFlags(fd);
+    }
+
+    /// <summary>
+    /// Release an actual native socket descriptor; leave non-socket file
+    /// handles to their own backend rather than treating them as sockets.
+    /// This returns libc's integer result (0 or -1), not a PAL Error enum.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Close")]
+    internal static int SystemNative_Close(nint fd)
+    {
+        if (NativeTcpSocketDescriptors.Contains(fd))
+        {
+            return NativeTcpSocketDescriptors.Close(fd) == ErrorSuccess ? 0 : -1;
+        }
+        return NativeSocketDescriptors.Close(fd) == ErrorSuccess ? 0 : -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_CreateSocketEventPort")]
     internal static int SystemNative_CreateSocketEventPort(nint* port)
     {
-        if (port != null)
+        if (port == null)
         {
-            *port = -1;
+            return ErrorEfault;
         }
 
+        *port = -1;
         return ErrorEnotsup;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_CloseSocketEventPort")]
-    internal static int SystemNative_CloseSocketEventPort(nint port) => ErrorSuccess;
+    internal static int SystemNative_CloseSocketEventPort(nint port)
+    {
+        // No event ports can be created yet. Claiming that a non-null handle
+        // was closed would hide a missing resource-management operation.
+        return port == -1 ? ErrorEbadf : ErrorEnotsup;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_CreateSocketEventBuffer")]
     internal static int SystemNative_CreateSocketEventBuffer(int count, void** buffer)
     {
-        if (buffer != null)
+        if (buffer == null)
         {
-            *buffer = null;
+            return ErrorEfault;
+        }
+
+        *buffer = null;
+        if (count <= 0)
+        {
+            return ErrorEinval;
         }
 
         return ErrorEnotsup;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_FreeSocketEventBuffer")]
-    internal static int SystemNative_FreeSocketEventBuffer(void* buffer) => ErrorSuccess;
+    internal static int SystemNative_FreeSocketEventBuffer(void* buffer)
+    {
+        // Releasing a null buffer is a no-op. No non-null event buffer was
+        // allocated by this backend, so never claim that one was released.
+        return buffer == null ? ErrorSuccess : ErrorEnotsup;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_TryChangeSocketEventRegistration")]
-    internal static int SystemNative_TryChangeSocketEventRegistration(nint port, nint socket, int currentEvents, int newEvents, nint data) => ErrorEnotsup;
+    internal static int SystemNative_TryChangeSocketEventRegistration(nint port, nint socket, int currentEvents, int newEvents, nint data)
+    {
+        if (port == -1 || socket == -1)
+        {
+            return ErrorEbadf;
+        }
+
+        if (currentEvents < 0 || newEvents < 0)
+        {
+            return ErrorEinval;
+        }
+
+        // Events cannot be registered: there is no native socket event port.
+        return ErrorEnotsup;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_WaitForSocketEvents")]
     internal static int SystemNative_WaitForSocketEvents(nint port, void* buffer, int* count)
     {
-        if (count != null)
+        if (count == null)
         {
-            *count = 0;
+            return ErrorEfault;
+        }
+
+        *count = 0;
+        if (port == -1)
+        {
+            return ErrorEbadf;
+        }
+
+        if (buffer == null)
+        {
+            return ErrorEfault;
         }
 
         return ErrorEnotsup;
     }
 
+    /// <summary>
+    /// Linux x64/ARM64 ancillary-data capacity. cmsghdr occupies 16 bytes,
+    /// CMSG_SPACE aligns each payload to 8 bytes; in_pktinfo occupies 12
+    /// bytes, and in6_pktinfo occupies 20 bytes. This is a layout query,
+    /// independent of whether the kernel exposes native BSD sockets.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetControlMessageBufferSize")]
+    internal static int SystemNative_GetControlMessageBufferSize(int isIPv4, int isIPv6)
+    {
+        const int IPv4PacketInfoCmsgSize = 32;
+        const int IPv6PacketInfoCmsgSize = 40;
+        return (isIPv4 != 0 ? IPv4PacketInfoCmsgSize : 0)
+             + (isIPv6 != 0 ? IPv6PacketInfoCmsgSize : 0);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_TryGetIPPacketInformation")]
+    internal static int SystemNative_TryGetIPPacketInformation(void* messageHeader, int isIPv4, void* packetInfo)
+    {
+        if (messageHeader == null || packetInfo == null || (isIPv4 != 0 && isIPv4 != 1))
+        {
+            return 0;
+        }
+
+        // Returning false tells CoreLib not to consume packetInfo. Native
+        // ReceiveMessage is still unavailable; no ancillary data was filled.
+        return 0;
+    }
+
+    /// <summary>
+    /// Translate Linux /proc/net/tcp state values to System.Net's TcpState.
+    /// The managed enum values are part of .NET's public API (Unknown=0,
+    /// Closed=1, Listen=2, SynSent=3 ... TimeWait=11).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MapTcpState")]
+    internal static int SystemNative_MapTcpState(int nativeState)
+    {
+        return nativeState switch
+        {
+            1 => 5,  // TCP_ESTABLISHED -> Established
+            2 => 3,  // TCP_SYN_SENT -> SynSent
+            3 => 4,  // TCP_SYN_RECV -> SynReceived
+            4 => 6,  // TCP_FIN_WAIT1 -> FinWait1
+            5 => 7,  // TCP_FIN_WAIT2 -> FinWait2
+            6 => 11, // TCP_TIME_WAIT -> TimeWait
+            7 => 1,  // TCP_CLOSE -> Closed
+            8 => 8,  // TCP_CLOSE_WAIT -> CloseWait
+            9 => 10, // TCP_LAST_ACK -> LastAck
+            10 => 2, // TCP_LISTEN -> Listen
+            11 => 9, // TCP_CLOSING -> Closing
+            12 => 4, // TCP_NEW_SYN_RECV -> SynReceived
+            _ => 0,  // Unknown
+        };
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Poll")]
     internal static int SystemNative_Poll(void* pollEvents, uint eventCount, int timeout, uint* triggered)
     {
-        if (triggered != null)
+        if (triggered == null)
         {
-            *triggered = 0;
+            return ErrorEfault;
         }
 
+        *triggered = 0;
+        if (eventCount > 0 && pollEvents == null)
+        {
+            return ErrorEfault;
+        }
+
+        if (timeout < -1)
+        {
+            return ErrorEinval;
+        }
+
+        // No native polling engine is present; a supported argument shape
+        // must not be mistaken for a functioning poll implementation.
         return ErrorEnotsup;
     }
 
@@ -587,6 +1415,12 @@ internal static unsafe partial class libSystemNative
     internal static int SystemNative_GetNetworkInterfaces(int* count, void** interfaces, int* addressCount, void** addresses)
     {
         // Success with no interface: NetworkInterface.GetAllNetworkInterfaces is empty.
+        // A null output slot must not crash the kernel during enumeration.
+        if (count == null || interfaces == null || addressCount == null || addresses == null)
+        {
+            return ErrorEfault;
+        }
+
         *count = 0;
         *interfaces = null;
         *addressCount = 0;
@@ -597,16 +1431,26 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_CreateNetworkChangeListenerSocket")]
     internal static int SystemNative_CreateNetworkChangeListenerSocket(nint* socket)
     {
-        if (socket != null)
+        if (socket == null)
         {
-            *socket = -1;
+            return ErrorEfault;
         }
 
+        *socket = -1;
         return ErrorEnotsup;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ReadEvents")]
-    internal static int SystemNative_ReadEvents(nint socket, void* onNetworkChange) => ErrorEnotsup;
+    internal static int SystemNative_ReadEvents(nint socket, void* onNetworkChange)
+    {
+        if (onNetworkChange == null)
+        {
+            return ErrorEfault;
+        }
+
+        // No native listener socket can be created on this backend.
+        return socket == -1 ? ErrorEbadf : ErrorEnotsup;
+    }
 
     // --------------- memory-mapped files and shared memory: none ---------------
 
@@ -660,6 +1504,15 @@ internal static unsafe partial class libSystemNative
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_LoadLibrary")]
     internal static nint SystemNative_LoadLibrary(byte* filename) => 0;
+
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetDefaultSearchOrderPseudoHandle")]
+    internal static nint SystemNative_GetDefaultSearchOrderPseudoHandle()
+    {
+        // There is no dynamic shared-object loader in the current kernel.
+        // A zero handle signals that no process-wide lookup handle exists.
+        return 0;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetLoadLibraryError")]
     internal static nint SystemNative_GetLoadLibraryError() => 0;
