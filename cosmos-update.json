@@ -1,0 +1,6 @@
+{
+  "product": "Cosmos Gen3 Multi-Kernel",
+  "version": "0.0.60",
+  "rebuildBasePackages": false,
+  "description": "Derive repository root from PowerShell script location; do not pass it via CMD"
+}

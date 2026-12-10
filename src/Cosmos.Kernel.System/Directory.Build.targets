@@ -1,0 +1,6 @@
+<Project>
+  <!-- Register the SMP System facade before PublicAPI analyzer compilation. -->
+  <Target Name="CosmosRegisterSmpSystemApi" BeforeTargets="CoreCompile" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\RegisterCosmosSmpPublicApi.ps1&quot; -ProjectDirectory &quot;$(MSBuildProjectDirectory)&quot;" />
+  </Target>
+</Project>

@@ -12,6 +12,8 @@
 
 #define COSMOS_SMP_MAX_CPUS 64u
 #define COSMOS_SMP_WORK_ITERATIONS 80000u
+/* Fixed, finite shared-memory test. No allocations or managed runtime on APs. */
+#define COSMOS_SMP_ATOMIC_ITERATIONS 4096u
 
 struct limine_smp_cpu {
     uint32_t processor_id;
@@ -30,13 +32,14 @@ struct limine_smp_response {
 
 extern struct limine_smp_response *__get_limine_smp_response(void);
 extern void _native_enable_simd(void);
+extern uint64_t __get_limine_hhdm_offset(void);
 
 /* The zero-initialized fixed array requires no allocation or managed GC. */
 struct cosmos_smp_cpu_status {
     uint32_t processor_id;
     uint32_t lapic_id;
     uint32_t started;
-    uint32_t reserved;
+    uint32_t observed_lapic_id;
     uint64_t finished_epoch;
     uint64_t digest;
 };
@@ -44,13 +47,358 @@ static struct cosmos_smp_cpu_status s_cpus[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_discovered;
 static uint32_t s_online;
 static uint32_t s_started;
-static uint64_t s_requested_epoch;
+/* Each AP owns a separate atomic one-slot mailbox. A submitter must not
+ * replace a pending job: that would make the AP silently skip a request.
+ * The issue gate serializes native submissions from potential future callers.
+ */
 static uint64_t s_issued_epoch;
+static uint64_t s_mailbox_epoch[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_issue_gate;
+static uint32_t s_bsp_index;
+static uint64_t s_completed_jobs[COSMOS_SMP_MAX_CPUS];
+/* Per-AP native task kind published before mailbox epoch. Kind 1 adds a
+ * fixed number of increments to the same shared atomic counter. */
+static uint32_t s_mailbox_kind[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_atomic_total;
+static uint64_t s_atomic_done[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_atomic_epoch;
+/* Interrupt bring-up prerequisites, sampled independently on each CPU.
+ * Do NOT assume a bootloader IDT is safe for AP-local interrupt delivery.
+ * No AP enables IF or sends an IPI in this milestone. */
+static uint32_t s_irq_snapshot[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_irq_features[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_irq_idtr_base[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_irq_idtr_limit[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_irq_if_enabled[COSMOS_SMP_MAX_CPUS];
+
+/* Experimental x2APIC interrupt delivery. This is explicitly armed from
+ * a kernel shell command; no AP enables IF during ordinary boot. The APs
+ * remain native workers. It does not enable managed SMP or AP preemption. */
+#define COSMOS_SMP_TEST_VECTOR 0xF1u
+static uint32_t s_ipi_enable_requested;
+static uint32_t s_ipi_ready[COSMOS_SMP_MAX_CPUS];
+/* A safe AP-local software interrupt test that does not depend on x2APIC
+ * mode or enable external interrupts. This is NOT hardware IPI delivery. */
+#define COSMOS_SMP_SOFT_VECTOR 0xF2u
+static uint32_t s_softirq_enable_requested;
+static uint32_t s_softirq_ready[COSMOS_SMP_MAX_CPUS];
+uint64_t s_softirq_received;
+/* These two counters are also referenced from the file-scope assembly IPI
+ * handler below. They require externally visible ELF symbol names: with
+ * internal linkage, Clang may rename or remove their original spellings,
+ * leaving unresolved references in the assembler-generated object.
+ * They remain private to the native SMP implementation by convention. */
+uint64_t s_ipi_received;
+static uint64_t s_ipi_pending_expected;
+uint32_t s_ipi_last_apic_id = UINT32_MAX;
+/* 1 = x2APIC MSR, 2 = legacy xAPIC MMIO; 0 = unarmed. These
+ * globals are referenced by the self-contained native interrupt stub. */
+uint32_t s_ipi_backend;
+uintptr_t s_xapic_mmio_base;
+
+
+#if defined(__x86_64__)
+struct cosmos_idt_gate {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type_attributes;
+    uint16_t offset_middle;
+    uint32_t offset_high;
+    uint32_t zero;
+} __attribute__((packed));
+struct cosmos_ipi_idtr {
+    uint16_t limit;
+    uint64_t address;
+} __attribute__((packed));
+/* Every AP has its own permanently allocated exception-safe test IDT.
+ * Unexpected vectors halt the AP instead of returning through an invalid
+ * stack frame. This is not a general-purpose interrupt subsystem. */
+static struct cosmos_idt_gate s_ap_test_idt[COSMOS_SMP_MAX_CPUS][256]
+    __attribute__((aligned(16)));
+extern void cosmos_smp_softirq_handler(void);
+extern void cosmos_smp_ipi_handler(void);
+extern void cosmos_smp_ipi_fatal_handler(void);
+
+__asm__(
+    ".text\n"
+    ".global cosmos_smp_softirq_handler\n"
+    ".type cosmos_smp_softirq_handler,@function\n"
+    "cosmos_smp_softirq_handler:\n"
+    "lock incq s_softirq_received(%rip)\n"
+    "iretq\n"
+    ".global cosmos_smp_ipi_handler\n"
+    ".type cosmos_smp_ipi_handler,@function\n"
+    "cosmos_smp_ipi_handler:\n"
+    "pushq %rax\n"
+    "pushq %rcx\n"
+    "pushq %rdx\n"
+    /* Both backends use the hardware APIC ID of the RECEIVING CPU. */
+    "cmpl $2, s_ipi_backend(%rip)\n"
+    "je 2f\n"
+    /* x2APIC: ID and EOI are model-specific registers. */
+    "movl $0x802, %ecx\n"
+    "rdmsr\n"
+    "movl %eax, s_ipi_last_apic_id(%rip)\n"
+    "lock incq s_ipi_received(%rip)\n"
+    "movl $0x80b, %ecx\n"
+    "xorl %eax, %eax\n"
+    "xorl %edx, %edx\n"
+    "wrmsr\n"
+    "jmp 3f\n"
+    /* xAPIC: APIC-ID register 0x20, EOI register 0xB0. */
+    "2:\n"
+    "movq s_xapic_mmio_base(%rip), %rcx\n"
+    "movl 0x20(%rcx), %eax\n"
+    "shrl $24, %eax\n"
+    "movl %eax, s_ipi_last_apic_id(%rip)\n"
+    "lock incq s_ipi_received(%rip)\n"
+    "movl $0, 0xb0(%rcx)\n"
+    "3:\n"
+    "popq %rdx\n"
+    "popq %rcx\n"
+    "popq %rax\n"
+    "iretq\n"
+    ".global cosmos_smp_ipi_fatal_handler\n"
+    ".type cosmos_smp_ipi_fatal_handler,@function\n"
+    "cosmos_smp_ipi_fatal_handler:\n"
+    "cli\n"
+    "1: hlt\n"
+    "jmp 1b\n"
+);
+
+static uint64_t cosmos_read_msr(uint32_t msr)
+{
+    uint32_t low, high;
+    __asm__ __volatile__("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+static void cosmos_write_msr(uint32_t msr, uint64_t value)
+{
+    __asm__ __volatile__("wrmsr" :: "c"(msr),
+                         "a"((uint32_t)value), "d"((uint32_t)(value >> 32)) : "memory");
+}
+static int cosmos_x2apic_active(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                         : "a"(1u), "c"(0u));
+    if ((ecx & (1u << 21)) == 0u || (edx & (1u << 9)) == 0u)
+        return 0;
+    uint64_t apic_base = cosmos_read_msr(0x1bu);
+    /* Do not change firmware/bootloader-selected APIC operating mode. */
+    return (apic_base & ((1ULL << 11) | (1ULL << 10)))
+        == ((1ULL << 11) | (1ULL << 10));
+}
+/* Do not change the current APIC mode: the managed BSP timer and
+ * external-interrupt code already uses xAPIC MMIO on these QEMU guests.
+ * A legacy APIC register page can be accessed only when the higher-half
+ * direct map contains a PRESENT mapping to its physical address.
+ * Walk the existing 4-level page tables; do not install mappings from a
+ * command handler or assume that firmware MMIO is directly accessible.
+ */
+static int cosmos_xapic_active(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                         : "a"(1u), "c"(0u));
+    if ((edx & (1u << 9)) == 0u) return 0;
+    uint64_t apic = cosmos_read_msr(0x1bu);
+    return (apic & (3ULL << 10)) == (1ULL << 11);
+}
+
+static int cosmos_xapic_resolve_mmio(uintptr_t *mapped)
+{
+    if (!cosmos_xapic_active()) return 0;
+    uint64_t cr4;
+    __asm__ __volatile__("mov %%cr4,%0" : "=r"(cr4));
+    if ((cr4 & (1ULL << 12)) != 0u) return 0; /* 5-level paging not handled */
+    uint64_t physical = cosmos_read_msr(0x1bu) & 0x000ffffffffff000ULL;
+    uint64_t hhdm = __get_limine_hhdm_offset();
+    if (hhdm == 0u || physical == 0u) return 0;
+    uint64_t address = hhdm + physical;
+    if (address < hhdm) return 0;
+    uint64_t cr3;
+    __asm__ __volatile__("mov %%cr3,%0" : "=r"(cr3));
+    uint64_t table = cr3 & 0x000ffffffffff000ULL;
+    const unsigned shifts[4] = {39u, 30u, 21u, 12u};
+    for (unsigned level = 0; level < 4; ++level)
+    {
+        /* Page tables are RAM, accessible through the Limine HHDM. */
+        volatile const uint64_t *entries =
+            (volatile const uint64_t *)(uintptr_t)(hhdm + table);
+        uint64_t entry = entries[(address >> shifts[level]) & 511u];
+        if ((entry & 1ULL) == 0u) return 0;
+        if (level == 1u && (entry & (1ULL << 7)) != 0u)
+        {
+            if ((entry & 0x000fffffc0000000ULL) + (address & 0x3fffffffULL)
+                != physical) return 0;
+            *mapped = (uintptr_t)address;
+            return 1;
+        }
+        if (level == 2u && (entry & (1ULL << 7)) != 0u)
+        {
+            if ((entry & 0x000fffffffe00000ULL) + (address & 0x1fffffULL)
+                != physical) return 0;
+            *mapped = (uintptr_t)address;
+            return 1;
+        }
+        table = entry & 0x000ffffffffff000ULL;
+        if (level == 3u)
+        {
+            if (table + (address & 4095ULL) != physical) return 0;
+            *mapped = (uintptr_t)address;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t cosmos_ipi_choose_backend(void)
+{
+    if (cosmos_x2apic_active()) return 1u;
+    uintptr_t mmio = 0;
+    if (!cosmos_xapic_resolve_mmio(&mmio)) return 0u;
+    s_xapic_mmio_base = mmio;
+    return 2u;
+}
+
+static uint32_t cosmos_xapic_read(uint32_t offset)
+{
+    return *(volatile const uint32_t *)(s_xapic_mmio_base + offset);
+}
+static void cosmos_xapic_write(uint32_t offset, uint32_t value)
+{
+    *(volatile uint32_t *)(s_xapic_mmio_base + offset) = value;
+}
+
+static void cosmos_set_idt_gate(struct cosmos_idt_gate *gate,
+                               uintptr_t address, uint16_t selector)
+{
+    gate->offset_low = (uint16_t)address;
+    gate->selector = selector;
+    gate->ist = 0;
+    gate->type_attributes = 0x8eu; /* present, ring zero, interrupt gate */
+    gate->offset_middle = (uint16_t)(address >> 16);
+    gate->offset_high = (uint32_t)(address >> 32);
+    gate->zero = 0;
+}
+/* Installs a complete IDT but keeps IF clear; the only invoked vector is
+ * the explicit INT F2 self-test. No APIC MMIO/MSR changes are required. */
+static void cosmos_arm_ap_software_interrupt(uint32_t index)
+{
+    if (index >= COSMOS_SMP_MAX_CPUS) return;
+    /* If the hardware IPI test was armed first, its IDT already contains
+     * the F2 gate. Never replace that IDT or clear IF behind its back. */
+    if (__atomic_load_n(&s_ipi_ready[index], __ATOMIC_ACQUIRE) != 0u)
+    {
+        __atomic_store_n(&s_softirq_ready[index], 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    uint16_t selector;
+    __asm__ __volatile__("movw %%cs, %0" : "=r"(selector));
+    for (uint32_t i = 0; i < 256; i++)
+        cosmos_set_idt_gate(&s_ap_test_idt[index][i],
+                            (uintptr_t)cosmos_smp_ipi_fatal_handler, selector);
+    cosmos_set_idt_gate(&s_ap_test_idt[index][COSMOS_SMP_SOFT_VECTOR],
+                        (uintptr_t)cosmos_smp_softirq_handler, selector);
+    struct cosmos_ipi_idtr idtr = {
+        (uint16_t)(sizeof(s_ap_test_idt[index]) - 1u),
+        (uint64_t)(uintptr_t)&s_ap_test_idt[index][0]
+    };
+    __asm__ __volatile__("cli; lidt %0" :: "m"(idtr) : "memory");
+    __atomic_store_n(&s_softirq_ready[index], 1u, __ATOMIC_RELEASE);
+}
+
+static void cosmos_arm_ap_ipi(uint32_t index)
+{
+    if (index >= COSMOS_SMP_MAX_CPUS) return;
+    uint32_t backend = __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE);
+    if (backend == 0u || (backend == 1u && !cosmos_x2apic_active())
+        || (backend == 2u && !cosmos_xapic_active())) return;
+    /* In xAPIC mode the LAPIC software-enable flag is set only on this AP;
+     * the BSP's interrupt controller and timer configuration are untouched. */
+    if (backend == 2u)
+    {
+        uint32_t svr = cosmos_xapic_read(0xf0u);
+        cosmos_xapic_write(0xf0u, svr | 0x100u);
+        cosmos_xapic_write(0x80u, 0u); /* Accept all priority classes */
+    }
+    uint16_t selector;
+    __asm__ __volatile__("movw %%cs, %0" : "=r"(selector));
+    for (uint32_t i = 0; i < 256; i++)
+        cosmos_set_idt_gate(&s_ap_test_idt[index][i],
+                            (uintptr_t)cosmos_smp_ipi_fatal_handler, selector);
+    cosmos_set_idt_gate(&s_ap_test_idt[index][COSMOS_SMP_TEST_VECTOR],
+                        (uintptr_t)cosmos_smp_ipi_handler, selector);
+    cosmos_set_idt_gate(&s_ap_test_idt[index][COSMOS_SMP_SOFT_VECTOR],
+                        (uintptr_t)cosmos_smp_softirq_handler, selector);
+    struct cosmos_ipi_idtr idtr = {
+        (uint16_t)(sizeof(s_ap_test_idt[index]) - 1u),
+        (uint64_t)(uintptr_t)&s_ap_test_idt[index][0]
+    };
+    __asm__ __volatile__("lidt %0" :: "m"(idtr) : "memory");
+    __atomic_store_n(&s_ipi_ready[index], 1u, __ATOMIC_RELEASE);
+    __asm__ __volatile__("sti" ::: "memory");
+}
+#endif
+
+#if defined(__x86_64__)
+struct cosmos_idtr_register {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+#endif
+
+static void cosmos_capture_interrupt_prerequisites(uint32_t index)
+{
+    if (index >= COSMOS_SMP_MAX_CPUS) return;
+#if defined(__x86_64__)
+    uint32_t eax, ebx, ecx, edx;
+    struct cosmos_idtr_register idtr;
+    uint64_t flags;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                         : "a"(1u), "c"(0u));
+    uint32_t features = ((edx >> 9) & 1u) | (((ecx >> 21) & 1u) << 1);
+    __asm__ __volatile__("sidt %0" : "=m"(idtr));
+    __asm__ __volatile__("pushfq; popq %0" : "=r"(flags) :: "memory");
+    __atomic_store_n(&s_irq_features[index], features, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_irq_idtr_base[index], idtr.base, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_irq_idtr_limit[index], (uint32_t)idtr.limit, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_irq_if_enabled[index], (uint32_t)((flags >> 9) & 1u), __ATOMIC_RELAXED);
+#endif
+    __atomic_store_n(&s_irq_snapshot[index], 1u, __ATOMIC_RELEASE);
+}
 
 static void cosmos_pause(void)
 {
 #if defined(__x86_64__)
     __asm__ __volatile__("pause" ::: "memory");
+#endif
+}
+
+/* Read the APIC identifier from THIS executing CPU rather than only trusting
+ * its Limine descriptor. CPUID leaf 0x1F/0x0B reports the x2APIC ID; leaf
+ * 1 provides a legacy eight-bit ID on older machines. */
+static uint32_t cosmos_current_apic_id(void)
+{
+#if defined(__x86_64__)
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                         : "a"(0u), "c"(0u));
+    uint32_t max_leaf = eax;
+    uint32_t leaf = max_leaf >= 0x1Fu ? 0x1Fu : (max_leaf >= 0x0Bu ? 0x0Bu : 0u);
+    if (leaf != 0u)
+    {
+        __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                             : "a"(leaf), "c"(0u));
+        if ((ebx & 0xFFFFu) != 0u) return edx;
+    }
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                         : "a"(1u), "c"(0u));
+    return (ebx >> 24) & 0xFFu;
+#else
+    return UINT32_MAX;
 #endif
 }
 
@@ -75,24 +423,67 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
         for (;;) { cosmos_pause(); }
 
     _native_enable_simd();
+    cosmos_capture_interrupt_prerequisites(index);
+    __atomic_store_n(&s_cpus[index].observed_lapic_id,
+                     cosmos_current_apic_id(), __ATOMIC_RELEASE);
     __atomic_store_n(&s_cpus[index].started, 1u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_online, 1u, __ATOMIC_ACQ_REL);
 
     uint64_t observed_epoch = 0;
     for (;;)
     {
-        uint64_t epoch = __atomic_load_n(&s_requested_epoch, __ATOMIC_ACQUIRE);
+#if defined(__x86_64__)
+        /* Only an explicit in-kernel test requests AP interrupt activation. */
+        if (__atomic_load_n(&s_ipi_enable_requested, __ATOMIC_ACQUIRE) != 0u
+            && __atomic_load_n(&s_ipi_ready[index], __ATOMIC_RELAXED) == 0u)
+            cosmos_arm_ap_ipi(index);
+        if (__atomic_load_n(&s_softirq_enable_requested, __ATOMIC_ACQUIRE) != 0u
+            && __atomic_load_n(&s_softirq_ready[index], __ATOMIC_RELAXED) == 0u)
+            cosmos_arm_ap_software_interrupt(index);
+#endif
+        /* Only this CPU's mailbox can wake it with work. Other CPU requests
+         * cannot overwrite or disturb this CPU's pending workload. */
+        uint64_t epoch = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
         if (epoch != observed_epoch)
         {
-            uint64_t digest = cosmos_work(s_cpus[index].processor_id, epoch);
+            uint32_t kind = __atomic_load_n(&s_mailbox_kind[index], __ATOMIC_RELAXED);
+            uint64_t digest;
+            if (kind == 2u)
+            {
+                /* Software interrupt executes on this AP with IF=0; the
+                 * handler's atomic counter is changed by IRETQ completion. */
+                if (__atomic_load_n(&s_softirq_ready[index], __ATOMIC_ACQUIRE) == 0u)
+                    digest = UINT64_MAX;
+                else
+                {
+#if defined(__x86_64__)
+                    __asm__ __volatile__("int $0xf2" ::: "memory");
+                    digest = cosmos_current_apic_id();
+#else
+                    digest = UINT64_MAX;
+#endif
+                }
+            }
+            else if (kind == 1u)
+            {
+                /* All APs contend on one shared cache line. A non-atomic
+                 * increment would lose updates and fail the kernel test. */
+                for (uint32_t n = 0; n < COSMOS_SMP_ATOMIC_ITERATIONS; n++)
+                    __atomic_fetch_add(&s_atomic_total, 1u, __ATOMIC_RELAXED);
+                __atomic_store_n(&s_atomic_done[index],
+                                 COSMOS_SMP_ATOMIC_ITERATIONS, __ATOMIC_RELAXED);
+                digest = COSMOS_SMP_ATOMIC_ITERATIONS;
+            }
+            else
+                digest = cosmos_work(s_cpus[index].processor_id, epoch);
             __atomic_store_n(&s_cpus[index].digest, digest, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&s_completed_jobs[index], 1u, __ATOMIC_RELAXED);
             __atomic_store_n(&s_cpus[index].finished_epoch, epoch, __ATOMIC_RELEASE);
             observed_epoch = epoch;
         }
         else
         {
-            /* Native-only first stage: no AP-local IDT or safe HALT wakeup
-               exists yet. PAUSE reduces pipeline pressure but not CPU usage. */
+            /* IDT and timer-based AP wakeup are not yet available. */
             cosmos_pause();
         }
     }
@@ -125,7 +516,12 @@ void __cosmos_smp_start(void)
         s_cpus[i].processor_id = cpu->processor_id;
         s_cpus[i].lapic_id = cpu->lapic_id;
         if (cpu->lapic_id == response->bsp_lapic_id)
+        {
+            s_bsp_index = i;
+            s_cpus[i].observed_lapic_id = cosmos_current_apic_id();
+            cosmos_capture_interrupt_prerequisites(i);
             __atomic_store_n(&s_cpus[i].started, 1u, __ATOMIC_RELEASE);
+        }
     }
 
     for (uint32_t i = 0; i < count; i++)
@@ -162,11 +558,110 @@ uint32_t __cosmos_smp_cpu_apic_id(uint32_t index)
     if (index >= __cosmos_smp_discovered_count()) return UINT32_MAX;
     return s_cpus[index].lapic_id;
 }
+/* The BSP is not one of the AP workers. 0 is reserved for invalid epochs. */
+uint32_t __cosmos_smp_discovered_count(void);
+uint32_t __cosmos_smp_cpu_started(uint32_t index);
+
+/* A single producer at a time; protects global epoch allocation and a
+ * multi-CPU broadcast against concurrent targeted submissions. */
+static void cosmos_lock_issue(void)
+{
+    while (__atomic_exchange_n(&s_issue_gate, 1u, __ATOMIC_ACQUIRE) != 0)
+        cosmos_pause();
+}
+
+static void cosmos_unlock_issue(void)
+{
+    __atomic_store_n(&s_issue_gate, 0u, __ATOMIC_RELEASE);
+}
+
+static int cosmos_mailbox_free(uint32_t index)
+{
+    uint64_t requested = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
+    uint64_t finished = __atomic_load_n(&s_cpus[index].finished_epoch, __ATOMIC_ACQUIRE);
+    return requested == finished;
+}
+
+/* Returns zero rather than silently losing an unfinished request. */
+uint64_t __cosmos_smp_begin_targeted_probe(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count() || index == s_bsp_index
+        || __cosmos_smp_cpu_started(index) == 0)
+        return 0;
+    cosmos_lock_issue();
+    if (!cosmos_mailbox_free(index))
+    {
+        cosmos_unlock_issue();
+        return 0;
+    }
+    uint64_t epoch = __atomic_add_fetch(&s_issued_epoch, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s_mailbox_kind[index], 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_mailbox_epoch[index], epoch, __ATOMIC_RELEASE);
+    cosmos_unlock_issue();
+    return epoch;
+}
+
+/* All-or-none broadcast: do not overwrite any AP's unfinished job. */
 uint64_t __cosmos_smp_begin_probe(void)
 {
+    uint32_t count = __cosmos_smp_discovered_count();
+    cosmos_lock_issue();
+    uint32_t targets = 0;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (i == s_bsp_index || __cosmos_smp_cpu_started(i) == 0) continue;
+        if (!cosmos_mailbox_free(i))
+        {
+            cosmos_unlock_issue();
+            return 0;
+        }
+        targets++;
+    }
+    if (targets == 0)
+    {
+        cosmos_unlock_issue();
+        return 0;
+    }
     uint64_t epoch = __atomic_add_fetch(&s_issued_epoch, 1u, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&s_requested_epoch, epoch, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (i != s_bsp_index && __cosmos_smp_cpu_started(i) != 0)
+        {
+            __atomic_store_n(&s_mailbox_kind[i], 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_mailbox_epoch[i], epoch, __ATOMIC_RELEASE);
+        }
+    }
+    cosmos_unlock_issue();
     return epoch;
+}
+
+uint64_t __cosmos_smp_pending_epoch(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0;
+    return __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
+}
+
+uint32_t __cosmos_smp_cpu_observed_apic_id(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return UINT32_MAX;
+    return __atomic_load_n(&s_cpus[index].observed_lapic_id, __ATOMIC_ACQUIRE);
+}
+
+uint32_t __cosmos_smp_bsp_index(void)
+{
+    return s_bsp_index;
+}
+
+uint64_t __cosmos_smp_expected_digest(uint32_t index, uint64_t epoch)
+{
+    if (index >= __cosmos_smp_discovered_count() || epoch == 0) return 0;
+    return cosmos_work(s_cpus[index].processor_id, epoch);
+}
+
+uint64_t __cosmos_smp_completed_jobs(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0;
+    return __atomic_load_n(&s_completed_jobs[index], __ATOMIC_ACQUIRE);
 }
 uint64_t __cosmos_smp_cpu_completed(uint32_t index)
 {
@@ -177,4 +672,207 @@ uint64_t __cosmos_smp_cpu_digest(uint32_t index)
 {
     if (index >= __cosmos_smp_discovered_count()) return 0;
     return __atomic_load_n(&s_cpus[index].digest, __ATOMIC_ACQUIRE);
+}
+
+/* Shared-memory synchronization proof: dispatch one atomic increment job to
+ * every started AP. Must refuse to run if any AP still has pending work.
+ * The issuing lock covers reset and publication, so a concurrent producer
+ * cannot mix normal digest jobs with this test. No unmanaged heap is used. */
+uint64_t __cosmos_smp_begin_atomic_probe(void)
+{
+    uint32_t count = __cosmos_smp_discovered_count();
+    cosmos_lock_issue();
+    uint32_t targets = 0;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (i == s_bsp_index || __cosmos_smp_cpu_started(i) == 0) continue;
+        if (!cosmos_mailbox_free(i))
+        {
+            cosmos_unlock_issue();
+            return 0;
+        }
+        targets++;
+    }
+    if (targets == 0)
+    {
+        cosmos_unlock_issue();
+        return 0;
+    }
+    __atomic_store_n(&s_atomic_total, 0u, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < count; i++)
+        __atomic_store_n(&s_atomic_done[i], 0u, __ATOMIC_RELAXED);
+    uint64_t epoch = __atomic_add_fetch(&s_issued_epoch, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s_atomic_epoch, epoch, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (i == s_bsp_index || __cosmos_smp_cpu_started(i) == 0) continue;
+        __atomic_store_n(&s_mailbox_kind[i], 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_mailbox_epoch[i], epoch, __ATOMIC_RELEASE);
+    }
+    cosmos_unlock_issue();
+    return epoch;
+}
+
+uint64_t __cosmos_smp_atomic_total(void)
+{
+    return __atomic_load_n(&s_atomic_total, __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_atomic_done(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0;
+    return __atomic_load_n(&s_atomic_done[index], __ATOMIC_ACQUIRE);
+}
+uint32_t __cosmos_smp_atomic_iterations(void)
+{
+    return COSMOS_SMP_ATOMIC_ITERATIONS;
+}
+
+/* Read-only per-core interrupt capability snapshots. These functions NEVER
+ * enable interrupts, install an IDT, change APIC state or send IPIs. */
+uint32_t __cosmos_smp_irq_snapshot(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0;
+    return __atomic_load_n(&s_irq_snapshot[index], __ATOMIC_ACQUIRE);
+}
+uint32_t __cosmos_smp_irq_features(uint32_t index)
+{
+    if (__cosmos_smp_irq_snapshot(index) == 0) return 0;
+    return __atomic_load_n(&s_irq_features[index], __ATOMIC_RELAXED);
+}
+uint64_t __cosmos_smp_irq_idtr_base(uint32_t index)
+{
+    if (__cosmos_smp_irq_snapshot(index) == 0) return 0;
+    return __atomic_load_n(&s_irq_idtr_base[index], __ATOMIC_RELAXED);
+}
+uint32_t __cosmos_smp_irq_idtr_limit(uint32_t index)
+{
+    if (__cosmos_smp_irq_snapshot(index) == 0) return 0;
+    return __atomic_load_n(&s_irq_idtr_limit[index], __ATOMIC_RELAXED);
+}
+uint32_t __cosmos_smp_irq_if_enabled(uint32_t index)
+{
+    if (__cosmos_smp_irq_snapshot(index) == 0) return 0;
+    return __atomic_load_n(&s_irq_if_enabled[index], __ATOMIC_RELAXED);
+}
+
+/* AP-local software interrupt test. No external IRQ delivery is enabled,
+ * and the BSP never modifies the APIC operating mode. */
+void __cosmos_smp_softirq_request_enable(void)
+{
+    __atomic_store_n(&s_softirq_enable_requested, 1u, __ATOMIC_RELEASE);
+}
+uint32_t __cosmos_smp_softirq_cpu_ready(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_softirq_ready[index], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_softirq_received(void)
+{
+    return __atomic_load_n(&s_softirq_received, __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_softirq_send(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count() || index == s_bsp_index
+        || __cosmos_smp_cpu_started(index) == 0u
+        || __cosmos_smp_softirq_cpu_ready(index) == 0u)
+        return 0u;
+    cosmos_lock_issue();
+    if (!cosmos_mailbox_free(index))
+    {
+        cosmos_unlock_issue();
+        return 0u;
+    }
+    uint64_t epoch = __atomic_add_fetch(&s_issued_epoch, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s_mailbox_kind[index], 2u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_mailbox_epoch[index], epoch, __ATOMIC_RELEASE);
+    cosmos_unlock_issue();
+    return epoch;
+}
+
+/* Experimental x2APIC IPI test interface. No startup-time activation.
+ * The shell must request it explicitly and verify AP readiness first.
+ * A permanently outstanding IPI prevents the next send: no implicit reset
+ * may hide a missing interrupt. These calls execute on the BSP only. */
+void __cosmos_smp_ipi_request_enable(void)
+{
+#if defined(__x86_64__)
+    uint32_t backend = cosmos_ipi_choose_backend();
+    if (backend == 0u) return;
+    __atomic_store_n(&s_ipi_backend, backend, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_ipi_enable_requested, 1u, __ATOMIC_RELEASE);
+#endif
+}
+uint32_t __cosmos_smp_ipi_supported(void)
+{
+#if defined(__x86_64__)
+    return cosmos_ipi_choose_backend();
+#else
+    return 0u;
+#endif
+}
+uint32_t __cosmos_smp_ipi_cpu_ready(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ipi_ready[index], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_ipi_received(void)
+{
+    return __atomic_load_n(&s_ipi_received, __ATOMIC_ACQUIRE);
+}
+uint32_t __cosmos_smp_ipi_last_apic_id(void)
+{
+    return __atomic_load_n(&s_ipi_last_apic_id, __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_ipi_send(uint32_t index)
+{
+#if defined(__x86_64__)
+    if (index >= __cosmos_smp_discovered_count() || index == s_bsp_index
+        || __cosmos_smp_ipi_cpu_ready(index) == 0u
+        || __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE) == 0u)
+        return 0;
+    cosmos_lock_issue();
+    uint64_t received = __atomic_load_n(&s_ipi_received, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&s_ipi_pending_expected, __ATOMIC_ACQUIRE) > received)
+    {
+        cosmos_unlock_issue();
+        return 0;
+    }
+    uint64_t expected = received + 1u;
+    __atomic_store_n(&s_ipi_last_apic_id, UINT32_MAX, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_ipi_pending_expected, expected, __ATOMIC_RELEASE);
+    /* One fixed delivery to one specific AP, never INIT/SIPI or a mode change. */
+    if (__atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE) == 1u)
+    {
+        cosmos_write_msr(0x830u, ((uint64_t)s_cpus[index].lapic_id << 32)
+                        | COSMOS_SMP_TEST_VECTOR);
+    }
+    else
+    {
+        /* Legacy xAPIC destination ID occupies ICR-high bits 31:24. */
+        uint32_t dest = s_cpus[index].lapic_id;
+        if (dest > 255u)
+        {
+            __atomic_store_n(&s_ipi_pending_expected, received, __ATOMIC_RELEASE);
+            cosmos_unlock_issue();
+            return 0u;
+        }
+        /* Avoid colliding with an outstanding LAPIC command. */
+        uint32_t tries = 1000000u;
+        while ((cosmos_xapic_read(0x300u) & (1u << 12)) != 0u && tries-- > 0u)
+            __asm__ __volatile__("pause");
+        if (tries == 0u)
+        {
+            __atomic_store_n(&s_ipi_pending_expected, received, __ATOMIC_RELEASE);
+            cosmos_unlock_issue();
+            return 0u;
+        }
+        cosmos_xapic_write(0x310u, dest << 24);
+        cosmos_xapic_write(0x300u, COSMOS_SMP_TEST_VECTOR);
+    }
+    cosmos_unlock_issue();
+    return expected;
+#else
+    (void)index;
+    return 0;
+#endif
 }

@@ -1,3 +1,2 @@
-0ec893cdd1622f7f9a1284f664f965489d233dadc061287612d81bcc4c5b3657  src/Cosmos.Kernel.Core/CPU/SmpHardwareDiagnostics.cs
-3db70c5c7289b74784bce97767db701336c211284638440a8edec942799528bd  src/Cosmos.Kernel.Core/PublicAPI.Unshipped.txt
-91118339fc7a2ed4b8a663606ddbfec6fed99e684ff0a5ed3dc06c86d2b55f60  Docs/ReadMe/README-Cosmos-0-0-47.txt
+c2b61a73434bc697942e2ddbfabbb1ce4ebb866bc7dc4fe563cf3b5b422ba8d2  examples/DevKernel/Commands/TestCommands.cs
+731744fd554c4e79b17bdb5f23c7cac378a938e4f5e6b7313bfe786137023af6  Docs/ReadMe/README-Cosmos-0-0-63.txt

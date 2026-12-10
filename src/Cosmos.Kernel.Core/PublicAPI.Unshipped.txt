@@ -68,10 +68,36 @@ Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics
 [COSMOS0001]static Cosmos.Kernel.Core.Scheduler.SchedulerManager.SetScheduler(Cosmos.Kernel.Core.Scheduler.IScheduler! scheduler) -> void
 const Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.MaxRecordedCpus = 64 -> uint
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.ApicId(uint cpuIndex) -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.AtomicContribution(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.AtomicIterations.get -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.AtomicTotal.get -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BeginAtomicProbe() -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BeginProbe() -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BeginTargetedProbe(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BootstrapCpuIndex.get -> uint
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.CompletedEpoch(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.CompletedJobs(uint cpuIndex) -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.Digest(uint cpuIndex) -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.DiscoveredCount.get -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.ExpectedDigest(uint cpuIndex, ulong epoch) -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.HasStarted(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.ObservedApicId(uint cpuIndex) -> uint
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.OnlineCount.get -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.PendingEpoch(uint cpuIndex) -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.ProcessorId(uint cpuIndex) -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.HasInterruptSnapshot(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.SupportsLocalApic(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.SupportsX2Apic(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.InterruptTableBase(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.InterruptTableLimit(uint cpuIndex) -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.InterruptFlagAtStartup(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IsIpiTestSupported.get -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.EnableIpiTest() -> void
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IsIpiTestReady(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.SendTestIpi(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IpiReceivedCount.get -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.LastIpiReceiverApicId.get -> uint
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.EnableSoftwareInterruptTest() -> void
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IsSoftwareInterruptReady(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.RequestSoftwareInterrupt(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.SoftwareInterruptCount.get -> ulong

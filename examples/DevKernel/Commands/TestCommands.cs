@@ -12,6 +12,10 @@ using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Storage;
 using Cosmos.Kernel.System.Timers;
+// Explicitly route in-guest tests through the public System-layer diagnostic facade.
+// The Core-layer implementation has the same type name, but must not be used
+// directly by a User-layer DevKernel command.
+using SmpHardwareDiagnostics = Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics;
 using DevKernel.Diagnostics;
 using DevKernel.Shell;
 using DevKernel.Storage;
@@ -120,7 +124,13 @@ internal static class TestCommands
         new("memory", GroupKernel, "Physical page counts and page size are valid", MemoryStatistics),
         new("scheduler", GroupKernel, "Scheduler is initialized and running", SchedulerState),
         new("cpu-count", GroupKernel, "Scheduler reports at least one processor", CpuCount),
-        new("smp-native", GroupKernel, "Execute independent arithmetic on each native application processor", SmpNative),
+        new("smp-native", GroupKernel, "Execute and verify native arithmetic on each application processor", SmpNative),
+        new("smp-mailbox", GroupKernel, "Verify per-AP mailboxes and hardware CPU identities", SmpMailbox),
+        new("smp-atomic", GroupKernel, "Concurrent AP atomic increments on one shared counter", SmpAtomic),
+        new("smp-irq-discovery", GroupKernel, "Read APIC capability and per-CPU IDT/IF snapshots without enabling interrupts", SmpInterruptDiscovery),
+        new("smp-softirq", GroupKernel, "AP-local software interrupt handler with hardware identity and IRETQ", SmpSoftwareInterrupt, extended: true),
+        new("smp-ipi", GroupKernel, "Opt-in targeted x2APIC interrupt delivery on native APs", SmpIpi, extended: true),
+        new("smp-affinity", GroupKernel, "Target each native AP and verify work and CPU affinity", SmpAffinity, extended: true),
         new("smp-topology", GroupKernel, "Four *online scheduler* CPUs (not QEMU configuration)", SmpTopology),
         new("smp-execute", GroupKernel, "Run four worker threads and verify CPU-time on four separate CPUs", SmpExecute, extended: true),
         new("threads", GroupKernel, "A managed thread executes its callback", ThreadDispatch),
@@ -599,16 +609,148 @@ internal static class TestCommands
         int workers = 0;
         for (uint i = 0; i < count; i++)
         {
-            if (SmpHardwareDiagnostics.CompletedEpoch(i) >= epoch)
+            if (i == SmpHardwareDiagnostics.BootstrapCpuIndex || !SmpHardwareDiagnostics.HasStarted(i))
             {
-                workers++;
+                continue;
+            }
+            if (SmpHardwareDiagnostics.CompletedEpoch(i) == epoch)
+            {
+                ulong actual = SmpHardwareDiagnostics.Digest(i);
+                ulong expected = SmpHardwareDiagnostics.ExpectedDigest(i, epoch);
+                if (actual == expected)
+                {
+                    workers++;
+                }
                 WriteLine("[SMP] CPU record " + i + " LAPIC=" + SmpHardwareDiagnostics.ApicId(i)
-                    + " result=0x" + SmpHardwareDiagnostics.Digest(i).ToString("X16"));
+                    + " result=0x" + actual.ToString("X16")
+                    + " expected=0x" + expected.ToString("X16"));
             }
         }
-        return Result.Check(workers >= (int)online - 1,
+        return Result.Check(workers == (int)online - 1,
             "Native APs executed=" + workers + " of " + (online - 1)
             + "; scheduler CPUs=" + SchedulerDiagnostics.CpuCount);
+    }
+
+    /// <summary>Use real AP-specific native execution, never a scheduler assignment claim.</summary>
+    private static Result SmpAffinity()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        if (count < 4 || SmpHardwareDiagnostics.OnlineCount != count)
+        {
+            return Result.Fail("Requires four discovered and online native processors");
+        }
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        int passed = 0;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            ulong before = SmpHardwareDiagnostics.CompletedJobs(cpu);
+            ulong epoch = SmpHardwareDiagnostics.BeginTargetedProbe(cpu);
+            if (epoch == 0)
+            {
+                return Result.Fail("CPU " + cpu + " did not accept targeted work");
+            }
+            TimerManager.Wait(300);
+            if (SmpHardwareDiagnostics.CompletedEpoch(cpu) != epoch
+                || SmpHardwareDiagnostics.CompletedJobs(cpu) != before + 1
+                || SmpHardwareDiagnostics.Digest(cpu) != SmpHardwareDiagnostics.ExpectedDigest(cpu, epoch))
+            {
+                return Result.Fail("CPU " + cpu + " failed work/integrity check");
+            }
+            for (uint other = 0; other < count; other++)
+            {
+                if (other != cpu && other != bsp && SmpHardwareDiagnostics.CompletedEpoch(other) == epoch)
+                {
+                    return Result.Fail("CPU " + other + " executed work targeted to " + cpu);
+                }
+            }
+            passed++;
+        }
+        return Result.Pass("Verified native targeted work on " + passed + " APs; managed SMP not implied");
+    }
+
+    private static Result SmpMailbox()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        if (count < 2 || SmpHardwareDiagnostics.OnlineCount != count)
+        {
+            return Result.Fail("native CPUs are not all online");
+        }
+        ulong[] epochs = new ulong[(int)count];
+        ulong[] previousJobs = new ulong[(int)count];
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            previousJobs[(int)cpu] = SmpHardwareDiagnostics.CompletedJobs(cpu);
+            epochs[(int)cpu] = SmpHardwareDiagnostics.BeginTargetedProbe(cpu);
+            if (epochs[(int)cpu] == 0)
+            {
+                return Result.Fail("CPU " + cpu + " has busy mailbox");
+            }
+        }
+        TimerManager.Wait(300);
+        int verified = 0;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            ulong epoch = epochs[(int)cpu];
+            if (SmpHardwareDiagnostics.PendingEpoch(cpu) != epoch
+                || SmpHardwareDiagnostics.CompletedEpoch(cpu) != epoch
+                || SmpHardwareDiagnostics.CompletedJobs(cpu) != previousJobs[(int)cpu] + 1
+                || SmpHardwareDiagnostics.Digest(cpu) != SmpHardwareDiagnostics.ExpectedDigest(cpu, epoch)
+                || SmpHardwareDiagnostics.ApicId(cpu) != SmpHardwareDiagnostics.ObservedApicId(cpu))
+            {
+                return Result.Fail("CPU " + cpu + " mailbox/identity/result mismatch");
+            }
+            verified++;
+        }
+        return Result.Pass("independent native mailboxes and hardware identities=" + verified);
+    }
+
+    private static Result SmpAtomic()
+    {
+        if (SmpHardwareDiagnostics.OnlineCount < 2)
+        {
+            return Result.Fail("no secondary native processors online");
+        }
+        return Result.Check(SmpCommands.AtomicTest(), "AP shared-memory increments and identity");
+    }
+
+    private static Result SmpInterruptDiscovery()
+    {
+        return Result.Check(SmpCommands.InterruptInfo(), "AP-local interrupt prerequisites; no IPI delivery claimed");
+    }
+
+    private static Result SmpSoftwareInterrupt()
+    {
+        if (SmpHardwareDiagnostics.OnlineCount < 2)
+        {
+            return Result.Fail("no secondary native processors online");
+        }
+        return Result.Check(SmpCommands.SoftwareInterruptTest(), "native AP-local INT handler completed (not a hardware IPI)");
+    }
+
+    private static Result SmpIpi()
+    {
+        if (!SmpHardwareDiagnostics.IsIpiTestSupported)
+        {
+            return Result.Skip("x2APIC mode is not already enabled; no APIC mode change attempted");
+        }
+        if (SmpHardwareDiagnostics.OnlineCount < 2)
+        {
+            return Result.Fail("no secondary native CPU is online");
+        }
+        return Result.Check(SmpCommands.InterruptDelivery(), "native AP interrupt handler confirmed targeted delivery");
     }
 
     private static Result SmpTopology()
