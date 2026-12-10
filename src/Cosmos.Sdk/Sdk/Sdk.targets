@@ -112,11 +112,51 @@
     </ItemGroup>
   </Target>
 
+  <!-- The version of the ILCompiler, of the NativeAOT runtime pack and of the
+       reference pack a kernel builds with: the one the installed SDK knows for
+       the project's target framework (its KnownILCompilerPack entry), not the
+       SDK's own bundled runtime. An SDK newer than the target framework (.NET 11
+       building a net10.0 kernel) bundles 11.0 and still names the 10.0 packs
+       there. The bundled version is the fallback for a target framework the SDK
+       has no entry for. The three downloads are added here, before restore
+       collects them, the way the SDK adds its own runtime pack downloads. -->
+  <Target Name="ResolveCosmosRuntimePackVersion"
+          BeforeTargets="CollectPackageDownloads;ResolveIlcToolsPath;ResolveNAOTRuntimePack"
+          DependsOnTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <_CosmosKnownILCompilerPack Include="@(KnownILCompilerPack)" Condition="'%(KnownILCompilerPack.TargetFramework)' == '$(TargetFramework)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <CosmosRuntimePackVersion Condition="'$(CosmosRuntimePackVersion)' == ''">@(_CosmosKnownILCompilerPack->'%(ILCompilerPackVersion)')</CosmosRuntimePackVersion>
+      <CosmosRuntimePackVersion Condition="'$(CosmosRuntimePackVersion)' == ''">$(BundledNETCoreAppPackageVersion)</CosmosRuntimePackVersion>
+    </PropertyGroup>
+    <ItemGroup>
+      <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)"
+                       Version="[$(CosmosRuntimePackVersion)]"
+                       Condition="'$(RuntimeIdentifier)' != ''" />
+      <!-- ILC tool must match the host (build machine) architecture, not the target architecture, for cross-compilation support -->
+      <PackageDownload Include="runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler"
+                       Version="[$(CosmosRuntimePackVersion)]"
+                       Condition="'$(HostRuntimeIdentifier)' != ''" />
+      <!-- The SDK downloads the reference pack itself when the targeting pack is
+           not installed beside it. A second item for the same package is NU1505
+           and restore keeps one of the two, so our version joins the SDK's item
+           when it is not the one already asked for. -->
+      <_CosmosSdkReferencePackDownload Include="@(PackageDownload)" Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Ref'" />
+      <PackageDownload Condition="'%(PackageDownload.Identity)' == 'Microsoft.NETCore.App.Ref' AND $([System.String]::Copy('%(PackageDownload.Version)').Contains('[$(CosmosRuntimePackVersion)]')) == 'False'">
+        <Version>%(PackageDownload.Version);[$(CosmosRuntimePackVersion)]</Version>
+      </PackageDownload>
+      <PackageDownload Include="Microsoft.NETCore.App.Ref"
+                       Version="[$(CosmosRuntimePackVersion)]"
+                       Condition="'@(_CosmosSdkReferencePackDownload)' == ''" />
+    </ItemGroup>
+  </Target>
+
   <!-- Resolves the target runtime and reference paths used by ILC. -->
   <Target Name="ResolveNAOTRuntimePack" BeforeTargets="CustomizeReferences" DependsOnTargets="ResolvePackageAssets">
     <ItemGroup>
       <NAOTRuntimePack Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)">
-        <NuGetPackageVersion>$(BundledNETCoreAppPackageVersion)</NuGetPackageVersion>
+        <NuGetPackageVersion>$(CosmosRuntimePackVersion)</NuGetPackageVersion>
         <NuGetPackageId>Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)</NuGetPackageId>
       </NAOTRuntimePack>
     </ItemGroup>
@@ -130,7 +170,7 @@
     
     <ItemGroup>
       <ReferencePack Include="Microsoft.NETCore.App.Ref">
-        <NuGetPackageVersion>$(BundledNETCoreAppPackageVersion)</NuGetPackageVersion>
+        <NuGetPackageVersion>$(CosmosRuntimePackVersion)</NuGetPackageVersion>
         <NuGetPackageId>Microsoft.NETCore.App.Ref</NuGetPackageId>
       </ReferencePack>
     </ItemGroup>

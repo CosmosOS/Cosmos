@@ -1,5 +1,5 @@
 ---
-source_hash: 50ffdcc4a3dfed2ca6dd6d6c7ef48241b4e26579
+source_hash: 273b52839c16da9ea06f10e9c1a28656a43856e2
 ---
 <a id="overview"></a>
 
@@ -379,7 +379,7 @@ flowchart TD
 - **挂起的线程根据其保存的状态被保守地扫描**。对于每个当前未在运行的线程，GC 通过 `SchedulerThread.GetContext()` 读取保存的 `ThreadContext`，把保存的通用寄存器视为根候选（跳过 SIMD 区和标志），然后扫描从 `StackPointer` 到栈顶的每一个指针大小的字。对挂起线程进行精确扫描需要返回地址劫持，见 issue [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385)。
 - **触发回收的线程被精确扫描**。进入 `Collect` 的线程是通过一条托管调用链到达那里的，因此它的栈会根据 GCInfo 逐帧遍历（见[精确栈扫描](garbage-collector-gcinfo.md)）；调度器提供栈的边界。
 
-保守扫描也是 `TryMarkRoot` 进行严格验证的原因：一个栈字只有在指向 GC 堆内部时才是候选，而且在解引用之前，在那里找到的 `MethodTable` 指针必须位于堆之外，并且高于 `AddressSpace.KernelSpaceStart`（内核高半区）。
+保守扫描也是 `TryMarkRoot` 进行严格验证的原因：一个栈字只有在指向 GC 堆内部时才是候选，而且在解引用之前，在那里找到的 `MethodTable` 指针必须指向内核镜像或非托管堆内部，也就是 `MethodTable` 可能所在的两个位置（参见 [MethodTable](garbage-collector.md#methodtable)）。
 
 回收在触发线程上以中断禁用的方式运行，因此在扫描过程中，没有任何节拍、切换或中断处理程序能够改变线程状态。同样的规则也保护了另一个方向：由于 `AllocObject` 同样对中断是原子的，中断处理程序（节拍本身、输入驱动程序）可以分配内存。
 

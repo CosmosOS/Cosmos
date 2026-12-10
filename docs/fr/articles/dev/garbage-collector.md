@@ -1,5 +1,5 @@
 ---
-source_hash: 7a98b9587c6319ec3ecd457a661dc8f81c832486
+source_hash: d2cbe2f379efb79c21910f4fb1b44ef5863aa015
 ---
 ![Une pose de 212 heures de la constellation d'Orion](images/orion-gc.jpg)
 
@@ -36,7 +36,7 @@ Quatre formes de données sous-tendent tout le reste de cet article : le descrip
 
 ### MethodTable
 
-Chaque type managé compilé par ILC (le compilateur ahead-of-time de NativeAOT ; voir [Étapes de compilation du noyau](build/kernel-compilation-steps.md)) possède une `MethodTable`, un descripteur de type qui réside dans les sections de données du noyau, jamais sur le tas GC. Le GC lit quelques-uns de ses champs :
+Chaque type managé possède une `MethodTable`, un descripteur de type qui ne réside jamais sur le tas GC. ILC (le compilateur ahead-of-time de NativeAOT ; voir [Étapes de compilation du noyau](build/kernel-compilation-steps.md)) émet celle de chaque type qu'il compile dans les sections de données du noyau. Le GC lit quelques-uns de ses champs :
 
 | Champ | Rôle |
 |-------|---------|
@@ -45,7 +45,9 @@ Chaque type managé compilé par ILC (le compilateur ahead-of-time de NativeAOT 
 | `HasComponentSize` | Vrai pour les tableaux et les chaînes |
 | `ContainsGCPointers` | Vrai si les instances contiennent des références que le GC doit suivre |
 
-Comme les pointeurs de `MethodTable` résident toujours dans l'espace noyau, hors du tas, le GC s'en sert comme filtre de validité : un objet candidat dont le premier mot est nul, pointe à l'intérieur du tas GC ou se situe sous `AddressSpace.KernelSpaceStart` ne peut pas être un véritable objet.
+Quelques types reçoivent leur `MethodTable` pendant que le noyau tourne. ILC compile une méthode virtuelle générique une seule fois pour tous les types référence avec lesquels elle peut être appelée, et le chargeur de types du runtime construit les types que ce code partagé nomme au premier appel : l'itérateur derrière `Where(...).Select(...)` de LINQ sur des types référence est le cas courant. Le chargeur de types prend cette mémoire dans le tas non managé, qui se trouve dans la moitié haute sur x64 et à ses adresses physiques sur ARM64 ; aucune borne d'adresse ne distingue donc une telle `MethodTable` d'une donnée.
+
+Le GC se sert de ces deux emplacements comme filtre de validité (`IsMethodTable`) : le premier mot d'un objet candidat est une `MethodTable` lorsqu'il pointe dans l'image du noyau ou dans le tas non managé. Un candidat dont le premier mot est nul, pointe à l'intérieur du tas GC ou a sa moitié basse à zéro ne peut pas être un véritable objet. La moitié basse à zéro est ce que donne l'[en-tête d'objet du runtime](gc-concepts/object-header.md) d'un voisin lorsqu'un parcours tombe sur l'emplacement qui le contient (voir [Phase de balayage](#sweep-phase)) : l'identifiant de thread d'un verrou léger s'y lit comme autant de fois 4 Gio, ce qui sur ARM64 peut être une adresse du tas non managé.
 
 La seule chose que ces champs ne décrivent pas, c'est l'emplacement des références à l'intérieur d'une instance. Cette disposition se trouve dans le GCDesc stocké juste avant la `MethodTable` (voir [GCDesc](#gcdesc)).
 
@@ -410,9 +412,9 @@ flowchart TD
     POP -->|no| READ["PopMarkStack(),
     GetMethodTable() masks
     off the mark bit"]
-    READ --> MT{"Plausible MethodTable?
-    (not null, not inside the GC heap,
-    not below KernelSpaceStart)"}
+    READ --> MT{"IsMethodTable()?
+    (in the kernel image or
+    in the unmanaged heap)"}
     MT -->|no| POP
     MT -->|yes| MARKED{"IsMarked?"}
     MARKED -->|yes| POP
@@ -537,7 +539,7 @@ flowchart TD
 Le balayage parcourt chaque segment linéairement de `Start` à `Bump`, en accumulant l'espace mort consécutif dans une plage libre. Trois sortes de mots non vivants sont intégrées à la plage :
 
 - les blocs libres des collectes précédentes (premier mot égal à la `MethodTable` marqueur des blocs libres), enjambés selon leur taille stockée ;
-- les mots de remplissage dont le premier mot ne peut pas être une `MethodTable` (nul, sous l'espace noyau ou à l'intérieur du tas GC). Ils proviennent de trous de TLAB mis à zéro trop petits pour être estampillés, de l'en-tête du runtime écrit à `objRef - 4` à côté d'un trou, ou de données périmées. Ils sont sautés un mot de la taille d'un pointeur à la fois ;
+- les mots de remplissage dont le premier mot ne peut pas être une `MethodTable` (nul, moitié basse à zéro ou à l'intérieur du tas GC). Ils proviennent de trous de TLAB mis à zéro trop petits pour être estampillés, de l'en-tête du runtime écrit à `objRef - 4` à côté d'un trou, ou de données périmées. Ils sont sautés un mot de la taille d'un pointeur à la fois ;
 - les objets non marqués, comptés comme libérés.
 
 Lorsqu'un objet marqué est atteint, il est démarqué pour le cycle suivant et la plage en cours est déposée comme `FreeBlock` (moins la fin réservée de 8 octets, qui est assainie au lieu d'être recyclée). Les plages de moins de 32 octets (le minimum de classement vu dans [Listes de blocs libres](#free-lists)) sont abandonnées et deviennent du remplissage pour le balayage suivant. Une plage qui atteint `Bump` est récupérée en ramenant plutôt `Bump` en arrière, ce qui permet de rendre un segment vidé à l'allocateur de pages.
@@ -610,7 +612,7 @@ Retirer le chemin conservateur est la clé de voûte : une fois que chaque threa
 
 ## Tests
 
-La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 96 tests (`make test KERNEL=GarbageCollector`). Points saillants :
+La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 100 tests (`make test KERNEL=GarbageCollector`). Points saillants :
 
 - comptabilité exacte des collectes (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - comportement des handles faibles et dépendants (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), et magasin de handles qui grandit sous deux threads à la fois (`GC_HandleStore_ConcurrentSegmentGrowth`),
@@ -618,6 +620,7 @@ La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageColle
 - atteignabilité des statiques via l'épine dorsale de handles (`GC_StaticOnlyReachability`),
 - parcours précis de la pile et cadres de funclet (`GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`),
 - tas malloc laissés intacts (`GC_MallocHeapNotSwept`),
+- objets d'un type que le chargeur de types construit pendant que le noyau tourne (`GC_RuntimeBuiltType_*`, dans `RuntimeBuiltTypeTests.cs`) : marqués et conservés avec ce qu'ils référencent, retrouvés derrière un pointeur intérieur, conservés sur le tas épinglé, et enjambés par le balayage selon leur taille,
 - allocation multithread sous des collectes répétées (`GC_MultithreadChurnUnderCollect`),
 - une collecte lancée par un thread de travail pendant que le thread principal, sur la pile du chargeur d'amorçage, n'est pas en cours d'exécution (`GC_CollectFromWorkerThread`),
 - comptabilité des TLAB et estampillage des trous (`GC_TLAB_*`),
