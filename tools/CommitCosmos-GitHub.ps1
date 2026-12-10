@@ -77,9 +77,11 @@ try {
         Write-Host 'No new files to commit; checking for unpushed existing commits.' -ForegroundColor DarkGreen
     }
 
+    # Braced interpolation is essential here: PowerShell treats $name:foo as a scoped variable,
+    # which produced the invalid refs/heads//remotes/origin/... refspec in 0.0.38.
     # Fetch exactly the expected remote branch. Never pull/merge automatically,
     # force push, or overwrite a remote history we have not seen.
-    Invoke-Git -Arguments @('fetch', '--no-tags', 'origin', "refs/heads/$ExpectedBranch:refs/remotes/origin/$ExpectedBranch")
+    Invoke-Git -Arguments @('fetch', '--no-tags', 'origin', "refs/heads/${ExpectedBranch}:refs/remotes/origin/${ExpectedBranch}")
     $remoteRef = "refs/remotes/origin/$ExpectedBranch"
     $remoteSha = Git-Result -Arguments @('rev-parse', '--verify', $remoteRef)
     $localSha = Git-Result -Arguments @('rev-parse', '--verify', 'HEAD')
