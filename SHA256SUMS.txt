@@ -1,0 +1,5 @@
+# Cosmos 0.0.36 SHA256 manifest
+58986393377233c41ef4c1033e2c2d2d37f8361bbaacbf48bb14ecfd9b86eb0e  README-Cosmos-0-0-36.txt
+bf05e690ed81efc80dd6538735c83d74175aa1e1117cf8232f553ef14fc084be  deleted-files.txt
+b121340be11e34144d77c0724ae857eba5645bc973745aae2854bda7fd3a6867  src/Cosmos.Kernel.System/Network/NativeTcpSocketBackend.cs
+cfef657ab8d92834d696d4651b015d65353bfab70cd3faf3a6942e0a3a4fd8a5  tools/CheckCosmosDiagnostics.ps1

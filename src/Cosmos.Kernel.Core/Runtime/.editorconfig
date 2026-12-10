@@ -1,0 +1,29 @@
+# NativeAOT runtime exports must construct the platform's actual CLR exceptions.
+# CA2201 is normally appropriate for application code, but these entry points
+# implement the CLR runtime itself. Keep CA2201 enabled everywhere else.
+# Review these exceptions if the runtime entry-point contracts change.
+
+[CachedInterfaceDispatch.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+[Stdllib.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+[ManagedModule.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+[ExceptionHandling/ExceptionHelper.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+# NativeAOT RuntimeExport methods below have an external ABI contract.
+# Removing formally unused arguments changes that ABI and can break runtime calls.
+# IDE0060 stays active in other runtime source files.
+
+[Stdllib.cs]
+dotnet_diagnostic.IDE0060.severity = none
+
+[GC.cs]
+dotnet_diagnostic.IDE0060.severity = none
+
+[MetaTable.cs]
+dotnet_diagnostic.IDE0060.severity = none

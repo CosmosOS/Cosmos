@@ -88,8 +88,11 @@ internal sealed class NativeTcpSocketBackend : INativeTcpSocketFactory
                     _ => NativeSocketDescriptors.ConnectionRefused,
                 };
             }
-            Address4? configured = NetworkManager.Primary.IPConfig?.Address as Address4;
-            if (configured is null) { return NativeSocketDescriptors.NetworkUnreachable; }
+            // C# IDE0019: express the checked reference conversion as a type pattern.
+            if (NetworkManager.Primary.IPConfig?.Address is not Address4 configured)
+            {
+                return NativeSocketDescriptors.NetworkUnreachable;
+            }
             if (_localAddress != 0 && _localAddress != configured.Segment1)
             {
                 return NativeSocketDescriptors.AddressNotAvailable;
@@ -197,23 +200,32 @@ internal sealed class NativeTcpSocketBackend : INativeTcpSocketFactory
 
         public int GetBytesAvailable(out int available)
         {
+            // An invalid descriptor must not expose data from its former connection.
+            available = 0;
+            if (_closed) { return NativeSocketDescriptors.BadDescriptor; }
             available = _connection?.DataLength ?? 0;
-            return _closed ? NativeSocketDescriptors.BadDescriptor : NativeSocketDescriptors.Success;
+            return NativeSocketDescriptors.Success;
         }
 
         public int GetLocalAddress(out uint address, out ushort port)
         {
+            address = 0;
+            port = 0;
+            if (_closed) { return NativeSocketDescriptors.BadDescriptor; }
             address = _localAddress;
             port = _localPort;
-            return _closed ? NativeSocketDescriptors.BadDescriptor : NativeSocketDescriptors.Success;
+            return NativeSocketDescriptors.Success;
         }
 
         public int GetRemoteAddress(out uint address, out ushort port)
         {
+            address = 0;
+            port = 0;
+            if (_closed) { return NativeSocketDescriptors.BadDescriptor; }
+            if (_connection is null) { return NativeSocketDescriptors.NotConnected; }
             address = _remoteAddress;
             port = _remotePort;
-            if (_closed) { return NativeSocketDescriptors.BadDescriptor; }
-            return _connection is null ? NativeSocketDescriptors.NotConnected : NativeSocketDescriptors.Success;
+            return NativeSocketDescriptors.Success;
         }
 
         public int GetConnectionError(out int error)

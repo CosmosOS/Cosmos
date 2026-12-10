@@ -1,0 +1,10 @@
+# Cosmos Kernel System's public Log facade forwards to Core's serial port.
+# Cosmos.Kernel.System intentionally has a project reference to Core, and
+# this adapter is the existing low-level serial route during early boot.
+# Keep the exception local to the serial logging facade, not to System as a
+# whole: any new layer violation elsewhere should still produce NAOT0007.
+# Architectural follow-up: move the serial-logging operation to an explicit
+# platform contract, with an implementation available before BeforeRun.
+
+[Log.cs]
+dotnet_diagnostic.NAOT0007.severity = none

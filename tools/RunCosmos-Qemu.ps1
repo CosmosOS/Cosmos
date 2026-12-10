@@ -226,6 +226,10 @@ try {
             '-device', 'ich9-ahci,id=cosmosahci',
             '-drive', "file=$driveDisk,if=none,id=cosmosdisk,format=raw",
             '-device', 'ide-hd,drive=cosmosdisk,bus=cosmosahci.0,bootindex=0',
+            # Windows host: DirectSound playback through Intel HDA in QEMU.
+            '-audiodev', 'dsound,id=cosmosaudio',
+            '-device', 'intel-hda',
+            '-device', 'hda-duplex,audiodev=cosmosaudio',
             '-boot', 'c', '-no-reboot', '-vga', 'std')) {
             $argsList.Add($arg)
         }
@@ -254,6 +258,9 @@ try {
         Write-Host "Running newest Cosmos ISO (ARM64): $($iso.FullName)" -ForegroundColor Cyan
     }
     Write-Host "QEMU: $qemu ($arch; 4 virtual CPUs)"
+    if ($arch -eq 'x64') {
+        Write-Host 'QEMU audio: Intel HDA controller + duplex codec; Windows DirectSound playback.' -ForegroundColor Cyan
+    }
     Write-Host "Serial output: $serialLog"
     Write-Host 'No Cosmos source update, kernel compilation or ISO generation is performed by this launcher.' -ForegroundColor DarkGreen
     $qemuArguments = $argsList.ToArray()

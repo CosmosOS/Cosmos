@@ -1,0 +1,7 @@
+# NativeAOT / Unix native PAL bridge entry points are called by exact exported
+# symbol and ABI; even parameters unused by a not-yet-implemented operation
+# must remain present to preserve the externally required signature.
+# Retain IDE0060 for all other source files.
+
+[libSystemNative.cs]
+dotnet_diagnostic.IDE0060.severity = none
