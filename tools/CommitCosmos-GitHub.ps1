@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Commits the local Cosmos source changes and pushes them to ProjectLithos/Cosmos.
+  Commit local Cosmos source, reconcile remote changes by a safe rebase and push.
 .DESCRIPTION
-  No update, build, QEMU launch, force push or automatic merge. This runs under
-  the user's local Git authentication, not the ChatGPT GitHub connection.
-  Refuses an unexpected remote, detached HEAD, or unexpected branch.
+  Works on ProjectLithos/Cosmos, Multi-Kernel-Development only.
+  Does not force push, merge unrelated histories, or throw away local commits.
+  If a rebase conflicts it is aborted and the user's commits are preserved.
 #>
 [CmdletBinding()]
 param()
@@ -19,87 +19,102 @@ $ExpectedBranch = 'Multi-Kernel-Development'
 function Invoke-Git([string[]]$Arguments) {
     & git -C $RepoRoot @Arguments
     if ($LASTEXITCODE -ne 0) {
-        throw "git $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
+        throw "git $($Arguments -join ' ') failed (exit code $LASTEXITCODE)."
     }
+}
+
+function Git-Result([string[]]$Arguments) {
+    $lines = @(& git -C $RepoRoot @Arguments)
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed (exit code $LASTEXITCODE)."
+    }
+    return ($lines -join "`n").Trim()
 }
 
 try {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw 'Git for Windows is not on PATH.'
     }
-    $inside = (& git -C $RepoRoot rev-parse --is-inside-work-tree 2>$null)
-    if ($LASTEXITCODE -ne 0 -or "$inside".Trim() -ne 'true') {
-        throw "Not a Git checkout: $RepoRoot"
+    if ((Git-Result -Arguments @('rev-parse', '--is-inside-work-tree')) -ne 'true') {
+        throw "Not a Git repository: $RepoRoot"
     }
-
-    $top = (& git -C $RepoRoot rev-parse --show-toplevel)
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine Git worktree root.' }
+    $top = Git-Result -Arguments @('rev-parse', '--show-toplevel')
     if ([IO.Path]::GetFullPath(($top -replace '/', '\')).TrimEnd('\') -ine $RepoRoot.TrimEnd('\')) {
-        throw 'UpdateAndRun.bat must be in the root of the Cosmos Git checkout.'
+        throw 'The commit script must run from the Cosmos repository checkout.'
     }
-
-    $remote = (& git -C $RepoRoot remote get-url origin)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($remote)) {
-        throw "Git remote 'origin' is not configured."
-    }
-    $remote = "$remote".Trim()
+    $remote = Git-Result -Arguments @('remote', 'get-url', 'origin')
     if ($remote -notmatch '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)ProjectLithos/Cosmos(?:\.git)?/?$') {
-        throw "Refusing to push to unexpected origin '$remote'. Expected https://github.com/$ExpectedRepo."
+        throw "Refusing unexpected origin '$remote'."
     }
-
-    $branch = (& git -C $RepoRoot symbolic-ref --quiet --short HEAD 2>$null)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($branch)) {
-        throw 'Detached HEAD: select a local branch before committing.'
-    }
-    $branch = "$branch".Trim()
+    $branch = Git-Result -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD')
     if ($branch -cne $ExpectedBranch) {
-        throw "Refusing to push branch '$branch': this launcher is configured for '$ExpectedBranch'."
+        throw "Refusing branch '$branch'; expected '$ExpectedBranch'."
     }
-
-    Write-Host "Repository: $ExpectedRepo" -ForegroundColor Cyan
-    Write-Host "Branch:     $branch" -ForegroundColor Cyan
-    Write-Host 'Local changes before staging:' -ForegroundColor Cyan
+    # Do not begin while another integration operation is unresolved.
+    $gitDir = Git-Result -Arguments @('rev-parse', '--absolute-git-dir')
+    foreach ($name in @('rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD')) {
+        if (Test-Path -LiteralPath (Join-Path $gitDir $name)) {
+            throw "An existing Git operation ($name) must be resolved before committing."
+        }
+    }
+    Write-Host "Repository: $ExpectedRepo; branch: $branch" -ForegroundColor Cyan
     Invoke-Git -Arguments @('status', '--short')
-
-    # Combining a broad pathspec with :(exclude) patterns causes Git to reject
-    # ignored directories such as Logs and artifacts. Use ordinary traversal:
-    # git add --all -- . respects .gitignore without forcing ignored files.
-    # The staged-file audit below still rejects protected output and credentials,
-    # including files already tracked or manually staged before this command.
     Invoke-Git -Arguments @('add', '--all', '--', '.')
-
-    $staged = @(& git -C $RepoRoot diff --cached --name-only --diff-filter=ACMRD)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not examine staged file list.' }
-    if ($staged.Count -eq 0) {
-        Write-Host 'Nothing new to commit.' -ForegroundColor Green
-        exit 0
-    }
-
-    # Abort rather than uploading credentials or machine-only artifacts to a
-    # public repository. Leave the index intact for inspection if aborted.
+    $staged = @( & git -C $RepoRoot diff --cached --name-only --diff-filter=ACMRD )
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect staged files.' }
     foreach ($file in $staged) {
         if ($file -match '(^|/)(\.env(?:\..*)?|Logs|artifacts|output[^/]*)(/|$)' -or
             $file -match '\.(?:pem|p12|pfx|key|iso|img|raw|qcow2|nupkg|binlog|log)$') {
-            throw "Sensitive or generated path is staged: $file. Unstage it before committing."
+            throw "Sensitive/generated file is staged: $file. Unstage before retrying."
+        }
+    }
+    if ($staged.Count -gt 0) {
+        Invoke-Git -Arguments @('diff', '--cached', '--check')
+        $message = 'Cosmos source update ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        Invoke-Git -Arguments @('commit', '-m', $message)
+        Write-Host ('Created local commit: ' + (Git-Result -Arguments @('rev-parse', '--short', 'HEAD'))) -ForegroundColor Green
+    } else {
+        Write-Host 'No new files to commit; checking for unpushed existing commits.' -ForegroundColor DarkGreen
+    }
+
+    # Fetch exactly the expected remote branch. Never pull/merge automatically,
+    # force push, or overwrite a remote history we have not seen.
+    Invoke-Git -Arguments @('fetch', '--no-tags', 'origin', "refs/heads/$ExpectedBranch:refs/remotes/origin/$ExpectedBranch")
+    $remoteRef = "refs/remotes/origin/$ExpectedBranch"
+    $remoteSha = Git-Result -Arguments @('rev-parse', '--verify', $remoteRef)
+    $localSha = Git-Result -Arguments @('rev-parse', '--verify', 'HEAD')
+    Write-Host "Local: $localSha" -ForegroundColor Cyan
+    Write-Host "Remote: $remoteSha" -ForegroundColor Cyan
+
+    & git -C $RepoRoot merge-base --is-ancestor $remoteRef HEAD
+    $remoteIsAncestor = ($LASTEXITCODE -eq 0)
+    if ($LASTEXITCODE -notin @(0, 1)) { throw 'Could not compare the local and remote history.' }
+
+    if (-not $remoteIsAncestor) {
+        # Rebase requires a clean tree. We are deliberately strict here:
+        # an untracked/modified file must never be silently overwritten.
+        $status = Git-Result -Arguments @('status', '--porcelain')
+        if ($status.Length -gt 0) { throw 'Working tree is not clean; cannot safely rebase.' }
+
+        Write-Host 'Remote has new commits; replaying local commits on top of origin...' -ForegroundColor Yellow
+        & git -C $RepoRoot rebase $remoteRef
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Rebase conflicted. Aborting rebase to preserve all local commits.' -ForegroundColor Yellow
+            & git -C $RepoRoot rebase --abort
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Rebase failed, and rebase --abort also failed. Resolve Git state manually; no push attempted.'
+            }
+            throw 'Automatic rebase conflicted. Local commits were restored; no push attempted.'
         }
     }
 
-    Write-Host "Committing $($staged.Count) changed paths:" -ForegroundColor Cyan
-    $staged | ForEach-Object { Write-Host "  $_" }
-    Invoke-Git -Arguments @('diff', '--cached', '--check')
-    $message = 'Cosmos source update ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-    Invoke-Git -Arguments @('commit', '-m', $message)
-    $sha = (& git -C $RepoRoot rev-parse --short HEAD)
-    if ($LASTEXITCODE -ne 0) { throw 'Commit created but could not read its SHA.' }
-    Write-Host "Created local commit: $sha" -ForegroundColor Green
-
-    # Normal push only: if remote changed, Git rejects rather than overwriting.
-    Invoke-Git -Arguments @('push', '--set-upstream', 'origin', "HEAD:refs/heads/$branch")
-    Write-Host "Commit pushed to https://github.com/$ExpectedRepo/tree/$branch" -ForegroundColor Green
+    # Normal push only. A concurrent remote push can still safely reject this.
+    Invoke-Git -Arguments @('push', '--set-upstream', 'origin', "HEAD:refs/heads/$ExpectedBranch")
+    Write-Host "Commit(s) pushed to https://github.com/$ExpectedRepo/tree/$ExpectedBranch" -ForegroundColor Green
     exit 0
 }
 catch {
     Write-Host ('GitHub commit/push failed: ' + $_.Exception.Message) -ForegroundColor Red
-    Write-Host 'No force push was attempted. If a local commit was created it is preserved.' -ForegroundColor Yellow
+    Write-Host 'No force push or history deletion was attempted.' -ForegroundColor Yellow
     exit 1
 }

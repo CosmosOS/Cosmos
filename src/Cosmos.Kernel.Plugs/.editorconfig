@@ -1,0 +1,14 @@
+# Cosmos NativeAOT plugs must retain their exact plug-target method signatures.
+# The following warnings are scoped to the named source files, not the project.
+# These plug parameters are intentionally unused by the current implementation.
+
+[Internal/Runtime/FrozenObjectHeapManagerPlug.cs]
+dotnet_diagnostic.IDE0060.severity = none
+
+[System/IO/PersistedFilesPlug.cs]
+dotnet_diagnostic.IDE0060.severity = none
+
+# An allocation failure at this plug boundary must use OutOfMemoryException,
+# which is the runtime's established contract, not an arbitrary exception.
+[System/Runtime/NativeMemoryPlug.cs]
+dotnet_diagnostic.CA2201.severity = none
