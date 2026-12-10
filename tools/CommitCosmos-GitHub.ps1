@@ -58,6 +58,25 @@ try {
         }
     }
     Write-Host "Repository: $ExpectedRepo; branch: $branch" -ForegroundColor Cyan
+
+    # Keep all numbered Cosmos release notes under Docs/ReadMe, not in the
+    # checkout root. Perform this before staging, so git records the moves.
+    # Never overwrite differing contents or remove a user's existing file.
+    $readmeDir = Join-Path $RepoRoot 'Docs\ReadMe'
+    $legacyReadmes = @(Get-ChildItem -LiteralPath $RepoRoot -File -ErrorAction Stop |
+        Where-Object { $_.Name -match '(?i)^README-Cosmos-\d+-\d+-\d+\.txt$' })
+    if ($legacyReadmes.Count -gt 0) {
+        New-Item -ItemType Directory -Path $readmeDir -Force | Out-Null
+        foreach ($readme in $legacyReadmes) {
+            $destination = Join-Path $readmeDir $readme.Name
+            if (Test-Path -LiteralPath $destination) {
+                throw "Release note destination already exists: $destination. Compare the files before moving; neither was overwritten."
+            }
+            Move-Item -LiteralPath $readme.FullName -Destination $destination -ErrorAction Stop
+            Write-Host "Moved release note: Docs/ReadMe/$($readme.Name)" -ForegroundColor Cyan
+        }
+    }
+
     Invoke-Git -Arguments @('status', '--short')
     Invoke-Git -Arguments @('add', '--all', '--', '.')
     $staged = @( & git -C $RepoRoot diff --cached --name-only --diff-filter=ACMRD )
