@@ -1,59 +1,125 @@
-# Cosmos diagnostic audit for the most recent build logs.
-# Run from the Cosmos repository root:
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\CheckCosmosDiagnostics.ps1
-# This script does not modify source, suppress warnings or run QEMU.
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Audits the completed Cosmos build from both MSBuild and native logs.
+.DESCRIPTION
+  Zero warnings means zero distinct compiler diagnostic locations, not an
+  empty/incomplete log. A failed, unfinished, or incomplete architecture
+  build is never reported as clean. No source or build settings are changed.
+#>
+[CmdletBinding()]
 param(
     [string]$RepositoryRoot = '',
-    [switch]$AllowWarnings
+    [switch]$AllowWarnings,
+    [switch]$RequireBothArchitectures
 )
 
-$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
-    $RepositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-}
-$logDir = Join-Path $RepositoryRoot 'Logs'
-$preferredLogs = @('BuildMSBuildOutput.txt', 'BuildNativeOutput.txt', 'BuildOutput.txt')
-$paths = @($preferredLogs | ForEach-Object { Join-Path $logDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-if ($paths.Count -eq 0) {
-    Write-Error "No Cosmos build log found in $logDir"
-    exit 2
-}
+$ErrorActionPreference = 'Stop'
 
-# Prefer the structured MSBuild log when it is present, rather than counting
-# its warnings a second time from BuildOutput's summary.
-$primary = $paths[0]
-$allLines = @(Get-Content -LiteralPath $primary -ErrorAction Stop)
-$diagnostics = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($line in $allLines) {
-    if ($line -match '(?i)\b(?<level>warning|error)\s+(?<code>[A-Z][A-Z0-9]+)\s*:\s*(?<detail>.+)') {
-        $level = $Matches['level'].ToLowerInvariant()
-        $code = $Matches['code'].ToUpperInvariant()
-        # Normalize repeated entries while preserving every distinct diagnostic.
-        $key = $line.Trim()
-        if (-not $diagnostics.ContainsKey($key)) {
-            $diagnostics.Add($key, [pscustomobject]@{ Level = $level; Code = $code; Line = $line.Trim() })
+try {
+    if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+        $RepositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    }
+    $logs = Join-Path $RepositoryRoot 'Logs'
+    if (-not (Test-Path -LiteralPath $logs -PathType Container)) {
+        throw "Cosmos Logs folder was not found: $logs"
+    }
+
+    $buildPath = Join-Path $logs 'BuildOutput.txt'
+    $msbuildPath = Join-Path $logs 'BuildMSBuildOutput.txt'
+    $nativePath = Join-Path $logs 'BuildNativeOutput.txt'
+    if (-not (Test-Path -LiteralPath $buildPath -PathType Leaf)) {
+        throw "Cannot certify a complete Cosmos build: $buildPath is missing."
+    }
+    if (-not (Test-Path -LiteralPath $msbuildPath -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $nativePath -PathType Leaf)) {
+        throw 'Neither an MSBuild nor native diagnostic log exists.'
+    }
+
+    # One diagnostic may be printed in all three logs and at the end of a
+    # build. Identify it by source location, diagnostic code, and message;
+    # ignore the repeated project suffix and whitespace differences.
+    $items = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    $files = @($msbuildPath, $nativePath, $buildPath) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $diagnosticPattern = '(?i)^(?<location>.*?)\s*:\s*(?<level>warning|error)\s+(?<code>[A-Z]+[0-9]+)\s*:\s*(?<message>.*?)(?:\s+\[[^\[\]]+\.csproj\])?\s*$'
+    foreach ($path in $files) {
+        $reader = [IO.StreamReader]::new($path)
+        try {
+            while (($line = $reader.ReadLine()) -ne $null) {
+                if ($line -match $diagnosticPattern) {
+                    $level = $Matches['level'].ToLowerInvariant()
+                    $code = $Matches['code'].ToUpperInvariant()
+                    $location = $Matches['location'].Trim()
+                    $message = $Matches['message'].Trim()
+                    $key = "$level|$code|$location|$message"
+                    if (-not $items.ContainsKey($key)) {
+                        $items.Add($key, [pscustomobject]@{
+                            Level = $level
+                            Code = $code
+                            Location = $location
+                            Message = $message
+                        })
+                    }
+                }
+            }
+        } finally {
+            $reader.Dispose()
         }
     }
+
+    $buildText = [IO.File]::ReadAllText($buildPath)
+    # The transcript appends consolidated diagnostics after it prints its
+    # overall build result. Do not mistake individual 'Build succeeded.'
+    # summaries for completion of the entire Cosmos workflow.
+    $complete = $buildText -match '(?m)^DevKernel ISO created:' -or
+                $buildText -match '(?m)^DevKernel ISO created\s*:'
+    $failed = $buildText -match '(?im)^\s*(?:Update/build failed:|Build failed\.|Cosmos build failed:|Error: Cosmos update/build failed\.)' -or
+              $buildText -match '(?im)^\s*Build warning count UNVERIFIED:'
+    # BuildCosmos-Windows.ps1 normally ends with the ISO marker. A completed
+    # -PackagesOnly run is not a complete bootable-kernel build.
+    $x64Staged = $buildText.Contains('Staged Cosmos.Kernel.Core (x64)')
+    $arm64Staged = $buildText.Contains('Staged Cosmos.Kernel.Core (arm64)')
+    $warnings = @($items.Values | Where-Object { $_.Level -eq 'warning' } | Sort-Object Location, Code, Message)
+    $errors = @($items.Values | Where-Object { $_.Level -eq 'error' } | Sort-Object Location, Code, Message)
+    $status = if ($failed -or $errors.Count -gt 0) {
+        'FAILED'
+    } elseif (-not $complete) {
+        'INCOMPLETE OR UNVERIFIED'
+    } elseif ($RequireBothArchitectures -and (-not $x64Staged -or -not $arm64Staged)) {
+        'ARCHITECTURES NOT VERIFIED'
+    } elseif ($warnings.Count -gt 0) {
+        'COMPLETED WITH WARNINGS'
+    } else {
+        'COMPLETED WITHOUT CAPTURED DIAGNOSTICS'
+    }
+
+    $outPath = Join-Path $logs 'BuildDiagnosticsAudit.txt'
+    $report = [Collections.Generic.List[string]]::new()
+    $report.Add("Cosmos diagnostic audit: $status")
+    $report.Add("Timestamp: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
+    $report.Add("Logs: $($files -join ', ')")
+    $report.Add("DevKernel ISO completion marker: $complete")
+    $report.Add("x64 staging: $x64Staged; ARM64 staging: $arm64Staged")
+    $report.Add("Distinct warning locations: $($warnings.Count)")
+    $report.Add("Distinct error locations: $($errors.Count)")
+    foreach ($group in @($items.Values | Group-Object Level, Code | Sort-Object Name)) {
+        $report.Add("$($group.Name): $($group.Count)")
+    }
+    $report.Add('')
+    foreach ($item in @($warnings) + @($errors)) {
+        $report.Add("$($item.Location): $($item.Level) $($item.Code): $($item.Message)")
+    }
+    [IO.File]::WriteAllLines($outPath, $report.ToArray(), [Text.UTF8Encoding]::new($false))
+    $report | Select-Object -First 8 | ForEach-Object { Write-Host $_ }
+    Write-Host "Full report: $outPath"
+
+    if ($failed -or $errors.Count -gt 0 -or -not $complete) { exit 1 }
+    if ($RequireBothArchitectures -and (-not $x64Staged -or -not $arm64Staged)) { exit 1 }
+    if ($warnings.Count -gt 0 -and -not $AllowWarnings) { exit 1 }
+    exit 0
 }
-$values = @($diagnostics.Values)
-$warnings = @($values | Where-Object { $_.Level -eq 'warning' })
-$errors = @($values | Where-Object { $_.Level -eq 'error' })
-Write-Host ("Source: {0}" -f $primary)
-Write-Host ("Distinct warnings: {0}; distinct errors: {1}" -f $warnings.Count, $errors.Count)
-$groups = @($values | Group-Object Level, Code | Sort-Object Name)
-foreach ($group in $groups) {
-    Write-Host ("{0,-25} {1,5}" -f $group.Name, $group.Count)
+catch {
+    Write-Host ("Cosmos diagnostic audit failed: " + $_.Exception.Message) -ForegroundColor Red
+    exit 2
 }
-$reportFile = Join-Path $logDir 'BuildDiagnosticsAudit.txt'
-@(
-    "Source: $primary",
-    "Distinct warnings: $($warnings.Count)",
-    "Distinct errors: $($errors.Count)",
-    '',
-    @($values | ForEach-Object { $_.Line })
-) | Set-Content -LiteralPath $reportFile -Encoding UTF8
-Write-Host "Details: $reportFile"
-if ($errors.Count -gt 0) { exit 1 }
-if (-not $AllowWarnings -and $warnings.Count -gt 0) { exit 1 }
-exit 0

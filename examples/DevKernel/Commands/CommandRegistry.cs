@@ -31,6 +31,7 @@ internal static class CommandRegistry
         UsersCommands.Register(shell);
         FileCommands.Register(shell);
         LuaCommands.Register(shell);
+        TestCommands.Register(shell);
 
         return shell;
     }
