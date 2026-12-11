@@ -350,7 +350,9 @@ internal static unsafe partial class GarbageCollector
 
         // TODO: Add compilation option to disable metric collection
         int freedCount;
+        using (ManagedGcWorldStop.AcquireCollector())
         using (InternalCpu.DisableInterruptsScope())
+        using (ManagedGcWorldStop.StopOtherCpus())
         {
             // Record GC start timestamp
             long gcStart = Stopwatch.GetTimestamp();

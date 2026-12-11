@@ -163,7 +163,7 @@ internal static unsafe partial class GarbageCollector
         // yet. It never ran, so it has no saved context and no stack. Scanning it from this CPU's
         // stack pointer up to BootStack.Top read, on a multi-core machine, whatever memory lies
         // between the collecting thread's stack and the boot stack.
-        if (thread.State == SchedulerThreadState.Running)
+        if (thread.State == SchedulerThreadState.Running && !ManagedGcWorldStop.IsStopped(thread.CpuId))
         {
             return;
         }

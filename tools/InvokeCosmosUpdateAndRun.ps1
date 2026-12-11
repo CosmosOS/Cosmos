@@ -12,7 +12,6 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# Resolve the repository root from this script's location, not from batch arguments.
 $root = $null
 
 function Invoke-Child([string]$Script, [string[]]$Arguments) {
@@ -20,20 +19,42 @@ function Invoke-Child([string]$Script, [string[]]$Arguments) {
         Write-Host "ERROR: Required script missing: $Script" -ForegroundColor Red
         return 2
     }
-    # Child processes return a concrete, captured exit code. No error-level
-    # expansion in a parenthesized cmd.exe block and no fragile batch labels.
-    # Native PowerShell stdout is otherwise collected in the return value of
-    # this function alongside its integer exit code. Route it to the host;
-    # return exactly one integer for reliable comparison and error messages.
     & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $Script @Arguments | Out-Host
     $childExitCode = [int]$LASTEXITCODE
     return $childExitCode
 }
 
+function Repair-ManagedSmpGcCommitWhitespace([string]$RepositoryRoot) {
+    # Only repair the two previously delivered SMP/GC source patch scripts.
+    # The actual scripts may contain local work not yet pushed to GitHub;
+    # therefore DO NOT replace them with a package copy or a generic template.
+    foreach ($relative in @('tools/ApplyManagedSmpGc76.ps1', 'tools/ApplyManagedSmpGc77.ps1')) {
+        $path = Join-Path $RepositoryRoot ($relative.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            Write-Host "[COSMOS] Whitespace check: not present; skipping $relative"
+            continue
+        }
+
+        # Preserve UTF-8 BOM and existing LF/CRLF line endings. Changing the
+        # content only if needed avoids unintended worktree modifications.
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 239 -and
+            $bytes[1] -eq 187 -and $bytes[2] -eq 191
+        $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+        $text = $utf8.GetString($bytes, $(if ($hasBom) { 3 } else { 0 }),
+            $bytes.Length - $(if ($hasBom) { 3 } else { 0 }))
+        $clean = [regex]::Replace($text, '(?m)[ \t]+(?=\r?$)', '')
+        if ($clean -cne $text) {
+            $writerEncoding = New-Object System.Text.UTF8Encoding($hasBom)
+            [System.IO.File]::WriteAllText($path, $clean, $writerEncoding)
+            Write-Host "[COSMOS] Removed trailing whitespace: $relative" -ForegroundColor Green
+        } else {
+            Write-Host "[COSMOS] Whitespace already clean: $relative"
+        }
+    }
+}
+
 try {
-    # Do not accept the repository root from cmd.exe. The script resides in
-    # <repository>\tools and derives its root from that trusted location.
-    # This avoids cmd.exe quoting and trailing-backslash argument corruption.
     $root = [IO.Path]::GetFullPath((Join-Path -Path $PSScriptRoot -ChildPath '..'))
     if (-not (Test-Path -LiteralPath $root -PathType Container)) {
         throw "Repository root does not exist: $root"
@@ -45,6 +66,7 @@ try {
         exit (Invoke-Child (Join-Path $root 'tools\RunCosmos-Qemu.ps1') @())
     }
     if ($Mode -ieq 'commit') {
+        Repair-ManagedSmpGcCommitWhitespace $root
         exit (Invoke-Child (Join-Path $root 'tools\CommitCosmos-GitHub.ps1') @())
     }
     if (-not [string]::IsNullOrEmpty($Mode)) {
@@ -60,15 +82,12 @@ try {
         throw "Missing diagnostics auditor: $audit"
     }
 
-    # Run the builder as a child; it may replace UpdateAndRun.bat while it is
-    # running without changing this separate PowerShell controller's code.
     & $builder
     $buildExit = [int]$LASTEXITCODE
 
     Write-Host ''
     Write-Host '[COSMOS] Auditing current build logs for both architectures...'
     $auditReport = Join-Path $root 'Logs\BuildDiagnosticsAudit.txt'
-    # A current run must generate its own audit. Never accept a cached report.
     if (Test-Path -LiteralPath $auditReport -PathType Leaf) {
         Remove-Item -LiteralPath $auditReport -Force
     }

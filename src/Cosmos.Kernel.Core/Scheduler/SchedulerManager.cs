@@ -438,7 +438,7 @@ public static class SchedulerManager
     /// TODO(SMP): replace with x86_64 GS-relative per-CPU storage or ARM64 MPIDR_EL1
     /// affinity read once application processors are brought online.
     /// </summary>
-    internal static uint GetCurrentCpuId() => 0;
+    internal static uint GetCurrentCpuId() => Cosmos.Kernel.Core.CPU.SmpRuntimeCpu.GetCurrentLogicalCpuId();
 
     /// <summary>
     /// Sum of TotalRuntime across all non-idle threads, in nanoseconds.
@@ -1067,6 +1067,10 @@ public static class SchedulerManager
     {
         // Atomic: one tick per CPU, and the counters are read from any thread.
         uint tick = Interlocked.Increment(ref s_tickCount);
+
+        // The interrupted context is scan-ready before acknowledging a GC stop.
+        // Poll does nothing on single-core builds or without a GC request.
+        global::Cosmos.Kernel.Core.Memory.GarbageCollector.ManagedGcWorldStop.PollFromTimer(cpuId, currentRsp);
 
         // Recorded before the early returns below, so the period is readable
         // whether or not the scheduler is armed yet. The timer owns this

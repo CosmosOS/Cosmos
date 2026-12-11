@@ -1,2 +1,2 @@
-4694d36f0f92b22fa7bd5c9cb5fbd0a2d707c367149e9e310d3506bb89d6924a  src/Cosmos.Kernel.Core/Memory/GarbageCollector/ManagedGcWorldStop.cs
-12b8bcf0d267cb4effec4b5db08a24320ccdaba62dca6a549b01968de5663724  Docs/ReadMe/README-Cosmos-0-0-74.txt
+ddd5c507eb68e23cc2ce37f639e6c7d751555e9fd1260fe41ba76aad71f27959  tools/ApplyManagedSmpGc77.ps1
+84db9a1384a72f9cde9b9adecc7edd808a7ce88f6cb4a94f80dd6531602f17e0  Docs/ReadMe/README-Cosmos-0-0-77.txt

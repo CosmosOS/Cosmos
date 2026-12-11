@@ -1,0 +1,10 @@
+<Project>
+  <!-- Keep repository-wide Cosmos targets when adding this DevKernel-specific hook. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\..\Directory.Build.targets" />
+
+  <!-- UpgradeAndRun/UpdateAndRun extracts the delta and builds normally.
+       Apply the source change before compilation; the script is idempotent. -->
+  <Target Name="CosmosApplyCpuTopologyMilestone" BeforeTargets="CoreCompile">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\Apply-SmpTopologyFix.ps1&quot;" />
+  </Target>
+</Project>

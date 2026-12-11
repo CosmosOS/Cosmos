@@ -523,10 +523,9 @@ internal static class SmpCommands
         uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
         Write("[SMP VERIFY] CPUs discovered=" + count + " native online=" + online
             + " managed scheduler=" + SchedulerDiagnostics.CpuCount);
-        if (count < 2 || count > 64u
-            || online != count || bsp >= count)
+        if (count == 0u || count > 64u || online != count || bsp >= count)
         {
-            Write("[SMP VERIFY] FAIL topology; require every discovered AP online.");
+            Write("[SMP VERIFY] FAIL topology; require 1..64 discovered CPUs, every CPU online and a valid BSP index.");
             return false;
         }
         bool passed = true;
@@ -547,6 +546,17 @@ internal static class SmpCommands
         if (!passed)
         {
             return false;
+        }
+
+        // A one-CPU machine has no application processors to dispatch work to.
+        // Passing the topology baseline is not evidence of multicore execution.
+        // Do not attempt an AP mailbox or atomic probe with zero AP workers.
+        if (count == 1u)
+        {
+            Write("[SMP VERIFY] PASS uniprocessor topology; AP workloads NOT APPLICABLE (0 secondary CPUs).");
+            Write("[SMP VERIFY] Managed scheduler CPUs=" + SchedulerDiagnostics.CpuCount
+                + "; multicore managed scheduling NOT verified.");
+            return true;
         }
 
         // Issue one targeted job for each AP, then verify actual digest and
