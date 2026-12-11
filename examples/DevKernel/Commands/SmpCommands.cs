@@ -17,6 +17,12 @@ internal static class SmpCommands
     {
         shell.Register("SMP", new ShellCommand
         {
+            Name = "smpheap",
+            Usage = "smpheap",
+            Description = "Test independent native per-CPU fixed-slot heap reclamation (not managed GC)",
+            Execute = static (context, args) => NativeHeapTest(),
+        }, new ShellCommand
+        {
             Name = "smpinfo",
             Usage = "smpinfo",
             Description = "Report physical AP startup versus managed scheduler CPU support",
@@ -57,6 +63,24 @@ internal static class SmpCommands
             Usage = "smpipi",
             Description = "Opt-in xAPIC/x2APIC hardware IPI delivery to each native AP (experimental)",
             Execute = static (context, args) => InterruptDelivery(),
+        }, new ShellCommand
+        {
+            Name = "smpipistats",
+            Usage = "smpipistats",
+            Description = "Read per-destination native hardware IPI and spurious-vector counters",
+            Execute = static (context, args) => PrintIpiStatistics(),
+        }, new ShellCommand
+        {
+            Name = "smppark",
+            Usage = "smppark",
+            Description = "Test native AP stop/resume rendezvous (not managed GC)",
+            Execute = static (context, args) => NativeParkTest(),
+        }, new ShellCommand
+        {
+            Name = "smpverify",
+            Usage = "smpverify",
+            Description = "Verify native AP topology, mailboxes, arithmetic, atomics and interrupt prerequisites",
+            Execute = static (context, args) => VerifyNativeSmp(),
         }, new ShellCommand
         {
             Name = "smpprobe",
@@ -419,6 +443,7 @@ internal static class SmpCommands
         SmpHardwareDiagnostics.EnableIpiTest();
         TimerManager.Wait(ProbeWaitMs);
         bool success = true;
+        ulong spuriousBefore = SmpHardwareDiagnostics.IpiSpuriousReceivedCount;
         for (uint cpu = 0; cpu < count; cpu++)
         {
             if (cpu == bsp)
@@ -431,6 +456,8 @@ internal static class SmpCommands
                 success = false;
                 continue;
             }
+            uint expectedId = SmpHardwareDiagnostics.ApicId(cpu);
+            ulong targetBefore = SmpHardwareDiagnostics.IpiReceivedForApicId(expectedId);
             ulong expected = SmpHardwareDiagnostics.SendTestIpi(cpu);
             if (expected == 0)
             {
@@ -441,11 +468,16 @@ internal static class SmpCommands
             TimerManager.Wait(ProbeWaitMs);
             ulong observed = SmpHardwareDiagnostics.IpiReceivedCount;
             uint actualId = SmpHardwareDiagnostics.LastIpiReceiverApicId;
-            uint expectedId = SmpHardwareDiagnostics.ApicId(cpu);
-            bool ok = observed == expected && actualId == expectedId;
+            ulong targetAfter = SmpHardwareDiagnostics.IpiReceivedForApicId(expectedId);
+            // The target-indexed counter is tracked for APIC IDs 0..255.
+            // For wider x2APIC identities, retain the global+identity check.
+            bool targeted = expectedId >= 256u || targetAfter == targetBefore + 1u;
+            bool ok = observed == expected && actualId == expectedId && targeted;
             Write("[SMP] " + (ok ? "PASS" : "FAIL") + " IPI CPU=" + cpu
                 + " delivery=" + observed + "/" + expected
-                + " receiver APIC=" + actualId + " expected APIC=" + expectedId);
+                + " receiver APIC=" + actualId + " expected APIC=" + expectedId
+                + " target count=" + targetBefore + "->" + targetAfter
+                + (expectedId >= 256u ? " (untracked wide APIC ID)" : ""));
             if (!ok)
             {
                 success = false;
@@ -453,9 +485,250 @@ internal static class SmpCommands
                 break;
             }
         }
+        Write("[SMP] Spurious APIC vectors=" + SmpHardwareDiagnostics.IpiSpuriousReceivedCount
+            + " (before=" + spuriousBefore + ").");
         Write("[SMP] " + (success ? "PASS" : "FAIL")
             + " native hardware IPI delivery; managed SMP and AP-local timers remain disabled.");
         return success;
+    }
+
+    /// <summary>Read-only interrupt statistics. Never arms or sends an IPI.</summary>
+    public static void PrintIpiStatistics()
+    {
+        Write("[SMP IPI] Hardware test acknowledgements=" + SmpHardwareDiagnostics.IpiReceivedCount
+            + " spurious vectors=" + SmpHardwareDiagnostics.IpiSpuriousReceivedCount);
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            uint apicId = SmpHardwareDiagnostics.ApicId(cpu);
+            string received = apicId < 256u
+                ? SmpHardwareDiagnostics.IpiReceivedForApicId(apicId).ToString()
+                : "untracked (wide APIC ID)";
+            Write("[SMP IPI] CPU=" + cpu + " APIC=" + apicId
+                + " ready=" + SmpHardwareDiagnostics.IsIpiTestReady(cpu)
+                + " received=" + received);
+        }
+        Write("[SMP IPI] Counters are native diagnostics, not proof of managed SMP.");
+    }
+
+    /// <summary>
+    /// End-to-end validation of native AP work with no implicit hardware IPI
+    /// activation. This is deliberately separate from smpipi: interrupt
+    /// enablement always requires a dedicated user command.
+    /// </summary>
+    public static bool VerifyNativeSmp()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint online = SmpHardwareDiagnostics.OnlineCount;
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        Write("[SMP VERIFY] CPUs discovered=" + count + " native online=" + online
+            + " managed scheduler=" + SchedulerDiagnostics.CpuCount);
+        if (count < 2 || count > 64u
+            || online != count || bsp >= count)
+        {
+            Write("[SMP VERIFY] FAIL topology; require every discovered AP online.");
+            return false;
+        }
+        bool passed = true;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            bool ok = SmpHardwareDiagnostics.HasStarted(cpu)
+                && SmpHardwareDiagnostics.ApicId(cpu) == SmpHardwareDiagnostics.ObservedApicId(cpu)
+                && SmpHardwareDiagnostics.HasInterruptSnapshot(cpu)
+                && SmpHardwareDiagnostics.SupportsLocalApic(cpu);
+            Write("[SMP VERIFY] " + (ok ? "PASS" : "FAIL") + " CPU=" + cpu
+                + " APIC=" + SmpHardwareDiagnostics.ApicId(cpu)
+                + " completed jobs=" + SmpHardwareDiagnostics.CompletedJobs(cpu));
+            if (!ok)
+            {
+                passed = false;
+            }
+        }
+        if (!passed)
+        {
+            return false;
+        }
+
+        // Issue one targeted job for each AP, then verify actual digest and
+        // monotonically increasing completed-job counts at the destination.
+        ulong[] epochs = new ulong[(int)count];
+        ulong[] before = new ulong[(int)count];
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            before[(int)cpu] = SmpHardwareDiagnostics.CompletedJobs(cpu);
+            epochs[(int)cpu] = SmpHardwareDiagnostics.BeginTargetedProbe(cpu);
+            if (epochs[(int)cpu] == 0u)
+            {
+                Write("[SMP VERIFY] FAIL busy mailbox CPU=" + cpu);
+                passed = false;
+            }
+        }
+        TimerManager.Wait(ProbeWaitMs);
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            ulong epoch = epochs[(int)cpu];
+            bool ok = epoch != 0u
+                && SmpHardwareDiagnostics.CompletedEpoch(cpu) == epoch
+                && SmpHardwareDiagnostics.CompletedJobs(cpu) == before[(int)cpu] + 1u
+                && SmpHardwareDiagnostics.Digest(cpu) == SmpHardwareDiagnostics.ExpectedDigest(cpu, epoch);
+            Write("[SMP VERIFY] " + (ok ? "PASS" : "FAIL")
+                + " targeted native execution CPU=" + cpu);
+            if (!ok)
+            {
+                passed = false;
+            }
+        }
+        if (!passed)
+        {
+            return false;
+        }
+        // All AP mailboxes must be free before the shared atomic probe.
+        ulong atomicEpoch = SmpHardwareDiagnostics.BeginAtomicProbe();
+        if (atomicEpoch == 0u)
+        {
+            Write("[SMP VERIFY] FAIL cannot start shared atomic workload.");
+            return false;
+        }
+        TimerManager.Wait(ProbeWaitMs);
+        ulong expectedTotal = 0u;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            bool ok = SmpHardwareDiagnostics.CompletedEpoch(cpu) == atomicEpoch
+                && SmpHardwareDiagnostics.AtomicContribution(cpu) == SmpHardwareDiagnostics.AtomicIterations;
+            if (!ok)
+            {
+                passed = false;
+            }
+            expectedTotal += SmpHardwareDiagnostics.AtomicIterations;
+            Write("[SMP VERIFY] " + (ok ? "PASS" : "FAIL") + " native atomic CPU=" + cpu);
+        }
+        bool totalOk = SmpHardwareDiagnostics.AtomicTotal == expectedTotal;
+        if (!totalOk)
+        {
+            passed = false;
+        }
+        Write("[SMP VERIFY] " + (totalOk ? "PASS" : "FAIL")
+            + " shared atomic total=" + SmpHardwareDiagnostics.AtomicTotal
+            + " expected=" + expectedTotal);
+        Write("[SMP VERIFY] " + (passed ? "PASS" : "FAIL")
+            + " native SMP verification. No hardware IPI was sent or enabled.");
+        return passed;
+    }
+
+    /// <summary>
+    /// Native-only AP parking validation. Uses a bounded observation interval
+    /// and ALWAYS releases the rendezvous in finally, even after a failure.
+    /// This does not stop the managed BSP, the allocator or a managed GC.
+    /// </summary>
+    private static void NativeParkTest()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        ulong epoch = SmpHardwareDiagnostics.BeginNativePark();
+        if (epoch == 0u)
+        {
+            Write("[SMP PARK] FAIL: CPUs not ready, mailboxes busy or stop already active.");
+            return;
+        }
+        bool success = true;
+        try
+        {
+            TimerManager.Wait(ProbeWaitMs);
+            for (uint cpu = 0; cpu < count; cpu++)
+            {
+                if (cpu == bsp)
+                {
+                    continue;
+                }
+                bool arrived = SmpHardwareDiagnostics.NativeParkArrived(cpu) == epoch;
+                Write("[SMP PARK] " + (arrived ? "PASS" : "FAIL")
+                    + " native AP " + cpu + " rendezvous epoch=" + epoch);
+                if (!arrived)
+                {
+                    success = false;
+                }
+            }
+        }
+        finally
+        {
+            bool released = SmpHardwareDiagnostics.EndNativePark(epoch);
+            Write("[SMP PARK] " + (released ? "PASS" : "FAIL") + " release epoch=" + epoch);
+            if (!released)
+            {
+                success = false;
+            }
+        }
+        Write("[SMP PARK] " + (success ? "PASS" : "FAIL")
+            + " native stop/resume. Managed GC coordination remains disabled.");
+    }
+
+    /// <summary>
+    /// Tests nonmoving, bounded AP-owned native heap arenas. Does not imply
+    /// NativeAOT managed GC is multi-CPU safe or activate managed AP threads.
+    /// </summary>
+    private static void NativeHeapTest()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        if (count < 2u || SmpHardwareDiagnostics.OnlineCount != count)
+        {
+            Write("[SMP HEAP] FAIL: native APs are not all online.");
+            return;
+        }
+        ulong[] baseline = new ulong[(int)count];
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            baseline[(int)cpu] = SmpHardwareDiagnostics.NativeHeapCollections(cpu);
+        }
+        ulong epoch = SmpHardwareDiagnostics.BeginNativeHeapProbe();
+        if (epoch == 0u)
+        {
+            Write("[SMP HEAP] FAIL: native job mailboxes busy or unavailable.");
+            return;
+        }
+        TimerManager.Wait(ProbeWaitMs);
+        bool allPassed = true;
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu == bsp)
+            {
+                continue;
+            }
+            ulong collections = SmpHardwareDiagnostics.NativeHeapCollections(cpu);
+            ulong allocations = SmpHardwareDiagnostics.NativeHeapAllocations(cpu);
+            ulong reclaimed = SmpHardwareDiagnostics.NativeHeapReclamations(cpu);
+            uint live = SmpHardwareDiagnostics.NativeHeapLive(cpu);
+            bool passed = SmpHardwareDiagnostics.CompletedEpoch(cpu) == epoch
+                && SmpHardwareDiagnostics.NativeHeapProbePassed(cpu)
+                && collections == baseline[(int)cpu] + 3u
+                && allocations == reclaimed
+                && live == 0u;
+            if (!passed)
+            {
+                allPassed = false;
+            }
+            Write("[SMP HEAP] " + (passed ? "PASS" : "FAIL") + " CPU=" + cpu
+                + " cycles=" + collections + " allocated=" + allocations
+                + " freed=" + reclaimed + " live=" + live);
+        }
+        Write("[SMP HEAP] " + (allPassed ? "PASS" : "FAIL")
+            + " AP-owned native heap isolation. Managed GC remains BSP-only.");
     }
 
     private static void Write(string value)

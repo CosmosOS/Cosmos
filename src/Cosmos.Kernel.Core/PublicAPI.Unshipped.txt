@@ -101,3 +101,16 @@ static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.EnableSoftwareInterruptTest
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IsSoftwareInterruptReady(uint cpuIndex) -> bool
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.RequestSoftwareInterrupt(uint cpuIndex) -> ulong
 static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.SoftwareInterruptCount.get -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IpiReceivedForApicId(uint apicId) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.IpiSpuriousReceivedCount.get -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BeginNativePark() -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeParkArrived(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.EndNativePark(ulong epoch) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.CurrentNativePark.get -> ulong
+
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.BeginNativeHeapProbe() -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeHeapProbePassed(uint cpuIndex) -> bool
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeHeapCollections(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeHeapAllocations(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeHeapReclamations(uint cpuIndex) -> ulong
+static Cosmos.Kernel.Core.CPU.SmpHardwareDiagnostics.NativeHeapLive(uint cpuIndex) -> uint

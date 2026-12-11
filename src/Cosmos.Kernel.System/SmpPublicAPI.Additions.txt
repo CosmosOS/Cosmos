@@ -20,6 +20,8 @@ static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.InterruptFlagAtSt
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.InterruptTableBase(uint cpuIndex) -> ulong
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.InterruptTableLimit(uint cpuIndex) -> uint
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IpiReceivedCount.get -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IpiReceivedForApicId(uint apicId) -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IpiSpuriousReceivedCount.get -> ulong
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IsIpiTestReady(uint cpuIndex) -> bool
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IsIpiTestSupported.get -> bool
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.IsSoftwareInterruptReady(uint cpuIndex) -> bool
@@ -33,3 +35,14 @@ static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.SendTestIpi(uint 
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.SoftwareInterruptCount.get -> ulong
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.SupportsLocalApic(uint cpuIndex) -> bool
 static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.SupportsX2Apic(uint cpuIndex) -> bool
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.BeginNativePark() -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeParkArrived(uint cpuIndex) -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.EndNativePark(ulong epoch) -> bool
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.CurrentNativePark.get -> ulong
+
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.BeginNativeHeapProbe() -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeHeapProbePassed(uint cpuIndex) -> bool
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeHeapCollections(uint cpuIndex) -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeHeapAllocations(uint cpuIndex) -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeHeapReclamations(uint cpuIndex) -> ulong
+static Cosmos.Kernel.System.Diagnostics.SmpHardwareDiagnostics.NativeHeapLive(uint cpuIndex) -> uint

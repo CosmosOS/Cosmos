@@ -54,6 +54,113 @@ static uint32_t s_started;
 static uint64_t s_issued_epoch;
 static uint64_t s_mailbox_epoch[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_issue_gate;
+/* Native-only stop-the-world preparation: park AP workers at a quiescent
+ * boundary. This does NOT stop managed threads or scan GC roots and is not
+ * sufficient to activate managed SMP. The BSP is the sole coordinator.
+ * Acquire/release mailbox epochs ensure no native work is half-completed.
+ */
+static uint32_t s_park_gate;
+static uint64_t s_park_serial;
+static uint64_t s_park_requested;
+static uint64_t s_park_arrived[COSMOS_SMP_MAX_CPUS];
+
+/* Per-CPU native heap experiment: these arenas are owned by individual APs,
+ * not by the existing NativeAOT managed GC. No pointers escape an arena.
+ * This is deliberately a bounded, non-moving mark/sweep prototype. It lets us
+ * validate independent collection without claiming managed heap safety. */
+#define COSMOS_AP_HEAP_SLOTS 16u
+#define COSMOS_AP_HEAP_ROOTS 4u
+struct cosmos_ap_heap_object {
+    uint64_t owner_epoch;
+    uint64_t value;
+    uint8_t reserved[48];
+};
+static struct cosmos_ap_heap_object s_ap_heap[COSMOS_SMP_MAX_CPUS][COSMOS_AP_HEAP_SLOTS];
+static uint32_t s_ap_heap_allocated_mask[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_ap_heap_root_mask[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_ap_heap_allocations[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_ap_heap_reclamations[COSMOS_SMP_MAX_CPUS];
+static uint64_t s_ap_heap_collections[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_ap_heap_live[COSMOS_SMP_MAX_CPUS];
+static uint32_t s_ap_heap_probe_pass[COSMOS_SMP_MAX_CPUS];
+
+/* Only the owner AP writes its arena. Since the native objects contain no
+ * references to other objects, marking the explicit roots is sufficient for
+ * this narrowly defined experiment; it is NOT a general tracing GC. */
+static uint32_t cosmos_ap_heap_collect(uint32_t index)
+{
+    uint32_t before = s_ap_heap_allocated_mask[index];
+    uint32_t retained = before & s_ap_heap_root_mask[index];
+    uint32_t reclaimed = before & ~retained;
+    uint32_t count = 0u;
+    for (uint32_t slot = 0; slot < COSMOS_AP_HEAP_SLOTS; slot++)
+    {
+        if ((reclaimed & (1u << slot)) != 0u)
+        {
+            s_ap_heap[index][slot].owner_epoch = 0u;
+            s_ap_heap[index][slot].value = 0u;
+            count++;
+        }
+    }
+    s_ap_heap_allocated_mask[index] = retained;
+    s_ap_heap_reclamations[index] += count;
+    s_ap_heap_live[index] -= count;
+    s_ap_heap_collections[index]++;
+    return count;
+}
+
+/* Runs on the chosen AP's own stack. Validates independent per-core allocation
+ * and collection, including preserved roots and a completely empty final heap. */
+static uint64_t cosmos_ap_heap_probe(uint32_t index, uint64_t epoch)
+{
+    if (s_ap_heap_live[index] != 0u || s_ap_heap_allocated_mask[index] != 0u)
+    {
+        s_ap_heap_probe_pass[index] = 0u;
+        return UINT64_MAX;
+    }
+    uint64_t check = 0u;
+    for (uint32_t slot = 0u; slot < COSMOS_AP_HEAP_SLOTS; slot++)
+    {
+        s_ap_heap[index][slot].owner_epoch = epoch;
+        s_ap_heap[index][slot].value = (((uint64_t)index + 1u) << 32) | slot;
+        s_ap_heap_allocated_mask[index] |= 1u << slot;
+        s_ap_heap_live[index]++;
+        s_ap_heap_allocations[index]++;
+    }
+    /* All slots are reachable initially; then drop twelve roots. */
+    s_ap_heap_root_mask[index] = (1u << COSMOS_AP_HEAP_SLOTS) - 1u;
+    if (cosmos_ap_heap_collect(index) != 0u || s_ap_heap_live[index] != COSMOS_AP_HEAP_SLOTS)
+    {
+        s_ap_heap_probe_pass[index] = 0u;
+        return UINT64_MAX;
+    }
+    s_ap_heap_root_mask[index] = (1u << COSMOS_AP_HEAP_ROOTS) - 1u;
+    if (cosmos_ap_heap_collect(index) != COSMOS_AP_HEAP_SLOTS - COSMOS_AP_HEAP_ROOTS
+        || s_ap_heap_live[index] != COSMOS_AP_HEAP_ROOTS)
+    {
+        s_ap_heap_probe_pass[index] = 0u;
+        return UINT64_MAX;
+    }
+    for (uint32_t slot = 0u; slot < COSMOS_AP_HEAP_ROOTS; slot++)
+    {
+        if (s_ap_heap[index][slot].owner_epoch != epoch)
+        {
+            s_ap_heap_probe_pass[index] = 0u;
+            return UINT64_MAX;
+        }
+        check += s_ap_heap[index][slot].value;
+    }
+    s_ap_heap_root_mask[index] = 0u;
+    if (cosmos_ap_heap_collect(index) != COSMOS_AP_HEAP_ROOTS
+        || s_ap_heap_live[index] != 0u || s_ap_heap_allocated_mask[index] != 0u)
+    {
+        s_ap_heap_probe_pass[index] = 0u;
+        return UINT64_MAX;
+    }
+    s_ap_heap_probe_pass[index] = 1u;
+    return check;
+}
+
 static uint32_t s_bsp_index;
 static uint64_t s_completed_jobs[COSMOS_SMP_MAX_CPUS];
 /* Per-AP native task kind published before mailbox epoch. Kind 1 adds a
@@ -89,6 +196,12 @@ uint64_t s_softirq_received;
  * leaving unresolved references in the assembler-generated object.
  * They remain private to the native SMP implementation by convention. */
 uint64_t s_ipi_received;
+/* Hardware-IRQ-only receive counters indexed by APIC ID. The first-stage
+ * QEMU topology uses IDs 0..3; wider x2APIC IDs are still recorded by
+ * s_ipi_received / s_ipi_last_apic_id, but cannot index this bounded table. */
+#define COSMOS_SMP_TRACKED_APIC_IDS 256u
+uint64_t s_ipi_received_by_apic[COSMOS_SMP_TRACKED_APIC_IDS];
+uint64_t s_ipi_spurious_received;
 static uint64_t s_ipi_pending_expected;
 uint32_t s_ipi_last_apic_id = UINT32_MAX;
 /* 1 = x2APIC MSR, 2 = legacy xAPIC MMIO; 0 = unarmed. These
@@ -141,6 +254,11 @@ __asm__(
     "movl $0x802, %ecx\n"
     "rdmsr\n"
     "movl %eax, s_ipi_last_apic_id(%rip)\n"
+    "cmpl $255, %eax\n"
+    "ja 4f\n"
+    "leaq s_ipi_received_by_apic(%rip), %rdx\n"
+    "lock incq (%rdx,%rax,8)\n"
+    "4:\n"
     "lock incq s_ipi_received(%rip)\n"
     "movl $0x80b, %ecx\n"
     "xorl %eax, %eax\n"
@@ -153,6 +271,11 @@ __asm__(
     "movl 0x20(%rcx), %eax\n"
     "shrl $24, %eax\n"
     "movl %eax, s_ipi_last_apic_id(%rip)\n"
+    "cmpl $255, %eax\n"
+    "ja 4f\n"
+    "leaq s_ipi_received_by_apic(%rip), %rdx\n"
+    "lock incq (%rdx,%rax,8)\n"
+    "4:\n"
     "lock incq s_ipi_received(%rip)\n"
     "movl $0, 0xb0(%rcx)\n"
     "3:\n"
@@ -165,6 +288,7 @@ __asm__(
     ".global cosmos_smp_ipi_spurious_handler\n"
     ".type cosmos_smp_ipi_spurious_handler,@function\n"
     "cosmos_smp_ipi_spurious_handler:\n"
+    "lock incq s_ipi_spurious_received(%rip)\n"
     "iretq\n"
     ".global cosmos_smp_ipi_fatal_handler\n"
     ".type cosmos_smp_ipi_fatal_handler,@function\n"
@@ -466,6 +590,22 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
             && __atomic_load_n(&s_softirq_ready[index], __ATOMIC_RELAXED) == 0u)
             cosmos_arm_ap_software_interrupt(index);
 #endif
+        /* Park only BETWEEN native jobs. A running job finishes and publishes
+         * finished_epoch before acknowledging this stop request. Neither GC
+         * nor managed code is executed on these native worker stacks. */
+        uint64_t park_epoch = __atomic_load_n(&s_park_requested, __ATOMIC_ACQUIRE);
+        if (park_epoch != 0u)
+        {
+            uint64_t prior_job = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
+            uint64_t finished_job = __atomic_load_n(&s_cpus[index].finished_epoch, __ATOMIC_ACQUIRE);
+            if (prior_job == finished_job)
+            {
+                __atomic_store_n(&s_park_arrived[index], park_epoch, __ATOMIC_RELEASE);
+                while (__atomic_load_n(&s_park_requested, __ATOMIC_ACQUIRE) == park_epoch)
+                    cosmos_pause();
+                continue;
+            }
+        }
         /* Only this CPU's mailbox can wake it with work. Other CPU requests
          * cannot overwrite or disturb this CPU's pending workload. */
         uint64_t epoch = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
@@ -488,6 +628,10 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
                     digest = UINT64_MAX;
 #endif
                 }
+            }
+            else if (kind == 3u)
+            {
+                digest = cosmos_ap_heap_probe(index, epoch);
             }
             else if (kind == 1u)
             {
@@ -670,6 +814,28 @@ uint32_t __cosmos_smp_cpu_observed_apic_id(uint32_t index)
 {
     if (index >= __cosmos_smp_discovered_count()) return UINT32_MAX;
     return __atomic_load_n(&s_cpus[index].observed_lapic_id, __ATOMIC_ACQUIRE);
+}
+
+/* Scheduler CPU 0 is always the BSP, independently of Limine order.
+ * Hardware APIC identity is read on the executing CPU. Unknown identities
+ * fail closed; they must never alias CPU zero's managed thread state. */
+uint32_t __cosmos_smp_current_logical_cpu_id(void)
+{
+    if (__atomic_load_n(&s_discovered, __ATOMIC_ACQUIRE) == 0u)
+    {
+        return 0u; /* Early BSP initialization, before SMP discovery. */
+    }
+    uint32_t apic = cosmos_current_apic_id();
+    uint32_t count = __cosmos_smp_discovered_count();
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        if (s_cpus[i].lapic_id == apic)
+        {
+            if (i == s_bsp_index) return 0u;
+            return i < s_bsp_index ? i + 1u : i;
+        }
+    }
+    return UINT32_MAX;
 }
 
 uint32_t __cosmos_smp_bsp_index(void)
@@ -906,4 +1072,143 @@ uint64_t __cosmos_smp_ipi_send(uint32_t index)
     (void)index;
     return 0;
 #endif
+}
+
+/* Read-only counters: no APIC register writes, memory allocations or interrupts.
+ * The managed diagnostic shell uses these to verify the intended destination,
+ * rather than assuming a global receive count proves a targeted delivery. */
+uint64_t __cosmos_smp_ipi_received_for_apic(uint32_t apic_id)
+{
+    if (apic_id >= COSMOS_SMP_TRACKED_APIC_IDS) return 0u;
+    return __atomic_load_n(&s_ipi_received_by_apic[apic_id], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_ipi_spurious_received(void)
+{
+    return __atomic_load_n(&s_ipi_spurious_received, __ATOMIC_ACQUIRE);
+}
+
+/* BSP-controlled native AP rendezvous. Refuse concurrent probes, a busy
+ * mailbox, or a previous stop request rather than lose a synchronization. */
+uint64_t __cosmos_smp_park_begin(void)
+{
+    if (__atomic_exchange_n(&s_park_gate, 1u, __ATOMIC_ACQUIRE) != 0u)
+        return 0u;
+    uint32_t count = __cosmos_smp_discovered_count();
+    if (count < 2u || __cosmos_smp_online_count() != count
+        || __atomic_load_n(&s_park_requested, __ATOMIC_ACQUIRE) != 0u)
+    {
+        __atomic_store_n(&s_park_gate, 0u, __ATOMIC_RELEASE);
+        return 0u;
+    }
+    /* Hold the mailbox issue gate while publishing the park request.
+     * No new workload may be issued after the all-idle inspection. */
+    cosmos_lock_issue();
+    for (uint32_t i = 0u; i < count; i++)
+    {
+        if (i == s_bsp_index) continue;
+        if (__cosmos_smp_cpu_started(i) == 0u || !cosmos_mailbox_free(i))
+        {
+            cosmos_unlock_issue();
+            __atomic_store_n(&s_park_gate, 0u, __ATOMIC_RELEASE);
+            return 0u;
+        }
+    }
+    uint64_t epoch = __atomic_add_fetch(&s_park_serial, 1u, __ATOMIC_ACQ_REL);
+    if (epoch == 0u)
+    {
+        cosmos_unlock_issue();
+        __atomic_store_n(&s_park_gate, 0u, __ATOMIC_RELEASE);
+        return 0u;
+    }
+    __atomic_store_n(&s_park_requested, epoch, __ATOMIC_RELEASE);
+    /* Do not release the producer gate until the APs are unparked. */
+    return epoch;
+}
+
+uint64_t __cosmos_smp_park_arrived(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_park_arrived[index], __ATOMIC_ACQUIRE);
+}
+
+uint32_t __cosmos_smp_park_end(uint64_t epoch)
+{
+    if (epoch == 0u || __atomic_load_n(&s_park_requested, __ATOMIC_ACQUIRE) != epoch)
+        return 0u;
+    __atomic_store_n(&s_park_requested, 0u, __ATOMIC_RELEASE);
+    cosmos_unlock_issue();
+    __atomic_store_n(&s_park_gate, 0u, __ATOMIC_RELEASE);
+    return 1u;
+}
+
+uint64_t __cosmos_smp_park_current(void)
+{
+    return __atomic_load_n(&s_park_requested, __ATOMIC_ACQUIRE);
+}
+
+
+/* The caller schedules a native heap experiment on each online AP. This
+ * function is diagnostic-only: it does not invoke or replace the managed GC. */
+uint64_t __cosmos_smp_heap_begin_probe(void)
+{
+    uint32_t count = __cosmos_smp_discovered_count();
+    cosmos_lock_issue();
+    uint32_t targets = 0u;
+    for (uint32_t i = 0u; i < count; i++)
+    {
+        if (i == s_bsp_index || __cosmos_smp_cpu_started(i) == 0u) continue;
+        if (!cosmos_mailbox_free(i))
+        {
+            cosmos_unlock_issue();
+            return 0u;
+        }
+        targets++;
+    }
+    if (targets == 0u)
+    {
+        cosmos_unlock_issue();
+        return 0u;
+    }
+    uint64_t epoch = __atomic_add_fetch(&s_issued_epoch, 1u, __ATOMIC_ACQ_REL);
+    if (epoch == 0u)
+    {
+        cosmos_unlock_issue();
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < count; i++)
+    {
+        if (i != s_bsp_index && __cosmos_smp_cpu_started(i) != 0u)
+        {
+            __atomic_store_n(&s_ap_heap_probe_pass[i], 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_mailbox_kind[i], 3u, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_mailbox_epoch[i], epoch, __ATOMIC_RELEASE);
+        }
+    }
+    cosmos_unlock_issue();
+    return epoch;
+}
+uint32_t __cosmos_smp_heap_probe_pass(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ap_heap_probe_pass[index], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_heap_collections(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ap_heap_collections[index], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_heap_allocations(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ap_heap_allocations[index], __ATOMIC_ACQUIRE);
+}
+uint64_t __cosmos_smp_heap_reclamations(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ap_heap_reclamations[index], __ATOMIC_ACQUIRE);
+}
+uint32_t __cosmos_smp_heap_live(uint32_t index)
+{
+    if (index >= __cosmos_smp_discovered_count()) return 0u;
+    return __atomic_load_n(&s_ap_heap_live[index], __ATOMIC_ACQUIRE);
 }

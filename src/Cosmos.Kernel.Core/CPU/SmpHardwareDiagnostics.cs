@@ -247,4 +247,87 @@ public static partial class SmpHardwareDiagnostics
 
     /// <summary>Hardware APIC ID read by the last test interrupt handler.</summary>
     public static uint LastIpiReceiverApicId => LastIpiApicNative();
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_ipi_received_for_apic")]
+    [SuppressGCTransition]
+    private static partial ulong IpiReceivedForApicNative(uint apicId);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_ipi_spurious_received")]
+    [SuppressGCTransition]
+    private static partial ulong IpiSpuriousReceivedNative();
+
+    /// <summary>Test IPIs acknowledged by the specified hardware APIC ID (IDs 0..255).</summary>
+    public static ulong IpiReceivedForApicId(uint apicId) => IpiReceivedForApicNative(apicId);
+
+    /// <summary>Count of spurious AP-local interrupts observed after IPI test activation.</summary>
+    public static ulong IpiSpuriousReceivedCount => IpiSpuriousReceivedNative();
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_park_begin")]
+    [SuppressGCTransition]
+    private static partial ulong ParkBeginNative();
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_park_arrived")]
+    [SuppressGCTransition]
+    private static partial ulong ParkArrivedNative(uint cpuIndex);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_park_end")]
+    [SuppressGCTransition]
+    private static partial uint ParkEndNative(ulong epoch);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_park_current")]
+    [SuppressGCTransition]
+    private static partial ulong ParkCurrentNative();
+
+    /// <summary>Begin native AP quiescence; zero means another job/stop is active. Not a managed GC safepoint.</summary>
+    public static ulong BeginNativePark() => ParkBeginNative();
+
+    /// <summary>Last native park epoch acknowledged by an AP.</summary>
+    public static ulong NativeParkArrived(uint cpuIndex) => ParkArrivedNative(cpuIndex);
+
+    /// <summary>Resume all parked native APs; must match the active epoch.</summary>
+    public static bool EndNativePark(ulong epoch) => ParkEndNative(epoch) != 0u;
+
+    /// <summary>Active native stop epoch, or zero.</summary>
+    public static ulong CurrentNativePark => ParkCurrentNative();
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_begin_probe")]
+    [SuppressGCTransition]
+    private static partial ulong HeapBeginNative();
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_probe_pass")]
+    [SuppressGCTransition]
+    private static partial uint HeapPassedNative(uint cpuIndex);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_collections")]
+    [SuppressGCTransition]
+    private static partial ulong HeapCollectionsNative(uint cpuIndex);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_allocations")]
+    [SuppressGCTransition]
+    private static partial ulong HeapAllocationsNative(uint cpuIndex);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_reclamations")]
+    [SuppressGCTransition]
+    private static partial ulong HeapReclamationsNative(uint cpuIndex);
+
+    [LibraryImport("*", EntryPoint = "__cosmos_smp_heap_live")]
+    [SuppressGCTransition]
+    private static partial uint HeapLiveNative(uint cpuIndex);
+
+    /// <summary>Launch a native-only per-CPU heap/collection experiment, not managed GC.</summary>
+    public static ulong BeginNativeHeapProbe() => HeapBeginNative();
+
+    /// <summary>True when the AP's most recent native local-heap validation succeeded.</summary>
+    public static bool NativeHeapProbePassed(uint cpuIndex) => HeapPassedNative(cpuIndex) != 0u;
+
+    /// <summary>Number of native per-CPU fixed-slot collection cycles completed.</summary>
+    public static ulong NativeHeapCollections(uint cpuIndex) => HeapCollectionsNative(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot allocations completed.</summary>
+    public static ulong NativeHeapAllocations(uint cpuIndex) => HeapAllocationsNative(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot slots reclaimed.</summary>
+    public static ulong NativeHeapReclamations(uint cpuIndex) => HeapReclamationsNative(cpuIndex);
+
+    /// <summary>Current native per-CPU fixed-slot objects retained.</summary>
+    public static uint NativeHeapLive(uint cpuIndex) => HeapLiveNative(cpuIndex);
 }

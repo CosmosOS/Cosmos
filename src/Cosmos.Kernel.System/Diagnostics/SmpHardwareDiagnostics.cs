@@ -135,4 +135,41 @@ public static class SmpHardwareDiagnostics
 
     /// <summary>Read the native SMP LastIpiReceiverApicId diagnostic through the System boundary.</summary>
     public static uint LastIpiReceiverApicId => Native.LastIpiReceiverApicId;
+    /// <summary>Target-specific hardware IPI acknowledgement count (APIC IDs 0..255).</summary>
+    public static ulong IpiReceivedForApicId(uint apicId) => Native.IpiReceivedForApicId(apicId);
+
+    /// <summary>Count of APIC spurious vectors processed by native AP handlers.</summary>
+    public static ulong IpiSpuriousReceivedCount => Native.IpiSpuriousReceivedCount;
+
+    /// <summary>Request a native AP stop at a completed-work boundary; not a managed GC safepoint.</summary>
+    public static ulong BeginNativePark() => Native.BeginNativePark();
+
+    /// <summary>Last native park epoch acknowledged by a secondary processor.</summary>
+    /// <param name="cpuIndex">Native processor record.</param>
+    public static ulong NativeParkArrived(uint cpuIndex) => Native.NativeParkArrived(cpuIndex);
+
+    /// <summary>Release the matching native AP rendezvous epoch.</summary>
+    /// <param name="epoch">Matching active epoch.</param>
+    public static bool EndNativePark(ulong epoch) => Native.EndNativePark(epoch);
+
+    /// <summary>Current native rendezvous epoch, or zero.</summary>
+    public static ulong CurrentNativePark => Native.CurrentNativePark;
+
+    /// <summary>Run native per-CPU heap validation. Does not collect managed objects.</summary>
+    public static ulong BeginNativeHeapProbe() => Native.BeginNativeHeapProbe();
+
+    /// <summary>Whether the AP passed its latest native local-heap test.</summary>
+    public static bool NativeHeapProbePassed(uint cpuIndex) => Native.NativeHeapProbePassed(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot collections, unrelated to managed GC counts.</summary>
+    public static ulong NativeHeapCollections(uint cpuIndex) => Native.NativeHeapCollections(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot allocations, unrelated to managed GC counts.</summary>
+    public static ulong NativeHeapAllocations(uint cpuIndex) => Native.NativeHeapAllocations(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot slots reclaimed.</summary>
+    public static ulong NativeHeapReclamations(uint cpuIndex) => Native.NativeHeapReclamations(cpuIndex);
+
+    /// <summary>Native per-CPU fixed-slot live slot count.</summary>
+    public static uint NativeHeapLive(uint cpuIndex) => Native.NativeHeapLive(cpuIndex);
 }
