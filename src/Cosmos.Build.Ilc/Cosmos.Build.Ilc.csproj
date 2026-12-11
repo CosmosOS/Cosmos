@@ -1,53 +1,39 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <Title>$(AssemblyName)</Title>
     <Description>Build tool to run ilc.</Description>
-
-    <!-- This target will run when MSBuild is collecting the files to be packaged, and we'll implement it below. This property controls the dependency list for this packaging process, so by adding our custom property we hook ourselves into the process in a supported way. -->
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);CopyProjectReferencesToPackage</TargetsForTfmSpecificBuildOutput>
-    <!-- This property tells MSBuild where the root folder of the package's build assets should be. Because we are not a library package, we should not pack to 'lib'. Instead, we choose 'tasks' by convention. -->
     <BuildOutputTargetFolder>tasks</BuildOutputTargetFolder>
     <GenerateDependencyFile>true</GenerateDependencyFile>
     <IncludeBuildOutput>true</IncludeBuildOutput>
-    <!-- This package contains an MSBuild task and its runtime dependencies in
-         tasks/netstandard2.0, not a public compile-time library. The task's
-         dependencies are already copied beside its DLL by
-         CopyProjectReferencesToPackage. Do not advertise them as a NuGet
-         dependency group for ordinary consumers (NU5128). -->
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- NU5100 assumes that every DLL belongs in lib/. This package deliberately
+         ships an MSBuild task and private dependencies in tasks/netstandard2.0/.
+         Keeping them there is necessary for the imported MSBuild targets.
+         This exact exception is recommended by Microsoft's custom-task
+         packaging documentation; all other NuGet warnings remain enabled. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
   </PropertyGroup>
-
   <ItemGroup>
     <Content Include="build\Cosmos.Build.Ilc.props" PackagePath="build\" />
     <Content Include="build\Cosmos.Build.Ilc.targets" PackagePath="build\" />
   </ItemGroup>
-
   <ItemGroup>
-    <PackageReference Include="Mono.Cecil"  Pack="true" PackagePath="build\" />
-    <PackageReference Include="Microsoft.Build.Utilities.Core" PrivateAssets="all" ExcludeAssets="Runtime"/>
+    <PackageReference Include="Mono.Cecil" Pack="true" PackagePath="build\" />
+    <PackageReference Include="Microsoft.Build.Utilities.Core" PrivateAssets="all" ExcludeAssets="Runtime" />
   </ItemGroup>
-
-
-  <!-- This is the target we defined above. It's purpose is to add all of our PackageReference and ProjectReference's runtime assets to our package output.  -->
   <Target Name="CopyProjectReferencesToPackage" DependsOnTargets="ResolveReferences">
     <ItemGroup>
-      <!-- The TargetPath is the path inside the package that the source file will be placed. This is already precomputed in the ReferenceCopyLocalPaths items' DestinationSubPath, so reuse it here. -->
-      <BuildOutputInPackage
-          Include="@(ReferenceCopyLocalPaths)"
-          TargetPath="%(ReferenceCopyLocalPaths.DestinationSubPath)" />
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths)" TargetPath="%(ReferenceCopyLocalPaths.DestinationSubPath)" />
     </ItemGroup>
   </Target>
-
-  <!-- This target adds the generated deps.json file to our package output -->
   <Target Name="AddBuildDependencyFileToBuiltProjectOutputGroupOutput"
           BeforeTargets="BuiltProjectOutputGroup"
           Condition=" '$(GenerateDependencyFile)' == 'true'">
-
     <ItemGroup>
-      <BuiltProjectOutputGroupOutput
-          Include="$(ProjectDepsFilePath)"
+      <BuiltProjectOutputGroupOutput Include="$(ProjectDepsFilePath)"
           TargetPath="$(ProjectDepsFileName)"
           FinalOutputPath="$(ProjectDepsFilePath)" />
     </ItemGroup>

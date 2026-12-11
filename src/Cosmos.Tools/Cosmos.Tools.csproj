@@ -1,31 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-
-    <!-- Tool configuration -->
+    <!-- Spectre.Console.Cli's repeatable command options require public array
+         properties. RunSettings.Disks and RunSettings.HostForwards intentionally
+         follow that binding contract. CA1819 is incompatible with this public
+         CLI settings shape; suppress it for THIS project only, not the kernel. -->
+    <NoWarn>$(NoWarn);CA1819</NoWarn>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>cosmos</ToolCommandName>
     <PackageOutputPath>../../artifacts/package/release</PackageOutputPath>
-
-    <!-- Package metadata -->
     <PackageId>Cosmos.Tools</PackageId>
     <Title>Cosmos Development Tools</Title>
     <Description>CLI tools for Cosmos kernel development. Includes tool checking, installation, project creation, building, and QEMU integration.</Description>
     <PackageTags>cosmos;kernel;os;tools;cli;qemu;nativeaot</PackageTags>
     <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
   </PropertyGroup>
-
   <ItemGroup>
     <PackageReference Include="Spectre.Console.Cli" />
   </ItemGroup>
-
   <ItemGroup>
     <InternalsVisibleTo Include="Cosmos.Tests.Patcher" />
     <InternalsVisibleTo Include="Cosmos.Tests.Tools" />
   </ItemGroup>
-
 </Project>

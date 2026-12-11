@@ -64,7 +64,7 @@ static uint64_t s_atomic_done[COSMOS_SMP_MAX_CPUS];
 static uint64_t s_atomic_epoch;
 /* Interrupt bring-up prerequisites, sampled independently on each CPU.
  * Do NOT assume a bootloader IDT is safe for AP-local interrupt delivery.
- * No AP enables IF or sends an IPI in this milestone. */
+ * AP interrupts are enabled only after an explicit diagnostic request. */
 static uint32_t s_irq_snapshot[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_irq_features[COSMOS_SMP_MAX_CPUS];
 static uint64_t s_irq_idtr_base[COSMOS_SMP_MAX_CPUS];
@@ -118,6 +118,7 @@ static struct cosmos_idt_gate s_ap_test_idt[COSMOS_SMP_MAX_CPUS][256]
     __attribute__((aligned(16)));
 extern void cosmos_smp_softirq_handler(void);
 extern void cosmos_smp_ipi_handler(void);
+extern void cosmos_smp_ipi_spurious_handler(void);
 extern void cosmos_smp_ipi_fatal_handler(void);
 
 __asm__(
@@ -158,6 +159,12 @@ __asm__(
     "popq %rdx\n"
     "popq %rcx\n"
     "popq %rax\n"
+    "iretq\n"
+    /* An APIC spurious vector does not enter the in-service register and
+     * MUST NOT receive an EOI. No managed runtime is invoked here. */
+    ".global cosmos_smp_ipi_spurious_handler\n"
+    ".type cosmos_smp_ipi_spurious_handler,@function\n"
+    "cosmos_smp_ipi_spurious_handler:\n"
     "iretq\n"
     ".global cosmos_smp_ipi_fatal_handler\n"
     ".type cosmos_smp_ipi_fatal_handler,@function\n"
@@ -316,14 +323,16 @@ static void cosmos_arm_ap_ipi(uint32_t index)
     uint32_t backend = __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE);
     if (backend == 0u || (backend == 1u && !cosmos_x2apic_active())
         || (backend == 2u && !cosmos_xapic_active())) return;
-    /* In xAPIC mode the LAPIC software-enable flag is set only on this AP;
-     * the BSP's interrupt controller and timer configuration are untouched. */
-    if (backend == 2u)
-    {
-        uint32_t svr = cosmos_xapic_read(0xf0u);
-        cosmos_xapic_write(0xf0u, svr | 0x100u);
-        cosmos_xapic_write(0x80u, 0u); /* Accept all priority classes */
-    }
+    /* Record the selected AP-local spurious vector while interrupts remain
+     * disabled. APIC spurious interrupts require IRETQ, not EOI. Preserve
+     * the bootloader's vector when usable; avoid our F1/F2 test vectors. */
+    uint32_t svr = backend == 1u
+        ? (uint32_t)cosmos_read_msr(0x80fu)
+        : cosmos_xapic_read(0xf0u);
+    uint32_t spurious_vector = svr & 0xffu;
+    if (spurious_vector < 0x10u || spurious_vector == COSMOS_SMP_TEST_VECTOR
+        || spurious_vector == COSMOS_SMP_SOFT_VECTOR)
+        spurious_vector = 0xffu;
     uint16_t selector;
     __asm__ __volatile__("movw %%cs, %0" : "=r"(selector));
     for (uint32_t i = 0; i < 256; i++)
@@ -333,11 +342,27 @@ static void cosmos_arm_ap_ipi(uint32_t index)
                         (uintptr_t)cosmos_smp_ipi_handler, selector);
     cosmos_set_idt_gate(&s_ap_test_idt[index][COSMOS_SMP_SOFT_VECTOR],
                         (uintptr_t)cosmos_smp_softirq_handler, selector);
+    cosmos_set_idt_gate(&s_ap_test_idt[index][spurious_vector],
+                        (uintptr_t)cosmos_smp_ipi_spurious_handler, selector);
     struct cosmos_ipi_idtr idtr = {
         (uint16_t)(sizeof(s_ap_test_idt[index]) - 1u),
         (uint64_t)(uintptr_t)&s_ap_test_idt[index][0]
     };
-    __asm__ __volatile__("lidt %0" :: "m"(idtr) : "memory");
+    /* Install the complete IDT BEFORE enabling the local APIC or IF.
+     * Each AP touches its own APIC only; the BSP is not reconfigured. */
+    __asm__ __volatile__("cli; lidt %0" :: "m"(idtr) : "memory");
+    if (backend == 1u)
+    {
+        cosmos_write_msr(0x80fu, (uint64_t)((svr & ~0xffu)
+                        | spurious_vector | 0x100u));
+        cosmos_write_msr(0x808u, 0u); /* AP-local task priority */
+    }
+    else
+    {
+        cosmos_xapic_write(0xf0u, (svr & ~0xffu)
+                          | spurious_vector | 0x100u);
+        cosmos_xapic_write(0x80u, 0u);
+    }
     __atomic_store_n(&s_ipi_ready[index], 1u, __ATOMIC_RELEASE);
     __asm__ __volatile__("sti" ::: "memory");
 }
@@ -483,7 +508,7 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
         }
         else
         {
-            /* IDT and timer-based AP wakeup are not yet available. */
+            /* Mailbox remains polled: hardware IPI wakeup is diagnostic-only. */
             cosmos_pause();
         }
     }
@@ -858,9 +883,15 @@ uint64_t __cosmos_smp_ipi_send(uint32_t index)
         }
         /* Avoid colliding with an outstanding LAPIC command. */
         uint32_t tries = 1000000u;
-        while ((cosmos_xapic_read(0x300u) & (1u << 12)) != 0u && tries-- > 0u)
+        while (tries != 0u && (cosmos_xapic_read(0x300u) & (1u << 12)) != 0u)
+        {
+            --tries;
             __asm__ __volatile__("pause");
-        if (tries == 0u)
+        }
+        /* Always inspect hardware state after the bounded wait. A postfix
+         * decrement in the loop condition could wrap an unsigned counter to
+         * UINT32_MAX and mistakenly allow an IPI while ICR remained busy. */
+        if ((cosmos_xapic_read(0x300u) & (1u << 12)) != 0u)
         {
             __atomic_store_n(&s_ipi_pending_expected, received, __ATOMIC_RELEASE);
             cosmos_unlock_issue();

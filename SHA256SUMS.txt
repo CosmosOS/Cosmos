@@ -1,2 +1,2 @@
-c2b61a73434bc697942e2ddbfabbb1ce4ebb866bc7dc4fe563cf3b5b422ba8d2  examples/DevKernel/Commands/TestCommands.cs
-731744fd554c4e79b17bdb5f23c7cac378a938e4f5e6b7313bfe786137023af6  Docs/ReadMe/README-Cosmos-0-0-63.txt
+06fe16ba0edd82ae1f1272e8d84732601af625d4424ccfd26b0295095dc7e238  src/Cosmos.Kernel/Bootstrap/smp.c
+5def1b26ccbb38320a0c58ea7ca8708046dc76eb59c1f370c776ba523a715112  Docs/ReadMe/README-Cosmos-0-0-66.txt
