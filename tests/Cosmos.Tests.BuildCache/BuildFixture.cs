@@ -197,6 +197,85 @@ public class BuildFixture
         return Run(psi);
     }
 
+    /// <summary>
+    /// Run <c>dotnet build</c> from inside <paramref name="projectDir"/> with no
+    /// runtime identifier, which is what the Build command of Visual Studio
+    /// runs. Such a build publishes nowhere, so no publish folder is kept out
+    /// of the project's items on its account.
+    /// </summary>
+    public BuildResult DotnetBuild(string projectDir)
+    {
+        return Run(Dotnet(projectDir, "build", "-c", "Debug"));
+    }
+
+    /// <summary>
+    /// Build a library named <paramref name="assemblyName"/> from
+    /// <paramref name="source"/> in <paramref name="directory"/> and return the
+    /// path of its assembly: a stand-in for the assembly of that name another
+    /// release ships.
+    /// </summary>
+    public string BuildLibrary(string directory, string assemblyName, string source)
+    {
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, $"{assemblyName}.csproj"),
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(directory, "Library.cs"), source);
+
+        string outputDir = Path.Combine(directory, "out");
+        BuildResult result = Run(Dotnet(directory, "build", "-c", "Debug", "-o", outputDir));
+        string assembly = Path.Combine(outputDir, $"{assemblyName}.dll");
+        if (!result.Success || !File.Exists(assembly))
+        {
+            throw new InvalidOperationException($"The library {assemblyName} did not build:\n{result.Output}");
+        }
+
+        return assembly;
+    }
+
+    /// <summary>
+    /// The items named <paramref name="itemName"/> that the project in
+    /// <paramref name="projectDir"/> evaluates to, each by its include with
+    /// forward slashes: what the default globs and the project file make of
+    /// the folder before any target runs.
+    /// </summary>
+    public IReadOnlyList<string> EvaluateItems(string projectDir, string itemName)
+    {
+        string resultFile = Path.Combine(projectDir, $"{itemName}.items.json");
+        try
+        {
+            BuildResult result = Run(Dotnet(projectDir, "msbuild", $"-getItem:{itemName}", $"-getResultOutputFile:{resultFile}"));
+            if (!result.Success || !File.Exists(resultFile))
+            {
+                throw new InvalidOperationException($"The project in {projectDir} did not evaluate:\n{result.Output}");
+            }
+
+            JsonArray items = JsonNode.Parse(File.ReadAllText(resultFile))!["Items"]![itemName]!.AsArray();
+            return [.. items.Select(item => item!["Identity"]!.GetValue<string>().Replace('\\', '/'))];
+        }
+        finally
+        {
+            File.Delete(resultFile);
+        }
+    }
+
+    private static ProcessStartInfo Dotnet(string workingDirectory, params string[] arguments)
+    {
+        return new ProcessStartInfo("dotnet", arguments)
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+    }
+
     private static BuildResult Run(ProcessStartInfo psi)
     {
         // Ensure dotnet tools are on PATH
