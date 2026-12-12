@@ -58,6 +58,33 @@ public class NewCommand : AsyncCommand<NewSettings>
         };
     }
 
+    /// <summary>
+    /// The <c>dotnet new</c> that creates the kernel <paramref name="name"/>
+    /// from <paramref name="template"/> in <paramref name="outputDir"/>. The
+    /// arguments reach the process as a list, not as one joined string, so a
+    /// path that holds a space stays one argument.
+    /// </summary>
+    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir)
+    {
+        string[] args =
+        [
+            "new", template,
+            "-n", name,
+            "-o", outputDir
+            /*
+            "--TargetArch", settings.Arch,
+            "--EnableGraphics", settings.Graphics.ToString().ToLower()
+            */
+        ];
+
+        return new ProcessStartInfo("dotnet", args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+    }
+
     public override async Task<int> ExecuteAsync(CommandContext context, NewSettings settings)
     {
         string template = TemplateFor(settings.Language)
@@ -74,32 +101,13 @@ public class NewCommand : AsyncCommand<NewSettings>
         AnsiConsole.WriteLine();
 
         string outputDir = settings.Output ?? Path.Combine(Directory.GetCurrentDirectory(), settings.Name);
+        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir);
 
-        var args = new List<string>
-        {
-            "new", template,
-            "-n", settings.Name,
-            "-o", outputDir
-            /*
-            "--TargetArch", settings.Arch,
-            "--EnableGraphics", settings.Graphics.ToString().ToLower()
-            */
-        };
-
-        AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", args)}[/]");
+        AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", psi.ArgumentList)}[/]");
         AnsiConsole.WriteLine();
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = string.Join(" ", args),
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-
             using var process = Process.Start(psi);
             if (process == null)
             {

@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Diagnostics;
 using Cosmos.Tools.Commands;
 
 namespace Cosmos.Tests.Tools;
@@ -39,5 +40,18 @@ public class NewCommandTests
 
         Assert.True(settings.Validate().Successful);
         Assert.Equal("cosmos-kernel-csharp", NewCommand.TemplateFor(settings.Language));
+    }
+
+    [Fact]
+    public void CreateStartInfo_OutputWithASpace_StaysOneArgument()
+    {
+        string outputDir = Path.Combine("Better Project", "MyKernel");
+        string[] expected = ["new", "cosmos-kernel-csharp", "-n", "MyKernel", "-o", outputDir];
+
+        ProcessStartInfo startInfo = NewCommand.CreateStartInfo("cosmos-kernel-csharp", "MyKernel", outputDir);
+
+        Assert.Equal("dotnet", startInfo.FileName);
+        Assert.Equal(expected, startInfo.ArgumentList);
+        Assert.Empty(startInfo.Arguments);
     }
 }

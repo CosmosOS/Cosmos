@@ -1,5 +1,5 @@
 ---
-source_hash: 50ffdcc4a3dfed2ca6dd6d6c7ef48241b4e26579
+source_hash: 273b52839c16da9ea06f10e9c1a28656a43856e2
 ---
 <a id="overview"></a>
 
@@ -379,7 +379,7 @@ L'ordonnanceur est la source de vérité du GC pour les racines de pile ; l'hist
 - **Les threads en attente sont parcourus de façon conservatrice à partir de leur état sauvegardé.** Pour chaque thread qui ne s'exécute pas en ce moment, le GC lit le `ThreadContext` sauvegardé par `SchedulerThread.GetContext()` et traite les registres généraux sauvegardés comme des candidats racines (la zone SIMD et les drapeaux sont ignorés), puis parcourt chaque mot de la taille d'un pointeur, de `StackPointer` jusqu'au sommet de la pile. Le parcours précis des threads en attente nécessite le détournement d'adresse de retour, suivi dans l'issue [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385).
 - **Le thread déclencheur est parcouru de façon précise.** Le thread qui est entré dans `Collect` l'a atteint par une chaîne d'appels managés, si bien que sa pile est parcourue cadre par cadre à partir de GCInfo (voir [Parcours précis de la pile](garbage-collector-gcinfo.md)) ; l'ordonnanceur fournit les bornes de la pile.
 
-Le parcours conservateur explique aussi pourquoi `TryMarkRoot` valide de façon agressive : un mot de pile n'est un candidat que s'il pointe dans le tas du GC, et le pointeur `MethodTable` qui s'y trouve doit se situer hors du tas et au-dessus de `AddressSpace.KernelSpaceStart` (la moitié haute du noyau) avant d'être déréférencé.
+Le parcours conservateur explique aussi pourquoi `TryMarkRoot` valide de façon agressive : un mot de pile n'est un candidat que s'il pointe dans le tas du GC, et le pointeur `MethodTable` qui s'y trouve doit pointer dans l'image du noyau ou dans le tas non managé, les deux emplacements où une `MethodTable` peut se trouver (voir [MethodTable](garbage-collector.md#methodtable)), avant d'être déréférencé.
 
 Les collectes s'exécutent avec les interruptions désactivées sur le thread déclencheur, si bien qu'aucun tick, aucun changement de thread et aucun gestionnaire d'interruption ne peut modifier l'état des threads au milieu d'un parcours. La même discipline protège l'autre sens : comme `AllocObject` est lui aussi atomique vis-à-vis des interruptions, les gestionnaires d'interruption (le tick lui-même, les pilotes d'entrée) peuvent allouer.
 

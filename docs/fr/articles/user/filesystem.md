@@ -1,5 +1,5 @@
 ---
-source_hash: cd3e319754a359b511df8073aa553e62612229de
+source_hash: 4031737b5fa5e62f724dc7b247c4827ed3edc906
 ---
 <a id="file-system"></a>
 
@@ -76,7 +76,7 @@ Cet ordre a une conséquence à prévoir : un disque qui arrive plus tard prend 
 
 Les clés USB, ainsi que les disques virtio-blk derrière un emplacement de branchement à chaud PCI Express, peuvent être branchés et retirés pendant que le noyau tourne. Un disque branché est enregistré et analysé comme un disque trouvé au démarrage, sous le plus petit nom `usbN` ou `vblkN` libre.
 
-Un disque retiré quitte `Devices` et `Partitions`, et les montages faits dessus partent avec lui. Un montage fait avec la surcharge `Partition` de `TryMount` (montrée plus bas) est détaché sans être vidé sur le disque, puisque le disque ne peut plus prendre d'écriture : appelez donc `VfsManager.TryUnmount` avant de retirer un disque sur lequel vous avez écrit. Un montage fait à partir d'une chaîne source ne désigne aucun disque, si bien qu'il reste dans la table des montages. Dans les deux cas, un fichier encore ouvert sur le disque échoue à sa lecture ou à son écriture suivante avec l'`IOException` du pilote (`"USB device detached"` pour le pilote de stockage de masse USB, `"virtio-blk device detached"` pour le pilote virtio-blk, `"NVMe device detached"` pour le pilote NVMe), ou avec une `InvalidOperationException` une fois que le kit a libéré la mémoire du pilote.
+Un disque retiré quitte `Devices` et `Partitions`, et les montages faits dessus partent avec lui. Un montage fait avec la surcharge `Partition` de `TryMount` (montrée plus bas) est détaché sans être vidé sur le disque, puisque le disque ne peut plus prendre d'écriture : appelez donc `VfsManager.TryUnmount` avant de retirer un disque sur lequel vous avez écrit. Ces montages sont détachés avant que le disque ne quitte les deux listes : dès que `Devices` ne contient plus le disque, il n'en reste aucun dans `VfsManager.Mounts`. Un montage encore en train de se faire par cette surcharge quand le disque part ne peut pas lui survivre non plus : soit `TryMount` se termine avant et le montage est détaché avec les autres, soit il renvoie `false`. Un montage fait à partir d'une chaîne source ne désigne aucun disque, si bien qu'il reste dans la table des montages. Dans les deux cas, un fichier encore ouvert sur le disque échoue à sa lecture ou à son écriture suivante avec l'`IOException` du pilote (`"USB device detached"` pour le pilote de stockage de masse USB, `"virtio-blk device detached"` pour le pilote virtio-blk, `"NVMe device detached"` pour le pilote NVMe), ou avec une `InvalidOperationException` une fois que le kit a libéré la mémoire du pilote.
 
 Quand un disque arrive ou s'en va, un thread du kit de pilotes remplace les deux listes en entier : une liste que vous tenez ne change donc jamais sous vos yeux, mais relire la propriété peut en donner une plus récente. Lisez `Devices` ou `Partitions` une seule fois et indexez cette copie.
 
