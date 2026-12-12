@@ -289,19 +289,19 @@ public class BuildCommand : AsyncCommand<BuildSettings>
         return PlatformInfo.IsArm64 ? "arm64" : "x64";
     }
 
-    private static async Task<bool> BuildForArchitectureAsync(string projectFile, string projectDir, string arch, string config, bool verbose, bool json)
+    /// <summary>
+    /// The <c>dotnet publish</c> that builds <paramref name="projectFile"/> for
+    /// <paramref name="arch"/> into <paramref name="outputDir"/>. The arguments
+    /// reach the process as a list, not as one joined string, so a path that
+    /// holds a space stays one argument.
+    /// </summary>
+    internal static ProcessStartInfo CreatePublishStartInfo(string projectFile, string outputDir, string arch, string config, bool verbose)
     {
-        if (!json)
-        {
-            AnsiConsole.Markup($"  Building for [blue]{arch}[/]... ");
-        }
-
         string runtimeId = arch == "arm64" ? "linux-arm64" : "linux-x64";
         string defineConstants = arch == "arm64" ? "ARCH_ARM64" : "ARCH_X64";
-        string outputDir = Path.Combine(projectDir, $"output-{arch}");
 
-        string[] args = new[]
-        {
+        string[] args =
+        [
             "publish",
             projectFile,
             "-c", config,
@@ -310,19 +310,29 @@ public class BuildCommand : AsyncCommand<BuildSettings>
             $"-p:CosmosArch={arch}",
             "-o", outputDir,
             verbose ? "--verbosity:normal" : "--verbosity:minimal"
+        ];
+
+        return new ProcessStartInfo("dotnet", args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Environment.CurrentDirectory
         };
+    }
+
+    private static async Task<bool> BuildForArchitectureAsync(string projectFile, string projectDir, string arch, string config, bool verbose, bool json)
+    {
+        if (!json)
+        {
+            AnsiConsole.Markup($"  Building for [blue]{arch}[/]... ");
+        }
+
+        string outputDir = Path.Combine(projectDir, $"output-{arch}");
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = string.Join(" ", args),
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WorkingDirectory = Environment.CurrentDirectory
-            };
+            ProcessStartInfo psi = CreatePublishStartInfo(projectFile, outputDir, arch, config, verbose);
 
             using var process = Process.Start(psi);
             if (process == null)

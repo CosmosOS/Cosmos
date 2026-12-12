@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json.Nodes;
 
 namespace Cosmos.Tests.BuildCache;
 
@@ -18,6 +19,29 @@ public class BuildFixture
     private static readonly string CosmosVersion = typeof(BuildFixture).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>()
         .First(a => a.Key == "CosmosVersion").Value!;
+
+    // The name the kernel templates carry, which `dotnet new` replaces with the project's.
+    private const string TemplateKernelName = "KernelName";
+
+    // Where `dotnet tool install -g` puts cosmos and cosmos.patcher.
+    private static readonly string s_toolsDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools");
+
+    // How long a build and its output may take before its test fails.
+    private static readonly TimeSpan s_buildTimeout = TimeSpan.FromMinutes(5);
+
+    // What `dotnet test` hands down to the processes a test starts: the MSBuild
+    // paths of its own SDK, and a switch that makes the processes MSBuild
+    // starts share the build's output. A build that carries them keeps its
+    // output open as long as one of those processes lives, and mixes two SDKs
+    // when it selects another one than the test run's. A build from a terminal
+    // has none of them.
+    private static readonly string[] s_testRunVariables =
+    [
+        "MSBuildSDKsPath",
+        "MSBuildExtensionsPath",
+        "MSBUILDENSURESTDOUTFORTASKPROCESSES"
+    ];
 
     public string RootDir { get; }
     public string ObjDir { get; }
@@ -102,12 +126,89 @@ public class BuildFixture
             CreateNoWindow = true
         };
 
+        return Run(psi);
+    }
+
+    /// <summary>
+    /// Write a kernel named <paramref name="name"/> into <paramref name="projectDir"/>
+    /// from the files of the <c>cosmos-kernel-csharp</c> template, the way
+    /// <c>dotnet new</c> does: the template's name replaced and the package
+    /// version filled in. No template has to be installed for it.
+    /// </summary>
+    public void CreateTemplateKernel(string projectDir, string name)
+    {
+        string templatesDir = Path.Combine(RootDir, "src", "Cosmos.Build.Templates", "templates");
+        string[] folders = ["common", "cosmos-kernel-csharp"];
+        foreach (string folder in folders)
+        {
+            string sourceDir = Path.Combine(templatesDir, folder);
+            foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+            {
+                string relativePath = Path.GetRelativePath(sourceDir, file);
+                if (relativePath.StartsWith(".template.config", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string target = Path.Combine(projectDir, relativePath.Replace(TemplateKernelName, name));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, File.ReadAllText(file)
+                    .Replace(TemplateKernelName, name)
+                    .Replace("@CosmosPackageVersion@", CosmosVersion));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Write a <c>global.json</c> into <paramref name="directory"/> that selects
+    /// the SDK the repository builds with, for a kernel created outside of it.
+    /// Without one such a kernel is built by the newest SDK of the machine,
+    /// which the repository's own pin keeps away from every other build.
+    /// </summary>
+    public void PinRepositorySdk(string directory)
+    {
+        JsonNode sdk = JsonNode.Parse(File.ReadAllText(Path.Combine(RootDir, "global.json")))!["sdk"]!;
+        JsonObject pin = new() { ["sdk"] = sdk.DeepClone() };
+
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "global.json"), pin.ToJsonString());
+    }
+
+    /// <summary>
+    /// Run <c>cosmos build</c> from inside <paramref name="projectDir"/>, as a
+    /// user does from a terminal, with <paramref name="packagesDir"/> as the
+    /// NuGet package folder (<c>NUGET_PACKAGES</c>): the folder the SDK, the
+    /// assembly sources, the C headers and the linker script are read from,
+    /// which sits under the user profile by default.
+    /// </summary>
+    public BuildResult CosmosBuild(string projectDir, string packagesDir)
+    {
+        string installedTool = Path.Combine(s_toolsDir, "cosmos");
+        ProcessStartInfo psi = new(File.Exists(installedTool) ? installedTool : "cosmos", ["build", "-a", Arch])
+        {
+            WorkingDirectory = projectDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        psi.Environment["NUGET_PACKAGES"] = packagesDir;
+
+        return Run(psi);
+    }
+
+    private static BuildResult Run(ProcessStartInfo psi)
+    {
         // Ensure dotnet tools are on PATH
         string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        string toolsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools");
-        if (!path.Contains(toolsDir))
+        if (!path.Contains(s_toolsDir))
         {
-            psi.Environment["PATH"] = $"{toolsDir}:{path}";
+            psi.Environment["PATH"] = $"{s_toolsDir}:{path}";
+        }
+
+        foreach (string variable in s_testRunVariables)
+        {
+            psi.Environment.Remove(variable);
         }
 
         using Process process = Process.Start(psi)!;
@@ -115,7 +216,14 @@ public class BuildFixture
         // Read stdout/stderr concurrently to avoid deadlocks
         Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
         Task<string> stderrTask = process.StandardError.ReadToEndAsync();
-        process.WaitForExit((int)TimeSpan.FromMinutes(5).TotalMilliseconds);
+        if (!Task.WhenAll(stdoutTask, stderrTask, process.WaitForExitAsync()).Wait(s_buildTimeout))
+        {
+            // A build that does not come back, or whose output a process it
+            // left behind keeps open, fails its test here instead of holding
+            // the run.
+            process.Kill(entireProcessTree: true);
+            return new BuildResult(false, $"The build or its output did not end within {s_buildTimeout.TotalMinutes} minutes and was stopped.", string.Empty);
+        }
 
         string stdout = stdoutTask.GetAwaiter().GetResult();
         string stderr = stderrTask.GetAwaiter().GetResult();
