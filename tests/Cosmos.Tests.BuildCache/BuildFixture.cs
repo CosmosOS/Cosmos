@@ -19,6 +19,13 @@ public class BuildFixture
         .GetCustomAttributes<AssemblyMetadataAttribute>()
         .First(a => a.Key == "CosmosVersion").Value!;
 
+    // The name the kernel templates carry, which `dotnet new` replaces with the project's.
+    private const string TemplateKernelName = "KernelName";
+
+    // Where `dotnet tool install -g` puts cosmos and cosmos.patcher.
+    private static readonly string s_toolsDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools");
+
     public string RootDir { get; }
     public string ObjDir { get; }
     public string OutputDir { get; }
@@ -102,12 +109,69 @@ public class BuildFixture
             CreateNoWindow = true
         };
 
+        return Run(psi);
+    }
+
+    /// <summary>
+    /// Write a kernel named <paramref name="name"/> into <paramref name="projectDir"/>
+    /// from the files of the <c>cosmos-kernel-csharp</c> template, the way
+    /// <c>dotnet new</c> does: the template's name replaced and the package
+    /// version filled in. No template has to be installed for it.
+    /// </summary>
+    public void CreateTemplateKernel(string projectDir, string name)
+    {
+        string templatesDir = Path.Combine(RootDir, "src", "Cosmos.Build.Templates", "templates");
+        string[] folders = ["common", "cosmos-kernel-csharp"];
+        foreach (string folder in folders)
+        {
+            string sourceDir = Path.Combine(templatesDir, folder);
+            foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+            {
+                string relativePath = Path.GetRelativePath(sourceDir, file);
+                if (relativePath.StartsWith(".template.config", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string target = Path.Combine(projectDir, relativePath.Replace(TemplateKernelName, name));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, File.ReadAllText(file)
+                    .Replace(TemplateKernelName, name)
+                    .Replace("@CosmosPackageVersion@", CosmosVersion));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Run <c>cosmos build</c> from inside <paramref name="projectDir"/>, as a
+    /// user does from a terminal, with <paramref name="packagesDir"/> as the
+    /// NuGet package folder (<c>NUGET_PACKAGES</c>): the folder the SDK, the
+    /// assembly sources, the C headers and the linker script are read from,
+    /// which sits under the user profile by default.
+    /// </summary>
+    public BuildResult CosmosBuild(string projectDir, string packagesDir)
+    {
+        string installedTool = Path.Combine(s_toolsDir, "cosmos");
+        ProcessStartInfo psi = new(File.Exists(installedTool) ? installedTool : "cosmos", ["build", "-a", Arch])
+        {
+            WorkingDirectory = projectDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        psi.Environment["NUGET_PACKAGES"] = packagesDir;
+
+        return Run(psi);
+    }
+
+    private static BuildResult Run(ProcessStartInfo psi)
+    {
         // Ensure dotnet tools are on PATH
         string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        string toolsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools");
-        if (!path.Contains(toolsDir))
+        if (!path.Contains(s_toolsDir))
         {
-            psi.Environment["PATH"] = $"{toolsDir}:{path}";
+            psi.Environment["PATH"] = $"{s_toolsDir}:{path}";
         }
 
         using Process process = Process.Start(psi)!;
