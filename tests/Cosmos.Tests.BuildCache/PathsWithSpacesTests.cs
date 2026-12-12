@@ -31,6 +31,7 @@ public class PathsWithSpacesTests : IClassFixture<BuildFixture>
 
         try
         {
+            _fixture.PinRepositorySdk(root);
             _fixture.CreateTemplateKernel(projectDir, "SpaceKernel");
 
             BuildResult result = _fixture.CosmosBuild(projectDir, packagesDir);
