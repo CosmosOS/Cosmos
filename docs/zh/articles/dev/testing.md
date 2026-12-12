@@ -1,5 +1,5 @@
 ---
-source_hash: dbd89e6da371d74a2a6150940aa76a326c1c2c29
+source_hash: 4b9c4edc06ac2dc9aaf49bbbc1c04c3da9d7a043
 ---
 <a id="testing"></a>
 
@@ -93,7 +93,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 |-------|-------|-------------|
 | **HelloWorld** | 3 | 基本算术、布尔逻辑、整数比较 |
 | **Memory** | 74 | 装箱/拆箱、结构体相等性、内存分配、集合、内存复制、地址转换 |
-| **Drivers** | 每个单元格（cell）63 个 | 合成总线上的驱动工具包：清单、仲裁、发布、中断、延迟工作、拆除、子节点、到达显示设备管理器的显示设备、到达存储管理器的块设备；在 x64 上，q35 默认网卡上的 PCI 主机和 E1000E 驱动程序；在 usb-kbd 单元格上，启动时插入的 usb-kbd 上的 xHCI 驱动程序和 USB 键盘驱动程序，该键盘先被套件自己的驱动程序拒绝，再通过 QMP 注入一个按键，然后被拔出并重新插入；在 usb-kbd-ehci、usb-kbd-ohci、usb-kbd-ehci-ohci 和 usb-kbd-ohci-hub 单元格上，同一键盘上的 EHCI 和 OHCI 驱动程序以及 USB 键盘驱动程序，键盘分别位于 usb-ehci 上、pci-ohci 上、把全速键盘交给其 pci-ohci 伴随控制器的 ICH9 EHCI 上，以及 pci-ohci 上的 usb-hub 之后；在 usb-mouse 单元格上，启动时插入的 usb-mouse 上的 USB 鼠标驱动程序，并通过 QMP 注入指针事件；在 x64 上，q35 内置控制器上的 8042 驱动程序以及 PS/2 键盘和鼠标驱动程序，并通过 QMP 注入一个按键和指针事件；在 virtio-blk-pci 和 virtio-blk-mmio 单元格上，单元格磁盘上的 virtio-blk 驱动程序；在 virtio-blk-pci 上，磁盘所在端口上的 PCI Express 根端口驱动程序，并将磁盘拔出后重新插入 |
+| **Drivers** | 每个单元格（cell）65 个 | 合成总线上的驱动工具包：清单、仲裁、发布、中断、延迟工作、拆除、子节点、到达显示设备管理器的显示设备、到达存储管理器并在被撤回时带走其挂载的块设备；在 x64 上，q35 默认网卡上的 PCI 主机和 E1000E 驱动程序；在 usb-kbd 单元格上，启动时插入的 usb-kbd 上的 xHCI 驱动程序和 USB 键盘驱动程序，该键盘先被套件自己的驱动程序拒绝，再通过 QMP 注入一个按键，然后被拔出并重新插入；在 usb-kbd-ehci、usb-kbd-ohci、usb-kbd-ehci-ohci 和 usb-kbd-ohci-hub 单元格上，同一键盘上的 EHCI 和 OHCI 驱动程序以及 USB 键盘驱动程序，键盘分别位于 usb-ehci 上、pci-ohci 上、把全速键盘交给其 pci-ohci 伴随控制器的 ICH9 EHCI 上，以及 pci-ohci 上的 usb-hub 之后；在 usb-mouse 单元格上，启动时插入的 usb-mouse 上的 USB 鼠标驱动程序，并通过 QMP 注入指针事件；在 x64 上，q35 内置控制器上的 8042 驱动程序以及 PS/2 键盘和鼠标驱动程序，并通过 QMP 注入一个按键和指针事件；在 virtio-blk-pci 和 virtio-blk-mmio 单元格上，单元格磁盘上的 virtio-blk 驱动程序；在 virtio-blk-pci 上，磁盘所在端口上的 PCI Express 根端口驱动程序，并将磁盘拔出后重新插入 |
 | **Pci** | 8 | 驱动工具包的 PCI 主机节点、其配置机制及其发布的功能节点，通过 `DriverDiagnostics`、主机的 `PciHostAccess` 和节点的 `PciAccess` 读取，并与对主机各总线的原始扫描结果比对 |
 | **Virtio** | 每个单元格 14 个 | 驱动工具包之上的 virtio 驱动程序，覆盖两种传输方式以及关闭 ACPI 的情况：已绑定的网络、输入和块节点，被消费的接口及其每个单元格的链路、MAC 地址和中断模式，已注册的磁盘，以及由其传输驱动程序绑定的 PCI 功能或 MMIO 插槽 |
 | **Graphic** | 25 | 每个单元格上的 2D 画布、字体和图像；每个单元格的显示设备管理器和主显示设备；virtio-gpu 单元格上的 virtio-gpu 显示驱动程序；vmware-svga 上通过能力接口（facet）访问的 VMware SVGA II 适配器及其 SVGA3D FIFO 指令流测试 |
@@ -191,8 +191,10 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 **显示设备（1 个测试）：**
 - `Publish_Display_ReachesDisplayManager`：库中的 `DisplayDriver` 发布一个 `DisplayState`，即一个处于固定 64x32 模式、没有帧缓冲区的显示设备；`DisplayManager.Count` 增加 1，可在 `DriverDiagnostics` 中通过节点路径找到该显示设备且 `IsConsumed` 成立，它报告驱动程序的模式，是主显示设备（驱动程序的显示设备优先于固件的显示设备），并以能力接口的形式提供该状态，但不提供 `IDisplayModes`；撤回之后，它已离开管理器和已发布列表，不再有能力接口，主显示设备重新变为固件显示设备，或者不存在主显示设备
 
-**块设备（1 个测试）：**
+**块设备（3 个测试）：**
 - `Publish_Block_ReachesStorageManager`：库中的 `BlockDriver` 发布一个 `BlockState`，即一个基于字节数组、名为 `synthetic-block` 的 64 块空白磁盘；`StorageManager.DeviceCount` 增加 1，`Devices` 包含该状态，`GetPartitions` 在其上找不到任何分区，在没有注册其他设备时它就是主设备，`DriverDiagnostics` 在其节点下把它列为已被消费、未被撤销、由驱动程序命名的块设备；撤回之后，计数、列表和主设备都恢复原状，已发布的条目消失，驱动程序记录了一次探测和一次分离。UART 输出 `[StorageManager] synthetic-block registered by BlockDriver (primary)` 和 `[StorageManager] synthetic-block unregistered (no primary)`，这些内容从日志中读取，不做断言
+- `Retract_Block_DetachesMountBeforeUnlisting`：该测试发布合成磁盘，把它格式化为一个不带分区表的 FAT 卷，让 `StorageManager.RescanPartitions` 找到覆盖整个磁盘的那个分区，并把该分区挂载到 `/synthetic`。随后它设置该状态的 `NameRead` 钩子并撤回节点。存储管理器为输出 `unregistered` 这一行而读取磁盘的名称，因此钩子在拆除过程中运行于工具包的工作线程上：每当它发现磁盘已不在 `StorageManager.Devices` 中，就把这次读取计数，并记录 `VfsManager.Mounts` 是否仍包含该挂载。该测试断言钩子至少有一次看到磁盘不在列表中，且从未同时看到挂载仍然存在，然后断言挂载和分区都已消失
+- `Retract_Block_RefusesMountInProgress`：一块以同样方式发布并格式化、但未挂载的磁盘。该状态的 `BlockRead` 钩子在第一次读取时撤回节点，并在拆除结束后返回；这次读取是 FAT 驱动程序在 `VfsManager.TryMount` 内部对引导扇区的读取，发生在 VFS 确认分区已注册之后、加入挂载之前。该测试断言这次读取确实发生、磁盘已离开 `Devices`、`TryMount` 返回了 `false`，并且 `/synthetic` 上没有挂载
 
 **撤回（3 个测试）：**
 - `Retract_DetachOrderAndAccounting`, `Retract_DriverThreadExited`, `Retract_SinkReportDiscarded`

@@ -1,5 +1,5 @@
 ---
-source_hash: cd3e319754a359b511df8073aa553e62612229de
+source_hash: 4031737b5fa5e62f724dc7b247c4827ed3edc906
 ---
 <a id="file-system"></a>
 
@@ -76,7 +76,7 @@ $ cosmos run --disk disk.img --disk stick.img,usb
 
 U 盘，以及位于 PCI Express 热插拔插槽之后的 virtio-blk 磁盘，可以在内核运行时插入和拔出。插入的磁盘会像启动时找到的磁盘一样被注册和扫描，名称取空闲的编号最小的 `usbN` 或 `vblkN`。
 
-拔出的磁盘会离开 `Devices` 和 `Partitions`，它上面的挂载也随之而去。通过 `TryMount` 的 `Partition` 重载（见下文）建立的挂载会在不刷新的情况下被分离，因为磁盘已无法再接受写入，所以在拔出写入过的磁盘之前，请先调用 `VfsManager.TryUnmount`。由源字符串建立的挂载并不指向任何磁盘，因此它会留在挂载表中。无论哪种情况，仍在该磁盘上打开的文件都会在下一次读写时失败，抛出驱动程序的 `IOException`（USB 大容量存储驱动程序抛出 `"USB device detached"`，virtio-blk 驱动程序抛出 `"virtio-blk device detached"`，NVMe 驱动程序抛出 `"NVMe device detached"`），或者在工具包释放了驱动程序的内存之后抛出 `InvalidOperationException`。
+拔出的磁盘会离开 `Devices` 和 `Partitions`，它上面的挂载也随之而去。通过 `TryMount` 的 `Partition` 重载（见下文）建立的挂载会在不刷新的情况下被分离，因为磁盘已无法再接受写入，所以在拔出写入过的磁盘之前，请先调用 `VfsManager.TryUnmount`。这些挂载会在磁盘离开这两个列表之前被分离，因此一旦 `Devices` 中不再有该磁盘，`VfsManager.Mounts` 中也就不再有其中任何一个。磁盘离开时仍在通过该重载建立的挂载，同样不会比磁盘存留得更久：`TryMount` 要么先完成，该挂载随其他挂载一起被分离，要么返回 `false`。由源字符串建立的挂载并不指向任何磁盘，因此它会留在挂载表中。无论哪种情况，仍在该磁盘上打开的文件都会在下一次读写时失败，抛出驱动程序的 `IOException`（USB 大容量存储驱动程序抛出 `"USB device detached"`，virtio-blk 驱动程序抛出 `"virtio-blk device detached"`，NVMe 驱动程序抛出 `"NVMe device detached"`），或者在工具包释放了驱动程序的内存之后抛出 `InvalidOperationException`。
 
 磁盘接入或移除时，驱动工具包的一个线程会整体替换这两个列表，因此你持有的列表永远不会在你手中发生变化，但再次读取该属性可能得到一个更新的列表。请只读取一次 `Devices` 或 `Partitions`，然后对这份副本进行索引。
 
