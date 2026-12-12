@@ -1,6 +1,22 @@
 <Project>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" Condition="'$(_ImportMicrosoftNETSdkFromCosmosSdk)' == 'true'" />
 
+  <!-- The folders a kernel is published into are no items of its project.
+       `cosmos build`, the tasks of the kernel templates and the IDE extensions
+       publish into output-<arch>/ inside the project folder. The .NET SDK keeps
+       bin/, obj/ and the publish folder of the build in progress out of the
+       default items, and no other: the folder of the other architecture, and
+       both of them in a build that publishes nowhere (`dotnet build`, the Build
+       command of Visual Studio), were items of the project. MSBuild resolves a
+       reference among the project's items before it reads the path the kernel
+       packages give, so a kernel moved to a newer Cosmos release was compiled
+       against the assemblies the older one had published (issue #3427).
+       Appended here, after the project's own properties, so a project that
+       sets DefaultItemExcludes keeps the two folders out all the same. -->
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);output-x64/**;output-arm64/**</DefaultItemExcludes>
+  </PropertyGroup>
+
   <!-- Feature hierarchy: cascade disabled states downward.
        Evaluated after the user's project properties, so user overrides are respected.
        MSBuild evaluates items (RuntimeHostConfigurationOption) after all properties,
