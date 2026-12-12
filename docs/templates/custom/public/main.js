@@ -1,3 +1,5 @@
+import { initReader } from './reader.js';
+
 // Swap the diagram SVGs with their baked dark variants when the site theme is
 // dark. The SVGs also carry a prefers-color-scheme media query for renderers
 // we don't control (github.com), but browsers that pin the media query to
@@ -293,5 +295,11 @@ export default {
         initLanguageSelector();
         initVersionSelector();
         resetSelectsOnRestore();
+        // The audio files of every language sit under audio/, at the root of
+        // the English site of the same version: where docs-audio.py puts them.
+        initReader({
+            lang: currentLanguage.lang,
+            audioRoot: new URL(`audio/${currentLanguage.folder || 'en'}/`, locate().englishRoot),
+        });
     }
 }
