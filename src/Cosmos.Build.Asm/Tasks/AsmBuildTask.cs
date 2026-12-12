@@ -32,8 +32,8 @@ public sealed class AsmBuildTask : ToolTask
 
         StringBuilder sb = new();
         sb.Append($" --target={triple} -c ");
-        sb.Append($" -o {Path.Combine(OutputPath!, FileName!)} ");
-        sb.Append($" {FilePath} ");
+        sb.Append($" -o \"{Path.Combine(OutputPath!, FileName!)}\" ");
+        sb.Append($" \"{FilePath}\" ");
         return sb.ToString();
     }
 

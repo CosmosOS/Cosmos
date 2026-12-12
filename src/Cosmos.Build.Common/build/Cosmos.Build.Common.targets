@@ -88,17 +88,17 @@
     <ItemGroup>
       <!-- Arguments for ld.lld -->
       <!-- Priority: User project -> Framework architecture-specific -> Framework fallback -->
-      <LinkerArgs Include="-T $(UserLinkerScript)" Condition="Exists('$(UserLinkerScript)')"/>
-      <LinkerArgs Include="-T $(FrameworkLinkerScript)" Condition="!Exists('$(UserLinkerScript)') AND Exists('$(FrameworkLinkerScript)')"/>
-      <LinkerArgs Include="-T $(UserFallbackLinkerScript)" Condition="!Exists('$(UserLinkerScript)') AND !Exists('$(FrameworkLinkerScript)') AND Exists('$(UserFallbackLinkerScript)')"/>
-      <LinkerArgs Include="-T $(FallbackLinkerScript)" Condition="!Exists('$(UserLinkerScript)') AND !Exists('$(FrameworkLinkerScript)') AND !Exists('$(UserFallbackLinkerScript)') AND Exists('$(FallbackLinkerScript)')"/>
+      <LinkerArgs Include="-T &quot;$(UserLinkerScript)&quot;" Condition="Exists('$(UserLinkerScript)')"/>
+      <LinkerArgs Include="-T &quot;$(FrameworkLinkerScript)&quot;" Condition="!Exists('$(UserLinkerScript)') AND Exists('$(FrameworkLinkerScript)')"/>
+      <LinkerArgs Include="-T &quot;$(UserFallbackLinkerScript)&quot;" Condition="!Exists('$(UserLinkerScript)') AND !Exists('$(FrameworkLinkerScript)') AND Exists('$(UserFallbackLinkerScript)')"/>
+      <LinkerArgs Include="-T &quot;$(FallbackLinkerScript)&quot;" Condition="!Exists('$(UserLinkerScript)') AND !Exists('$(FrameworkLinkerScript)') AND !Exists('$(UserFallbackLinkerScript)') AND Exists('$(FallbackLinkerScript)')"/>
       <LinkerArgs Include="-m $(CosmosLinkerEmulation)"/>
       <LinkerArgs Include="-nostdlib"/>
       <LinkerArgs Include="-static"/>
       <LinkerArgs Include="-z max-page-size=0x1000"/>
-      <LinkerArgs Include="%(ManagedBinary.OutputFile)"/>
-      <LinkerArgs Include="@(ObjFiles->'%(FullPath)')"/>
-      <LinkerArgs Include="-o $(ElfBinary)"/>
+      <LinkerArgs Include="@(ManagedBinary->'&quot;%(OutputFile)&quot;')"/>
+      <LinkerArgs Include="@(ObjFiles->'&quot;%(FullPath)&quot;')"/>
+      <LinkerArgs Include="-o &quot;$(ElfBinary)&quot;"/>
       <LinkerArgs Include="--error-limit=0"/>
       <LinkerArgs Condition="$(ExportsFile) != ''" Include="--version-script &quot;$(ExportsFile)&quot;"/>
     </ItemGroup>
@@ -248,8 +248,8 @@
       <XorrisoArgs Include="--efi-boot boot/limine/limine-uefi-cd.bin"/>
       <XorrisoArgs Include="-efi-boot-part"/>
       <XorrisoArgs Include="--efi-boot-image"/>
-      <XorrisoArgs Include="--protective-msdos-label $(FinalIsoRoot)"/>
-      <XorrisoArgs Include="-o $(IsoOutput)"/>
+      <XorrisoArgs Include="--protective-msdos-label &quot;$(FinalIsoRoot)&quot;"/>
+      <XorrisoArgs Include="-o &quot;$(IsoOutput)&quot;"/>
     </ItemGroup>
 
     <!-- Create Output Dir -->
