@@ -12,7 +12,9 @@ namespace Cosmos.Kernel.Tests.Drivers.Library;
 /// in a byte array. A blank disk carries no partition table and no boot
 /// sector, so the storage manager's scan finds nothing on it. The test
 /// reads the state back through the node's binding and the ring's storage
-/// manager. Written over the public seam only.
+/// manager, and sets <see cref="NameRead"/> or <see cref="BlockRead"/> to
+/// run its own code from inside a step of the ring. Written over the
+/// public seam only.
 /// </summary>
 public sealed class BlockState : IBlockDevice
 {
@@ -36,8 +38,35 @@ public sealed class BlockState : IBlockDevice
         _binding = binding;
     }
 
-    /// <inheritdoc/>
-    public string Name => DeviceName;
+    /// <summary>
+    /// The name the device is published under. Runs <see cref="NameRead"/>
+    /// first when a test set it.
+    /// </summary>
+    public string Name
+    {
+        get
+        {
+            NameRead?.Invoke();
+            return DeviceName;
+        }
+    }
+
+    /// <summary>
+    /// Run on every read of <see cref="Name"/>, when set. The ring reads the
+    /// name while it handles the disk (the storage manager's unregistered
+    /// line carries it), so a test looks at the ring's tables from inside
+    /// that step through this. Runs in the reader's context, the kit worker
+    /// for that line. The ring may read the name anywhere, so the hook only
+    /// reads and counts: it does not allocate or wait.
+    /// </summary>
+    public Action? NameRead { get; set; }
+
+    /// <summary>
+    /// Run at the start of every <see cref="ReadBlock"/>, when set, before
+    /// the blocks are copied: a test's way to act while a reader, a mount
+    /// for one, is in the middle of its I/O. Runs in the reader's context.
+    /// </summary>
+    public Action? BlockRead { get; set; }
 
     /// <inheritdoc/>
     public ulong BlockSize => DeviceBlockSize;
@@ -51,13 +80,14 @@ public sealed class BlockState : IBlockDevice
     /// <summary>How many times <see cref="Flush"/> was called.</summary>
     public int FlushCount => _flushCount;
 
-    /// <summary>Copies blocks out of the store. Any context.</summary>
+    /// <summary>Copies blocks out of the store, after <see cref="BlockRead"/> when a test set it. Any context.</summary>
     /// <param name="blockNo">The first block.</param>
     /// <param name="blockCount">How many blocks.</param>
     /// <param name="data">Where they go; at least <paramref name="blockCount"/> blocks long.</param>
     /// <exception cref="ArgumentOutOfRangeException">The range runs past the end of the disk, or <paramref name="data"/> is too short.</exception>
     public void ReadBlock(ulong blockNo, ulong blockCount, Span<byte> data)
     {
+        BlockRead?.Invoke();
         int offset = CheckRange(blockNo, blockCount, data.Length);
         int length = (int)blockCount * DeviceBlockSize;
         _store.AsSpan(offset, length).CopyTo(data);
