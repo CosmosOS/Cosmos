@@ -239,17 +239,28 @@ public class BuildFixture
     }
 
     /// <summary>
-    /// The items named <paramref name="itemName"/> that the project in
-    /// <paramref name="projectDir"/> evaluates to, each by its include with
-    /// forward slashes: what the default globs and the project file make of
-    /// the folder before any target runs.
+    /// Restore the project in <paramref name="projectDir"/> with
+    /// <paramref name="arguments"/> on the command line. An evaluation reads
+    /// the props files of the project's packages only once it is restored.
     /// </summary>
-    public IReadOnlyList<string> EvaluateItems(string projectDir, string itemName)
+    public BuildResult Restore(string projectDir, params string[] arguments)
+    {
+        return Run(Dotnet(projectDir, ["restore", .. arguments]));
+    }
+
+    /// <summary>
+    /// The items named <paramref name="itemName"/> that the project in
+    /// <paramref name="projectDir"/> evaluates to with
+    /// <paramref name="arguments"/> on the command line, each by its include
+    /// with forward slashes: what the default globs and the project file make
+    /// of the folder before any target runs.
+    /// </summary>
+    public IReadOnlyList<string> EvaluateItems(string projectDir, string itemName, params string[] arguments)
     {
         string resultFile = Path.Combine(projectDir, $"{itemName}.items.json");
         try
         {
-            BuildResult result = Run(Dotnet(projectDir, "msbuild", $"-getItem:{itemName}", $"-getResultOutputFile:{resultFile}"));
+            BuildResult result = Run(Dotnet(projectDir, ["msbuild", $"-getItem:{itemName}", $"-getResultOutputFile:{resultFile}", .. arguments]));
             if (!result.Success || !File.Exists(resultFile))
             {
                 throw new InvalidOperationException($"The project in {projectDir} did not evaluate:\n{result.Output}");
@@ -257,6 +268,31 @@ public class BuildFixture
 
             JsonArray items = JsonNode.Parse(File.ReadAllText(resultFile))!["Items"]![itemName]!.AsArray();
             return [.. items.Select(item => item!["Identity"]!.GetValue<string>().Replace('\\', '/'))];
+        }
+        finally
+        {
+            File.Delete(resultFile);
+        }
+    }
+
+    /// <summary>
+    /// The value the property <paramref name="propertyName"/> has once the
+    /// project in <paramref name="projectDir"/> is evaluated with
+    /// <paramref name="arguments"/> on the command line: what the SDKs and the
+    /// project file make of it before any target runs.
+    /// </summary>
+    public string EvaluateProperty(string projectDir, string propertyName, params string[] arguments)
+    {
+        string resultFile = Path.Combine(projectDir, $"{propertyName}.property.txt");
+        try
+        {
+            BuildResult result = Run(Dotnet(projectDir, ["msbuild", $"-getProperty:{propertyName}", $"-getResultOutputFile:{resultFile}", .. arguments]));
+            if (!result.Success || !File.Exists(resultFile))
+            {
+                throw new InvalidOperationException($"The project in {projectDir} did not evaluate:\n{result.Output}");
+            }
+
+            return File.ReadAllText(resultFile).Trim();
         }
         finally
         {
