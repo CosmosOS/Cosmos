@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dotnet-version: [ 10.0.x ]
+        dotnet-version: [ 11.0.x ]
         arch: [ x64, arm64 ]
 
     steps:
