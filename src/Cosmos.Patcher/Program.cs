@@ -10,4 +10,5 @@ app.Configure(config =>
     config.AddCommand<InstrumentCoverageCommand>("instrument-coverage");
 });
 
-app.Run(args);
+// The exit code is the command's, so that a build can tell a failed run.
+return app.Run(args);
