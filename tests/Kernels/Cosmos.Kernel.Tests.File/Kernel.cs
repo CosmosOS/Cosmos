@@ -7,6 +7,8 @@ namespace Cosmos.Kernel.Tests.File;
 // binds to Cosmos.Kernel.System.
 using global::System;
 using global::System.IO;
+using global::System.IO.Compression;
+using global::System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
 using Cosmos.Kernel.System.FileSystem.Fat;
@@ -18,13 +20,15 @@ using TR = Cosmos.TestRunner.Framework.TestRunner;
 /// Exercises .NET's own System.IO surface (File, Directory, FileStream,
 /// StreamReader/Writer, FileInfo/DirectoryInfo, Path, current directory) on
 /// top of the VFS: the BCL code runs unmodified and reaches the FAT driver
-/// through the Interop.Sys plugs in Cosmos.Kernel.Plugs.
+/// through the Interop.Sys plugs in Cosmos.Kernel.Plugs. The compressed
+/// streams of System.IO.Compression run the same way, over the Interop.ZLib
+/// plug.
 /// </summary>
 public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 39;
+    private const ushort ExpectedTestCount = 46;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -499,6 +503,85 @@ public class Kernel : Sys.Kernel
             Assert.True(VfsManager.TryUnmount(ReadOnlyMountPoint));
         });
 
+        // ---------- compressed streams ----------
+        // The BCL's DeflateStream, ZLibStream and GZipStream, unmodified, over
+        // the Interop.ZLib plug in Cosmos.Kernel.Plugs; the data comes from
+        // the host's zlib (CompressionFixtures).
+
+        byte[] firstPayload = CompressionFixtures.Payload(CompressionFixtures.FirstLines, 0);
+        byte[] secondPayload = CompressionFixtures.Payload(CompressionFixtures.SecondLines, CompressionFixtures.SecondSalt);
+
+        TR.Run("Test_DeflateStream_Decompress", () =>
+        {
+            using DeflateStream stream = new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.RawBase64)),
+                CompressionMode.Decompress);
+            Assert.Equal(firstPayload, ReadAll(stream, 4096));
+        });
+
+        TR.Run("Test_ZLibStream_Decompress_SmallPieces", () =>
+        {
+            // The 676 bytes of zlib data arrive 7 at a time and the output is
+            // read 100 bytes at a time, so the inflater runs out of input 97
+            // times and fills the caller's buffer 368 times, with bytes held
+            // across the stops.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.ZLibBase64);
+            using ZLibStream stream = new(new TrickleStream(data, 7), CompressionMode.Decompress);
+            Assert.Equal(firstPayload, ReadAll(stream, 100));
+        });
+
+        TR.Run("Test_GZipStream_File_TwoMembers", () =>
+        {
+            // A .gz file of two members, as `cat a.gz b.gz` makes, read back
+            // from the FAT volume: GZipStream starts the second member from
+            // the bytes the inflater leaves after the first one's trailer.
+            // The reading code is the listing in filesystem.md's Compressed
+            // files section, word for word, after its using directive.
+            File.WriteAllBytes("/mnt/members.gz", Convert.FromBase64String(CompressionFixtures.GZipTwoMembersBase64));
+            using FileStream file = File.OpenRead("/mnt/members.gz");
+            using GZipStream gzip = new(file, CompressionMode.Decompress);
+            using StreamReader reader = new(gzip);
+            string text = reader.ReadToEnd();
+            Assert.Equal(Encoding.ASCII.GetString(firstPayload) + Encoding.ASCII.GetString(secondPayload), text);
+        });
+
+        TR.Run("Test_GZipStream_BadCrc_Throws", () =>
+        {
+            // One bit of the second member's CRC-32 flipped: the trailer
+            // check fails and the BCL reports InvalidDataException.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.GZipTwoMembersBase64);
+            data[data.Length - 8] ^= 0x01;
+            GZipStream stream = new(new MemoryStream(data), CompressionMode.Decompress);
+            Assert.True(ReadThrowsInvalidData(stream), "a wrong CRC-32 must raise InvalidDataException");
+        });
+
+        TR.Run("Test_DeflateStream_InvalidData_Throws", () =>
+        {
+            // A first block of the reserved type 3: SharpZipLib throws, the
+            // inflater turns that into zlib's data error, and the BCL reports
+            // InvalidDataException.
+            DeflateStream stream = new(new MemoryStream([0x07]), CompressionMode.Decompress);
+            Assert.True(ReadThrowsInvalidData(stream), "invalid DEFLATE data must raise InvalidDataException");
+        });
+
+        TR.Run("Test_GZipStream_Truncated_ReadsShort", () =>
+        {
+            // A .gz cut after 300 of its bytes, as an interrupted download
+            // leaves it: the read ends where the data ends, with no exception
+            // and no checksum checked.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.GZipTwoMembersBase64).AsSpan(0, 300).ToArray();
+            byte[]? output = ReadGZipOrNull(data);
+            Assert.True(output is not null, "a truncated .gz must read without an exception");
+            Assert.True(output!.Length > 0 && output.Length < firstPayload.Length, "the read must stop inside the first member");
+            Assert.True(firstPayload.AsSpan().StartsWith(output), "what was read must be the start of the payload");
+        });
+
+        TR.Run("Test_DeflateStream_Compress_NotSupported", () =>
+        {
+            // Compression is not provided: the stream's constructor fails with
+            // the BCL's IOException around the plug's PlatformNotSupportedException.
+            Assert.True(CompressThrowsNotSupported(), "compressing must raise IOException wrapping PlatformNotSupportedException");
+        });
+
         TR.Finish();
 
         Log.WriteString("\n[Tests Complete - System Halting]\n");
@@ -543,9 +626,64 @@ public class Kernel : Sys.Kernel
         return false;
     }
 
+    private static byte[] ReadAll(Stream stream, int chunk)
+    {
+        MemoryStream output = new();
+        byte[] buffer = new byte[chunk];
+        for (int read = stream.Read(buffer, 0, chunk); read > 0; read = stream.Read(buffer, 0, chunk))
+        {
+            output.Write(buffer, 0, read);
+        }
+
+        return output.ToArray();
+    }
+
     // Expected-exception probes live in their own methods with a single
     // try/catch each (multiple EH regions per method have misbehaved on
     // arm64; see the Storage suite).
+
+    private static bool ReadThrowsInvalidData(Stream stream)
+    {
+        try
+        {
+            using (stream)
+            {
+                stream.CopyTo(Stream.Null);
+            }
+
+            return false;
+        }
+        catch (Exception e)
+        {
+            return e is InvalidDataException;
+        }
+    }
+
+    private static byte[]? ReadGZipOrNull(byte[] data)
+    {
+        try
+        {
+            using GZipStream stream = new(new MemoryStream(data), CompressionMode.Decompress);
+            return ReadAll(stream, 1000);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool CompressThrowsNotSupported()
+    {
+        try
+        {
+            using DeflateStream stream = new(new MemoryStream(), CompressionLevel.Fastest);
+            return false;
+        }
+        catch (Exception e)
+        {
+            return e is IOException && e.InnerException is PlatformNotSupportedException;
+        }
+    }
 
     private static bool ReadMissingThrowsFileNotFound(string path)
     {

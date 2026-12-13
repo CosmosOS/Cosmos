@@ -1,5 +1,5 @@
 ---
-source_hash: d0abe4d86003c9d39acd9d5c2eae58715a61567b
+source_hash: 77cc2c0d777155bb51c17270ba28b1b4eb2b6bdc
 ---
 <a id="testing"></a>
 
@@ -53,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, et l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
+- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`, et le décodage DEFLATE, zlib et gzip de `ZLibInflater` et de son `Crc32`, vérifié avec le zlib de l'hôte). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
