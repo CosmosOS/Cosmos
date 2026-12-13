@@ -7,7 +7,7 @@
     <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
 
     <PackageType>Template</PackageType>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <IncludeContentInPack>true</IncludeContentInPack>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <ContentTargetFolders>content</ContentTargetFolders>

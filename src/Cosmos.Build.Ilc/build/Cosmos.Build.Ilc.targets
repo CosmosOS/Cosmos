@@ -121,9 +121,11 @@
       <IlcArg Include="--map:$(IlcIntermediateOutputPath)$(AssemblyName).map.xml"/>
       <IlcArg Include="--preinitstatics"/> <!-- Implied by -O, but we rely on this for Limine requests. -->
       <IlcArg Include="@(UnmanagedEntryPointsAssembly->'--generateunmanagedentrypoints:%(Identity)')"/>
-      <!-- The method names of the stack trace metadata, without line numbers, which
-           Cosmos does not read: ILC 11 takes the kind as a value (frames, lines, none). -->
-      <IlcArg Condition="'$(StackTraceSupport)' != 'false'" Include="--stacktracedata:frames"/>
+      <!-- The method names of the stack trace metadata. ILC 11 takes the kind as a
+           value (frames, lines, none): frames, without the line numbers Cosmos does
+           not read. ILC 10 takes no value. -->
+      <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND '$(CosmosDotNetVersion)' == '10.0'" Include="--stacktracedata"/>
+      <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND '$(CosmosDotNetVersion)' != '10.0'" Include="--stacktracedata:frames"/>
 
       <!-- The managed debugging support in libraries is unused - trim it -->
       <IlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false"/>

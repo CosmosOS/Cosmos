@@ -14,11 +14,12 @@ using Internal.Runtime;
 namespace Cosmos.Kernel.Core.Runtime
 {
     /// <summary>
-    /// The two words the compiler reserves for an interface or generic virtual
-    /// call site (upstream <c>System.Runtime.DispatchCell</c>), zero until the
-    /// first call: the type of the object the site last resolved for and the
+    /// The two words the compiler of .NET 11 reserves for an interface or generic
+    /// virtual call site (upstream <c>System.Runtime.DispatchCell</c>), zero until
+    /// the first call: the type of the object the site last resolved for and the
     /// target resolved. <c>RhpInterfaceDispatch</c> jumps to <see cref="Code"/>
-    /// when the object has that type.
+    /// when the object has that type. The cell of .NET 10 is
+    /// <see cref="InterfaceDispatchCell"/>.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct DispatchCell
@@ -42,7 +43,7 @@ namespace Cosmos.Kernel.Core.Runtime
         public nuint Sequence;
     }
 
-    internal static unsafe class CachedInterfaceDispatch
+    internal static unsafe partial class CachedInterfaceDispatch
     {
         /// <summary>The cache's entries: 1 &lt;&lt; CacheBits, as InterfaceDispatch.s allocates them.</summary>
         private const int CacheBits = 12;
@@ -70,8 +71,9 @@ namespace Cosmos.Kernel.Core.Runtime
             [UnsafeAccessorType("System.Runtime.DispatchCell*, System.Private.CoreLib")] void* pCell);
 
         /// <summary>
-        /// Resolves an interface call whose cell does not hold the object's type, for
-        /// <c>RhpInterfaceDispatch</c>, which jumps to the target returned, and caches the target.
+        /// Resolves an interface call the dispatch stub found in neither the cell nor the cache
+        /// (<c>RhpInterfaceDispatch</c> in .NET 11, <c>RhpInitialDynamicInterfaceDispatch</c> in
+        /// .NET 10), for the stub, which jumps to the target returned, and caches the target.
         /// </summary>
         [RuntimeExport("RhpCidResolve")]
         internal static IntPtr RhpCidResolve(object pObject, IntPtr pCell)
@@ -82,11 +84,24 @@ namespace Cosmos.Kernel.Core.Runtime
                 throw new NullReferenceException("Attempted to invoke interface method on null object");
             }
 
-            IntPtr pTargetCode = ResolveDispatch(null, pObject, (void*)pCell);
-            if (pTargetCode != IntPtr.Zero)
+            MethodTable* pInstanceType = pObject.GetMethodTable();
+            if (TargetRuntime.IsNet11)
             {
-                UpdateDispatchCellCache(pCell, pObject.GetMethodTable(), pTargetCode);
-                return pTargetCode;
+                IntPtr pTargetCode = ResolveDispatch(null, pObject, (void*)pCell);
+                if (pTargetCode != IntPtr.Zero)
+                {
+                    UpdateDispatchCellCache(pCell, pInstanceType, pTargetCode);
+                    return pTargetCode;
+                }
+            }
+            else
+            {
+                IntPtr pTargetCode = ResolveNet10Cell(pObject, pCell);
+                if (pTargetCode != IntPtr.Zero)
+                {
+                    Remember(pCell, pInstanceType, pTargetCode);
+                    return pTargetCode;
+                }
             }
 
             Serial.WriteString("[CID] FAIL Cell=");
@@ -96,9 +111,9 @@ namespace Cosmos.Kernel.Core.Runtime
         }
 
         /// <summary>
-        /// The target of a generic virtual method call, for the code the compiler emits at the
-        /// call site, which calls it with the object and the site's dispatch cell and then calls
-        /// the target.
+        /// The target of a generic virtual method call, for the code the compiler of .NET 11 emits
+        /// at the call site, which calls it with the object and the site's dispatch cell and then
+        /// calls the target.
         /// </summary>
         [RuntimeExport("RhpDispatchResolve")]
         internal static IntPtr RhpDispatchResolve(object pObject, IntPtr pCell)
@@ -137,8 +152,8 @@ namespace Cosmos.Kernel.Core.Runtime
         }
 
         /// <summary>
-        /// Upstream hands the runtime CoreLib's cache of resolved calls here, for its dispatch
-        /// stub to probe. The stubs of Cosmos probe the cache of InterfaceDispatch.s instead, which
+        /// Upstream hands the runtime CoreLib's cache of resolved calls here (.NET 11), for its
+        /// dispatch stub to probe. The stubs of Cosmos probe the cache of InterfaceDispatch.s instead, which
         /// <see cref="Remember"/> fills, so CoreLib's stays empty.
         /// </summary>
         [RuntimeExport("RhpRegisterDispatchCache")]
@@ -179,17 +194,20 @@ namespace Cosmos.Kernel.Core.Runtime
         /// <summary>
         /// The target cached for a call through <paramref name="pCell"/> on an
         /// object of type <paramref name="pInstanceType"/>: the cell's own when it
-        /// resolved for that type, else the cache's entry, as the dispatch stub
-        /// looks it up; zero when none is.
+        /// resolved for that type (.NET 11), else the cache's entry, as the dispatch
+        /// stub looks it up; zero when none is.
         /// </summary>
         private static IntPtr RhpSearchDispatchCellCache(IntPtr pCell, MethodTable* pInstanceType)
         {
-            // The cell's target is written before its type (UpdateDispatchCellCache), so a
-            // matching type read first means the target is there.
-            DispatchCell* cell = (DispatchCell*)pCell;
-            if (Volatile.Read(ref cell->MethodTable) == (nint)pInstanceType)
+            if (TargetRuntime.IsNet11)
             {
-                return cell->Code;
+                // The cell's target is written before its type (UpdateDispatchCellCache), so a
+                // matching type read first means the target is there.
+                DispatchCell* cell = (DispatchCell*)pCell;
+                if (Volatile.Read(ref cell->MethodTable) == (nint)pInstanceType)
+                {
+                    return cell->Code;
+                }
             }
 
             DispatchCacheEntry* entry = EntryFor(pCell, pInstanceType);

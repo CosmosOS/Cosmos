@@ -27,6 +27,9 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 [Plug("Interop/Sys")]
 internal static unsafe class InteropSysFilePlug
 {
+    /// <summary>The statfs magic <see cref="GetFileSystemType"/> reports for every descriptor.</summary>
+    private const uint MsdosSuperMagic = 0x4d44;
+
     private static int Fail(PalError error)
     {
         Marshal.SetLastPInvokeError((int)error);
@@ -199,12 +202,20 @@ internal static unsafe class InteropSysFilePlug
     public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice) => 0;
 
     /// <summary>
-    /// Asked by <c>SafeFileHandle.Init</c> before it locks a file it opens without
-    /// sharing: yes, as for any local filesystem, so it goes on to
+    /// Asked by <c>SafeFileHandle.Init</c> of .NET 11 before it locks a file it opens
+    /// without sharing: yes, as for any local filesystem, so it goes on to
     /// <see cref="FLock(SafeFileHandle, PalSys.LockOperations)"/>, which succeeds.
     /// </summary>
     [PlugMember]
     public static bool FileSystemSupportsLocking(SafeFileHandle fd, PalSys.LockOperations lockOperation, bool accessWrite) => true;
+
+    /// <summary>
+    /// The question <see cref="FileSystemSupportsLocking"/> replaces, as .NET 10 asks it: the
+    /// statfs magic of the descriptor's filesystem. MSDOS is outside the network filesystems
+    /// (nfs, smb, cifs) for which CoreLib skips the lock, so it locks.
+    /// </summary>
+    [PlugMember]
+    public static uint GetFileSystemType(SafeFileHandle fd) => MsdosSuperMagic;
 
     // ---------------- path metadata ----------------
 

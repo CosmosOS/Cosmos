@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Runtime.InteropServices;
+using Cosmos.Kernel.Core.Runtime;
 
 namespace Internal.Runtime
 {
@@ -46,25 +47,35 @@ namespace Internal.Runtime
 
         public IntPtr GetModuleSection(ReadyToRunSectionType sectionId, out int length)
         {
-            ModuleInfoRow* moduleInfoRows, pCurrent;
-            IntPtr pResult = IntPtr.Zero;
             length = 0;
 
-            moduleInfoRows = (ModuleInfoRow*)(Header + 1);
-
-            for (int i = 0; i < Header->NumberOfSections; i++)
+            // The rows follow the header, in the layout of the compiler that built the module.
+            if (TargetRuntime.IsNet11)
             {
-                pCurrent = moduleInfoRows + i;
-
-                if (sectionId == pCurrent->SectionId)
+                ModuleInfoRow* rows = (ModuleInfoRow*)(Header + 1);
+                for (int i = 0; i < Header->NumberOfSections; i++)
                 {
-                    length = pCurrent->Length;
-                    pResult = pCurrent->Start;
-                    break;
+                    if (rows[i].SectionId == sectionId)
+                    {
+                        length = rows[i].Length;
+                        return rows[i].Start;
+                    }
+                }
+            }
+            else
+            {
+                ModuleInfoRowNet10* rows = (ModuleInfoRowNet10*)(Header + 1);
+                for (int i = 0; i < Header->NumberOfSections; i++)
+                {
+                    if (rows[i].SectionId == sectionId)
+                    {
+                        length = (int)(rows[i].End - rows[i].Start);
+                        return rows[i].Start;
+                    }
                 }
             }
 
-            return pResult;
+            return IntPtr.Zero;
         }
 
         public void* GetClassLibFunction(ClassLibFunctionId functionId)

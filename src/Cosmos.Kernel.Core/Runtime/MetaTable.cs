@@ -55,4 +55,71 @@ internal unsafe class MetaTable
 
         return (IntPtr)(delegate*<MethodTable*, void*>)&Memory.RhpNewFast;
     }
+
+    /// <summary>
+    /// The allocation or cast helper CoreLib of .NET 10 asks for a type, by
+    /// <paramref name="kind"/>; <see cref="RhGetNewObjectHelper"/> replaces it in .NET 11.
+    /// </summary>
+    [RuntimeExport("RhGetRuntimeHelperForType")]
+    internal static unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, RuntimeHelperKind kind)
+    {
+        switch (kind)
+        {
+            case RuntimeHelperKind.AllocateObject:
+                if (pEEType->IsFinalizable)
+                {
+                    return (IntPtr)(delegate*<MethodTable*, void*>)&StartupCodeHelpers.RhpNewFinalizable;
+                }
+                else
+                {
+                    return (IntPtr)(delegate*<MethodTable*, void*>)&Memory.RhpNewFast;
+                }
+
+            case RuntimeHelperKind.IsInst:
+                if (pEEType->HasGenericVariance || pEEType->IsParameterizedType || pEEType->IsFunctionPointer)
+                {
+                    return (IntPtr)(delegate*<object, MethodTable**, int, object?>)&Casting.RhTypeCast_IsInstanceOfAny;
+                }
+                else if (pEEType->IsInterface)
+                {
+                    return (IntPtr)(delegate*<object, MethodTable*, bool>)&Casting.RhTypeCast_IsInstanceOfInterface;
+                }
+                else
+                {
+                    return (IntPtr)(delegate*<object, MethodTable*, object?>)&Casting.RhTypeCast_IsInstanceOfClass;
+                }
+
+            case RuntimeHelperKind.CastClass:
+                if (pEEType->HasGenericVariance || pEEType->IsParameterizedType || pEEType->IsFunctionPointer)
+                {
+                    return (IntPtr)(delegate*<object, MethodTable*, object>)&Casting.RhTypeCast_CheckCastAny;
+                }
+                else if (pEEType->IsInterface)
+                {
+                    return (IntPtr)(delegate*<object, MethodTable*, object?>)&Casting.RhTypeCast_CheckCastInterface;
+                }
+                else
+                {
+                    return (IntPtr)(delegate*<object, MethodTable*, object>)&Casting.RhTypeCast_CheckCastClass;
+                }
+
+            case RuntimeHelperKind.AllocateArray:
+                return (IntPtr)(delegate*<MethodTable*, int, void*>)&Memory.RhpNewArrayFast;
+
+            default:
+                return IntPtr.Zero;
+        }
+    }
+}
+
+/// <summary>
+/// The helper <see cref="MetaTable.RhGetRuntimeHelperForType"/> returns, as CoreLib of .NET 10
+/// numbers them (<c>RuntimeConstants.cs</c>, gone in .NET 11).
+/// </summary>
+internal enum RuntimeHelperKind
+{
+    AllocateObject,
+    IsInst,
+    CastClass,
+    AllocateArray,
 }

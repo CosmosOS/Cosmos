@@ -1,12 +1,9 @@
 // ARM64 NativeAOT Runtime Stubs
-// Write barriers, interlocked reference exchanges and EH section accessors
+// Interlocked reference exchanges and EH section accessors. The write barriers
+// differ between .NET 10 and .NET 11: Runtime/net<version>/WriteBarriers.s.
 
 .global RhpCheckedLockCmpXchg
 .global RhpCheckedXchg
-.global RhpAssignRefArm64
-.global RhpCheckedAssignRefArm64
-.global RhpAssignRefAVLocation
-.global RhpCheckedAssignRefAVLocation
 .global get_eh_frame_start
 .global get_eh_frame_end
 .global get_dotnet_eh_table_start
@@ -57,44 +54,6 @@ RhpCheckedXchg:
         cbnz    w10, 1b
         dmb     ish
         mov     x0, x9
-        ret
-
-// void RhpCheckedAssignRefArm64()
-//
-// Write barrier for assignments to locations that may not be on the managed heap
-// (e.g., static fields, stack locations)
-//
-// On entry:
-//   x14 : destination address
-//   x15 : object reference to store
-//
-// On exit:
-//   x14 : preserved: since .NET 11 the JIT keeps using it after the call
-RhpCheckedAssignRefArm64:
-RhpCheckedAssignRefAVLocation:
-        // Store the object reference
-        str     x15, [x14]
-        ret
-
-// void RhpAssignRefArm64()
-//
-// Write barrier for assignments to the managed heap
-// Ensures proper memory ordering for concurrent GC
-//
-// On entry:
-//   x14 : destination address (on managed heap)
-//   x15 : object reference to store
-//
-// On exit:
-//   x14 : preserved: since .NET 11 the JIT keeps using it after the call
-RhpAssignRefArm64:
-RhpAssignRefAVLocation:
-        // Store the object reference
-        str     x15, [x14]
-
-        // Memory barrier to ensure stores are visible to other cores and GC
-        dmb     ish                 // Inner shareable domain barrier (sufficient for ARM64)
-
         ret
 
 // void* get_eh_frame_start(void)

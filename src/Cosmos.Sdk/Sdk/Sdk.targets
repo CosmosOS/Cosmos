@@ -17,6 +17,23 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);output-x64/**;output-arm64/**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <!-- The .NET a kernel targets, net10.0 or net11.0. The kernel packages are
+       built once, for net10.0, and carry the runtime of both: the NativeAOT
+       compiler of the target framework decides which one the kernel implements,
+       since .NET 11 changed the interface dispatch cells, the rows of a module's
+       sections and the registers the ARM64 write barriers keep. The switch tells
+       Core (TargetRuntime.IsNet11) and ILC drops the code of the other version;
+       the native packages assemble the stubs of their Runtime/net<version>/
+       folder. ResolveCosmosRuntimePackVersion stops the build on any other
+       target framework. -->
+  <PropertyGroup>
+    <CosmosDotNetVersion>$(TargetFrameworkVersion.TrimStart('vV'))</CosmosDotNetVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11" Value="false" Trim="true" Condition="'$(CosmosDotNetVersion)' == '10.0'" />
+    <RuntimeHostConfigurationOption Include="Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11" Value="true" Trim="true" Condition="'$(CosmosDotNetVersion)' == '11.0'" />
+  </ItemGroup>
+
   <!-- Feature hierarchy: cascade disabled states downward.
        Evaluated after the user's project properties, so user overrides are respected.
        MSBuild evaluates items (RuntimeHostConfigurationOption) after all properties,
@@ -139,6 +156,8 @@
   <Target Name="ResolveCosmosRuntimePackVersion"
           BeforeTargets="CollectPackageDownloads;ResolveIlcToolsPath;ResolveNAOTRuntimePack"
           DependsOnTargets="ProcessFrameworkReferences">
+    <Error Condition="'$(CosmosDotNetVersion)' != '10.0' AND '$(CosmosDotNetVersion)' != '11.0'"
+           Text="Cosmos builds a kernel for net10.0 or net11.0, and $(MSBuildProjectFile) targets $(TargetFramework). Set its TargetFramework to one of the two." />
     <ItemGroup>
       <_CosmosKnownILCompilerPack Include="@(KnownILCompilerPack)" Condition="'%(KnownILCompilerPack.TargetFramework)' == '$(TargetFramework)'" />
     </ItemGroup>
@@ -146,6 +165,10 @@
       <CosmosRuntimePackVersion Condition="'$(CosmosRuntimePackVersion)' == ''">@(_CosmosKnownILCompilerPack->'%(ILCompilerPackVersion)')</CosmosRuntimePackVersion>
       <CosmosRuntimePackVersion Condition="'$(CosmosRuntimePackVersion)' == ''">$(BundledNETCoreAppPackageVersion)</CosmosRuntimePackVersion>
     </PropertyGroup>
+    <!-- The runtime the kernel implements follows the target framework, so a
+         compiler of another major version would build a kernel that does not boot. -->
+    <Error Condition="!$(CosmosRuntimePackVersion.StartsWith('$(CosmosDotNetVersion.Split('.')[0]).'))"
+           Text="CosmosRuntimePackVersion $(CosmosRuntimePackVersion) is a NativeAOT compiler of another .NET than the $(TargetFramework) the kernel targets. Name a $(CosmosDotNetVersion.Split('.')[0]).x version, or none to take the one the SDK knows." />
     <ItemGroup>
       <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)"
                        Version="[$(CosmosRuntimePackVersion)]"
@@ -215,9 +238,9 @@
       <IlcRuntimePackagePath Condition="@(ResolvedRuntimeNative) == '' and @(ResolvedRuntimeFallback) != ''">%(ResolvedRuntimeFallback.PackageDirectory)</IlcRuntimePackagePath>
 
       <IlcSdkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/native/'))</IlcSdkPath>
-      <IlcFrameworkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/lib/net11.0/'))</IlcFrameworkPath>
+      <IlcFrameworkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/lib/$(TargetFramework)/'))</IlcFrameworkPath>
       <IlcReferencePackagePath Condition="@(ResolvedReferencePack) != ''">%(ResolvedReferencePack.PackageDirectory)</IlcReferencePackagePath>
-      <IlcFrameworkPath Condition="$(IlcFrameworkPath) == '' and $(IlcReferencePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcReferencePackagePath)/ref/net11.0/'))</IlcFrameworkPath>
+      <IlcFrameworkPath Condition="$(IlcFrameworkPath) == '' and $(IlcReferencePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcReferencePackagePath)/ref/$(TargetFramework)/'))</IlcFrameworkPath>
     </PropertyGroup>
     <Message Importance="High" Text="⚙️ [ILC] Using SDK Path: $(IlcSdkPath)" />
     <Message Importance="High" Text="⚙️ [ILC] Using Framework Path: $(IlcFrameworkPath)" />

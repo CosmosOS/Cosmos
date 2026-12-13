@@ -32,8 +32,8 @@ internal unsafe partial struct MethodTable
 }
 
 /// <summary>
-/// A section of a module, as ILC lists them after the module's header (the
-/// <c>ModuleInfoRow</c> of <c>TypeManager.h</c>).
+/// A section of a module, as the ILC of .NET 11 lists them after the module's
+/// header (the <c>ModuleInfoRow</c> of <c>TypeManager.h</c>).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ModuleInfoRow
@@ -41,4 +41,16 @@ internal unsafe struct ModuleInfoRow
     internal ReadyToRunSectionType SectionId;
     internal int Length;
     internal nint Start;
+};
+
+/// <summary>
+/// A section of a module, as the ILC of .NET 10 lists them: by its start and its end.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct ModuleInfoRowNet10
+{
+    internal ReadyToRunSectionType SectionId;
+    internal int Flags;
+    internal nint Start;
+    internal nint End;
 };

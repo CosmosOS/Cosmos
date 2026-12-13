@@ -24,7 +24,7 @@
     <_RepoRoot>$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildProjectDirectory), 'Directory.Build.props'))/</_RepoRoot>
     <MultiArchStagingBase>$(_RepoRoot)artifacts/multiarch/$(MSBuildProjectName)/</MultiArchStagingBase>
     <_MultiArchTFM>$(TargetFramework)</_MultiArchTFM>
-    <_MultiArchTFM Condition="'$(_MultiArchTFM)' == ''">net11.0</_MultiArchTFM>
+    <_MultiArchTFM Condition="'$(_MultiArchTFM)' == ''">net10.0</_MultiArchTFM>
   </PropertyGroup>
 
   <!-- Static inclusion of staged files - evaluated at project load time -->
@@ -55,7 +55,7 @@
 
     <PropertyGroup>
       <_TFM>$(TargetFramework)</_TFM>
-      <_TFM Condition="'$(_TFM)' == ''">net11.0</_TFM>
+      <_TFM Condition="'$(_TFM)' == ''">net10.0</_TFM>
       <!-- Pre-compute property prefix by removing dots from PackageId -->
       <_PropPrefix>$([System.String]::Copy('$(PackageId)').Replace('.',''))</_PropPrefix>
       <!-- Check if source props file exists -->
