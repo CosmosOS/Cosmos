@@ -1,5 +1,5 @@
 ---
-source_hash: 58faad776dc2851c0a242283fccfa46542d02f05
+source_hash: 7c6b9259ddfe657ca464127427730b6a5af54f23
 ---
 <a id="coding-guidelines"></a>
 
@@ -23,7 +23,7 @@ source_hash: 58faad776dc2851c0a242283fccfa46542d02f05
 - [10. 内存与安全](#10-memory--safety)
 - [11. 错误处理](#11-error-handling)
 - [12. 可空引用类型](#12-nullable-reference-types)
-- [13. 现代 C# / .NET 10 惯用法](#13-modern-c--net-10-idioms)
+- [13. 现代 C# / .NET 11 惯用法](#13-modern-c--net-11-idioms)
 - [14. AOT 约束](#14-aot-constraints)
 - [15. 文档](#15-documentation)
 - [16. 测试](#16-testing)
@@ -944,11 +944,11 @@ null 包容运算符 `!` 是最后的手段，用于流分析无法看到的不�
 
 ---
 
-<a id="13-modern-c--net-10-idioms"></a>
+<a id="13-modern-c--net-11-idioms"></a>
 
-## 13. 现代 C# / .NET 10 惯用法
+## 13. 现代 C# / .NET 11 惯用法
 
-项目以 `<LangVersion>latest</LangVersion>` 和 .NET 10 为目标。请全面使用现代语言特性。
+项目以 `<LangVersion>latest</LangVersion>` 和 .NET 11 为目标。请全面使用现代语言特性。
 
 <a id="modern-patterns"></a>
 
@@ -1161,7 +1161,7 @@ if (CosmosFeatures.KeyboardEnabled)
 
 NativeAOT 施加了严格的限制。**所有内核代码都必须与 AOT 兼容。**
 
-.NET 10 改进了 NativeAOT，生成的二进制文件更小，支持的平台更广，但根本性的约束依然存在。
+每个 .NET 版本都会改进 NativeAOT，但根本性的约束依然存在。
 
 <a id="forbidden"></a>
 

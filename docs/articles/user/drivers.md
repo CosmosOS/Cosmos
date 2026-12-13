@@ -1290,7 +1290,7 @@ To ship drivers on their own, put them in a class library. It references `Cosmos
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <CosmosDriverAssembly>true</CosmosDriverAssembly>
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>

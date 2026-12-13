@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- [.NET SDK 10.0](https://dotnet.microsoft.com/download) or later
+- [.NET SDK 11.0](https://dotnet.microsoft.com/download) or later
 - An IDE with its Cosmos extension: [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) or [JetBrains Rider](https://www.jetbrains.com/rider/) (see [IDE Extensions](#ide-extensions))
 - [Homebrew](https://brew.sh/) on macOS
 

@@ -41,7 +41,7 @@ public static class ToolDefinitions
     {
         Name = "dotnet",
         DisplayName = ".NET SDK",
-        Description = ".NET 10.0 SDK for building Cosmos kernels",
+        Description = ".NET 11.0 SDK for building Cosmos kernels",
         WindowsCommands = ["dotnet"],
         LinuxCommands = ["dotnet"],
         MacOSCommands = ["dotnet"],

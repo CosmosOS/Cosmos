@@ -71,7 +71,7 @@ body:
     attributes:
       label: Cosmos.Sdk and .NET versions
       description: The `Sdk="Cosmos.Sdk/X.Y.Z"` version from your .csproj, and the output of `dotnet --version`
-      placeholder: e.g., Cosmos.Sdk 3.0.68, .NET 10.0.302
+      placeholder: e.g., Cosmos.Sdk 3.0.68, .NET 11.0.101
     validations:
       required: true
 
@@ -91,7 +91,7 @@ body:
       label: Symbolicated stack trace (kernel crashes)
       description: |
         A crash dump prints raw return addresses. Turn them into function names with your kernel's ELF:
-        `addr2line -e bin/Debug/net10.0/linux-x64/MyKernel.elf -f -C 0xADDR1 0xADDR2 ...`
+        `addr2line -e bin/Debug/net11.0/linux-x64/MyKernel.elf -f -C 0xADDR1 0xADDR2 ...`
         If you're not sure how, skip this and attach the `.elf` file (zipped) instead — we can symbolicate it for you.
       render: shell
       placeholder: |

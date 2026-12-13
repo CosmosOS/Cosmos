@@ -1,5 +1,5 @@
 ---
-source_hash: 2c5474ae3977dfe1ea99e21b017baa3fa7230fd6
+source_hash: 1c8d654ae06fd4623691704b2153638ef1e9a1b3
 ---
 <a id="writing-a-driver"></a>
 
@@ -1419,7 +1419,7 @@ if (SyntheticBus.RaiseInterrupt(node, 0))
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <CosmosDriverAssembly>true</CosmosDriverAssembly>
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>

@@ -4,7 +4,7 @@ Bare-metal C# kernel framework using NativeAOT. Ports the Cosmos plug system to 
 
 ## Setup
 
-Requires .NET SDK 10.0.100+ (see `global.json`). First time or after `src/` changes:
+Requires .NET SDK 11.0.100+ (see `global.json`). First time or after `src/` changes:
 
 ```bash
 ./.devcontainer/postCreateCommand.sh
@@ -35,7 +35,7 @@ The full rules are in the [Coding Guidelines](docs/articles/dev/coding-guideline
 
 Dual-arch (x64/ARM64) with compile-time selection via `DefineConstants` and `RuntimeIdentifier`:
 
-- **Native x64**: `src/Cosmos.Kernel.Native.X64/` - YASM `.asm` files (Runtime, WriteBarriers, InterfaceDispatch, Interrupts, etc.)
+- **Native x64**: `src/Cosmos.Kernel.Native.X64/` - YASM `.asm` files (Runtime, InterfaceDispatch, Interrupts, etc.)
 - **Native ARM64**: `src/Cosmos.Kernel.Native.ARM64/` - GAS `.s` files
 - **HAL x64**: `src/Cosmos.Kernel.HAL.X64/` (platform code only: the machine description, the line routing, the tick source, the firmware clock)
 - **HAL ARM64**: `src/Cosmos.Kernel.HAL.ARM64/` (platform code only: the machine description over ACPI, the device tree and the virt table, the line routing, the tick source, the firmware clock)
@@ -63,7 +63,7 @@ Kernel features are toggled via MSBuild properties in kernel `.csproj` files (al
 - `examples/DevKernel/` - Development kernel (use for testing changes)
 - `examples/CSharpKernel/`, `examples/VisualBasicKernel/` - The simplest kernel, once in each language: prints a line at boot, then echoes back each line typed
 - `tests/Kernels/` - 20 kernel test suites and the Drivers suite's driver library
-- `dotnet/runtime/` - .NET runtime submodule (release/10.0 branch)
+- `dotnet/runtime/` - .NET runtime submodule (release/11.0 branch)
 - `artifacts/` - Build outputs, NuGet packages, Limine bootloader
 
 ## GitHub

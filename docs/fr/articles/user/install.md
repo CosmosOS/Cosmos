@@ -1,5 +1,5 @@
 ---
-source_hash: 27da10e54747e6c32261d3dcf35a2f37c38aef2c
+source_hash: 74ba8325ccd57a1b32d89c4678803a767f3d2026
 ---
 <a id="installation-guide"></a>
 
@@ -9,7 +9,7 @@ source_hash: 27da10e54747e6c32261d3dcf35a2f37c38aef2c
 
 ## Prérequis
 
-- [.NET SDK 10.0](https://dotnet.microsoft.com/download) ou une version ultérieure
+- [.NET SDK 11.0](https://dotnet.microsoft.com/download) ou une version ultérieure
 - Un IDE avec son extension Cosmos : [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) ou [JetBrains Rider](https://www.jetbrains.com/rider/) (voir [Extensions pour IDE](#ide-extensions))
 - [Homebrew](https://brew.sh/) sous macOS
 
