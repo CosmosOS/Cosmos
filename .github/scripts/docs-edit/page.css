@@ -16,6 +16,13 @@
     border-radius: 2px;
 }
 
+/* The block another column reads aloud: marked like the block the reader
+   reads (main.css). */
+.docs-edit-peer.docs-edit-read {
+    background-color: var(--reader-mark);
+    box-shadow: 0 0 0 .35rem var(--reader-mark), -3px 0 0 .35rem var(--reader-mark-edge);
+}
+
 .docs-edit-pencil {
     position: absolute;
     z-index: 1030;

@@ -27,6 +27,18 @@ const framed = (() => {
     }
 })();
 
+// In the side-by-side view, one column speaks at a time: a column whose
+// reader starts says so, and the view pauses the reader of the others.
+if (framed) {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+        window.parent.postMessage({ source: 'docs-edit', type: 'reading' }, location.origin);
+        return play.apply(this, args);
+    };
+}
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
 const KINDS = {
     H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
     P: 'paragraph', PRE: 'code', TABLE: 'table', BLOCKQUOTE: 'quote', HR: 'rule',
@@ -179,7 +191,11 @@ function hover(unit) {
         hovered?.el.classList.remove('docs-edit-hover');
         hovered = unit;
         unit.el.classList.add('docs-edit-hover');
-        tell({ type: 'unit', section: unit.section, index: unit.index, scroll: false });
+        // While the page is read aloud, the other columns mark the block
+        // being read, not the one under the mouse.
+        if (!readerOpen()) {
+            tell({ type: 'unit', section: unit.section, index: unit.index, scroll: false });
+        }
     }
     const r = unit.el.getBoundingClientRect();
     pencil.style.top = `${r.top + window.scrollY - 12}px`;
@@ -191,7 +207,7 @@ function unhover() {
     hovered?.el.classList.remove('docs-edit-hover');
     hovered = null;
     pencil.hidden = true;
-    if (!editor) {
+    if (!editor && !readerOpen()) {
         tell({ type: 'unit-clear' });
     }
 }
@@ -516,16 +532,60 @@ function scrollToSection(section, frac) {
 
 let peer = null;
 
-function showPeer(section, index, scroll) {
-    peer?.el.classList.remove('docs-edit-peer');
+// follow: the block is the one another column reads aloud. The reader keeps
+// that block in the middle of its column, so this column does the same.
+function showPeer(section, index, scroll, follow) {
+    peer?.el.classList.remove('docs-edit-peer', 'docs-edit-read');
     peer = find(section, index);
     if (!peer) {
         return;
     }
     peer.el.classList.add('docs-edit-peer');
+    peer.el.classList.toggle('docs-edit-read', Boolean(follow));
     const r = peer.el.getBoundingClientRect();
-    if (scroll && (r.top < 0 || r.bottom > window.innerHeight)) {
+    if (scroll && follow) {
+        quietUntil = performance.now() + 1200;
+        window.scrollTo({
+            top: r.top + window.scrollY - (window.innerHeight - r.height) / 2,
+            behavior: reducedMotion.matches ? 'instant' : 'smooth',
+        });
+    } else if (scroll && (r.top < 0 || r.bottom > window.innerHeight)) {
         scrollInstant(r.top + window.scrollY - window.innerHeight / 3);
+    }
+}
+
+// The reader marks the block it reads with reader-current. Each time the mark
+// moves, the other columns are told, and this column stops reporting its
+// scrolling while the reader brings the block to the middle: the others
+// follow the block, not the scroll.
+function watchReader() {
+    let reading = null;
+    new MutationObserver(() => {
+        const current = article.querySelector('.reader-current');
+        if (current === reading) {
+            return;
+        }
+        reading = current;
+        // The block another column read before is no longer the one to follow.
+        if (current) {
+            peer?.el.classList.remove('docs-edit-peer', 'docs-edit-read');
+            peer = null;
+        }
+        const unit = current ? unitFrom(current) : null;
+        if (unit) {
+            quietUntil = performance.now() + 1200;
+            tell({ type: 'unit', section: unit.section, index: unit.index, scroll: true, follow: true });
+        } else {
+            tell({ type: 'unit-clear' });
+        }
+    }).observe(article, { subtree: true, attributes: true, attributeFilter: ['class'] });
+}
+
+// Another column started to read: this one pauses, and keeps its place.
+function hush() {
+    const toggle = document.querySelector('.reader-toggle');
+    if (toggle?.querySelector('.bi-pause-fill')) {
+        toggle.click();
     }
 }
 
@@ -539,9 +599,11 @@ function onParentMessage(event) {
     } else if (message.type === 'scroll-to') {
         scrollToSection(message.section, message.frac);
     } else if (message.type === 'peer') {
-        showPeer(message.section, message.index, message.scroll);
+        showPeer(message.section, message.index, message.scroll, message.follow);
+    } else if (message.type === 'hush') {
+        hush();
     } else if (message.type === 'peer-clear') {
-        peer?.el.classList.remove('docs-edit-peer');
+        peer?.el.classList.remove('docs-edit-peer', 'docs-edit-read');
         peer = null;
     } else if (message.type === 'pencils') {
         pencilsOn = message.on;
@@ -580,6 +642,9 @@ function start() {
         document.documentElement.classList.add('docs-edit-framed');
         window.addEventListener('message', onParentMessage);
         document.addEventListener('click', onLinkClick, true);
+        if (article) {
+            watchReader();
+        }
         let queued = false;
         window.addEventListener('scroll', () => {
             if (queued || performance.now() < quietUntil) {

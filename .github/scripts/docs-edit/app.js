@@ -156,7 +156,14 @@ window.addEventListener('message', event => {
         }
     } else if (message.type === 'unit') {
         for (const column of others) {
-            post(column, { type: 'peer', section: message.section, index: message.index, scroll: message.scroll && sync.checked });
+            post(column, {
+                type: 'peer', section: message.section, index: message.index,
+                scroll: message.scroll && sync.checked, follow: Boolean(message.follow),
+            });
+        }
+    } else if (message.type === 'reading') {
+        for (const column of others) {
+            post(column, { type: 'hush' });
         }
     } else if (message.type === 'unit-clear') {
         for (const column of others) {
