@@ -857,12 +857,15 @@ def main():
 
     hub = Hub()
     builder = Builder(docfx, hub)
+    # The port first: a server that cannot listen has nothing to build for.
+    try:
+        server = Server((args.bind, args.port), hub, builder)
+    except OSError as e:
+        raise SystemExit(f"cannot listen on {args.bind}:{args.port}: {e.strerror} (pick another with --port)") from e
     for lang in LANGS:
         builder.request(lang, "pages", "start")
     threading.Thread(target=builder.run, daemon=True).start()
     threading.Thread(target=builder.watch, daemon=True).start()
-
-    server = Server((args.bind, args.port), hub, builder)
     log(f"Editing the docs on http://localhost:{args.port}/_edit/ (Ctrl+C to stop)")
     try:
         server.serve_forever()
