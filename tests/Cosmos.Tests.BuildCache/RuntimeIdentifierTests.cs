@@ -21,7 +21,7 @@ public class RuntimeIdentifierTests : IClassFixture<BuildFixture>
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             <OutputType>Exe</OutputType>
-            <TargetFramework>net10.0</TargetFramework>
+            <TargetFramework>net11.0</TargetFramework>
             <SelfContained>true</SelfContained>
           </PropertyGroup>
         </Project>
@@ -36,7 +36,7 @@ public class RuntimeIdentifierTests : IClassFixture<BuildFixture>
 
     // Issue #3438: Build Solution in Visual Studio, which names no runtime
     // identifier, built the kernel for win-x64. The build passed, its ISO was
-    // under bin\Debug\net10.0\win-x64\cosmos and did not boot, while the one
+    // under bin\Debug\net11.0\win-x64\cosmos and did not boot, while the one
     // `cosmos build` made for linux-x64 did.
     [Theory]
     [InlineData("win-x64")]

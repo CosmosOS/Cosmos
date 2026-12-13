@@ -58,7 +58,7 @@ namespace Internal.Runtime
 
                 if (sectionId == pCurrent->SectionId)
                 {
-                    length = pCurrent->GetLength();
+                    length = pCurrent->Length;
                     pResult = pCurrent->Start;
                     break;
                 }
@@ -86,7 +86,7 @@ namespace Internal.Runtime
         FailFast = 1,
         ThreadEntryPoint = 2,
         AppendExceptionStackFrame = 3,
-        // unused = 4,
+        ResolveDispatch = 4,
         GetSystemArrayEEType = 5,
         OnFirstChance = 6,
         OnUnhandledException = 7,

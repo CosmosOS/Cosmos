@@ -31,12 +31,14 @@ internal unsafe partial struct MethodTable
     }
 }
 
+/// <summary>
+/// A section of a module, as ILC lists them after the module's header (the
+/// <c>ModuleInfoRow</c> of <c>TypeManager.h</c>).
+/// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ModuleInfoRow
 {
     internal ReadyToRunSectionType SectionId;
-    internal int Flags;
+    internal int Length;
     internal nint Start;
-    internal nint End;
-    internal readonly int GetLength() => (int)(End - Start);
 };

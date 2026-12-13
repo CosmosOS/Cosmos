@@ -19,7 +19,7 @@ namespace Cosmos.Build.Common.Tasks;
 ///   3. cosmos-bundled binary under ~/.cosmos/tools/ (or %LOCALAPPDATA%\Cosmos\Tools).
 ///
 /// Keep this in sync with src/Cosmos.Tools/Platform/ToolResolver.cs — the algorithm
-/// and bundle layout are duplicated only because Cosmos.Tools is net10.0 and MSBuild
+/// and bundle layout are duplicated only because Cosmos.Tools is net11.0 and MSBuild
 /// tasks must be netstandard2.0.
 /// </summary>
 public sealed class ResolveCosmosToolTask : Microsoft.Build.Utilities.Task

@@ -5,7 +5,7 @@
 // FP d0-d7) before calling RhpCidResolve, then restore them so the
 // resolved target method receives the original arguments intact.
 
-.global RhpInitialDynamicInterfaceDispatch
+.global RhpInterfaceDispatch
 
 // External C# function
 .extern RhpCidResolve
@@ -13,7 +13,9 @@
 .text
 .align 4
 
-// Initial dispatch on an interface when we don't have a cache yet.
+// Dispatch on an interface: the target the cell holds when the object has
+// the cell's type, else the one RhpCidResolve resolves (and caches). Every
+// interface call site calls it with its own cell.
 //
 // On entry (AAPCS64):
 //   x0 = 'this' pointer (the object we're dispatching on)
@@ -21,10 +23,24 @@
 //   d0-d7 = floating-point parameters
 //   x11 = pointer to the interface dispatch cell
 //
-RhpInitialDynamicInterfaceDispatch:
-    // Trigger an exception if we're dispatching on a null this
-    ldrb    wzr, [x0]
+// The dispatch cell (zero until the site's first call) is:
+//   [x11]     = the type of the object the cell resolved for first
+//   [x11, #8] = the target resolved for it
+//
+RhpInterfaceDispatch:
+    // The object's type. On a null this, the exception the caller expects.
+    ldr     x12, [x0]
 
+    // The type the cell resolved for: jump to its target. RhpCidResolve
+    // writes the target before the type, and the load-acquire of the type
+    // orders the load of the target after it.
+    ldar    x13, [x11]
+    cmp     x12, x13
+    bne     .Lresolve
+    ldr     x9, [x11, #8]
+    br      x9
+
+.Lresolve:
     // Allocate stack frame: 8 int regs (64) + LR (8) + pad (8) + 8 FP regs (64) = 144 bytes
     // Frame is 16-byte aligned.
     sub     sp, sp, #144
@@ -83,13 +99,4 @@ RhpInitialDynamicInterfaceDispatch:
 .global get_interface_dispatch_cache
 get_interface_dispatch_cache:
     mov     x0, #0
-    ret
-
-// void* get_initial_dynamic_interface_dispatch(void)
-// The stub RhNewInterfaceDispatchCell puts in the cells it creates at runtime
-// (the type loader's generic dictionaries).
-.global get_initial_dynamic_interface_dispatch
-get_initial_dynamic_interface_dispatch:
-    adrp    x0, RhpInitialDynamicInterfaceDispatch
-    add     x0, x0, :lo12:RhpInitialDynamicInterfaceDispatch
     ret

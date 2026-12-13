@@ -131,8 +131,8 @@
   <!-- The version of the ILCompiler, of the NativeAOT runtime pack and of the
        reference pack a kernel builds with: the one the installed SDK knows for
        the project's target framework (its KnownILCompilerPack entry), not the
-       SDK's own bundled runtime. An SDK newer than the target framework (.NET 11
-       building a net10.0 kernel) bundles 11.0 and still names the 10.0 packs
+       SDK's own bundled runtime. An SDK newer than the target framework (.NET 12
+       building a net11.0 kernel) bundles 12.0 and still names the 11.0 packs
        there. The bundled version is the fallback for a target framework the SDK
        has no entry for. The three downloads are added here, before restore
        collects them, the way the SDK adds its own runtime pack downloads. -->
@@ -215,9 +215,9 @@
       <IlcRuntimePackagePath Condition="@(ResolvedRuntimeNative) == '' and @(ResolvedRuntimeFallback) != ''">%(ResolvedRuntimeFallback.PackageDirectory)</IlcRuntimePackagePath>
 
       <IlcSdkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/native/'))</IlcSdkPath>
-      <IlcFrameworkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/lib/net10.0/'))</IlcFrameworkPath>
+      <IlcFrameworkPath Condition="$(IlcRuntimePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcRuntimePackagePath)/runtimes/$(RuntimeIdentifier)/lib/net11.0/'))</IlcFrameworkPath>
       <IlcReferencePackagePath Condition="@(ResolvedReferencePack) != ''">%(ResolvedReferencePack.PackageDirectory)</IlcReferencePackagePath>
-      <IlcFrameworkPath Condition="$(IlcFrameworkPath) == '' and $(IlcReferencePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcReferencePackagePath)/ref/net10.0/'))</IlcFrameworkPath>
+      <IlcFrameworkPath Condition="$(IlcFrameworkPath) == '' and $(IlcReferencePackagePath) != ''">$([MSBuild]::NormalizePath('$(IlcReferencePackagePath)/ref/net11.0/'))</IlcFrameworkPath>
     </PropertyGroup>
     <Message Importance="High" Text="⚙️ [ILC] Using SDK Path: $(IlcSdkPath)" />
     <Message Importance="High" Text="⚙️ [ILC] Using Framework Path: $(IlcFrameworkPath)" />

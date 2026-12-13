@@ -5,10 +5,8 @@
 .global RhpCheckedXchg
 .global RhpAssignRefArm64
 .global RhpCheckedAssignRefArm64
-.global RhpByRefAssignRefArm64
 .global RhpAssignRefAVLocation
 .global RhpCheckedAssignRefAVLocation
-.global RhpByRefAssignRefAVLocation1
 .global get_eh_frame_start
 .global get_eh_frame_end
 .global get_dotnet_eh_table_start
@@ -61,23 +59,6 @@ RhpCheckedXchg:
         mov     x0, x9
         ret
 
-// void RhpByRefAssignRefArm64()
-//
-// Write barrier for by-reference assignments (copies object reference from one location to another)
-//
-// On entry:
-//   x13 : source address (points to object reference to copy)
-//   x14 : destination address (where to write the reference)
-//
-// On exit:
-//   x13 : incremented by 8
-//   x14 : incremented by 8
-//   x15 : trashed
-RhpByRefAssignRefArm64:
-RhpByRefAssignRefAVLocation1:
-        ldr     x15, [x13], #8      // Load source object reference, post-increment x13
-        b       RhpCheckedAssignRefArm64
-
 // void RhpCheckedAssignRefArm64()
 //
 // Write barrier for assignments to locations that may not be on the managed heap
@@ -88,11 +69,11 @@ RhpByRefAssignRefAVLocation1:
 //   x15 : object reference to store
 //
 // On exit:
-//   x14 : incremented by 8
+//   x14 : preserved: since .NET 11 the JIT keeps using it after the call
 RhpCheckedAssignRefArm64:
 RhpCheckedAssignRefAVLocation:
         // Store the object reference
-        str     x15, [x14], #8      // Store and post-increment x14
+        str     x15, [x14]
         ret
 
 // void RhpAssignRefArm64()
@@ -105,11 +86,11 @@ RhpCheckedAssignRefAVLocation:
 //   x15 : object reference to store
 //
 // On exit:
-//   x14 : incremented by 8
+//   x14 : preserved: since .NET 11 the JIT keeps using it after the call
 RhpAssignRefArm64:
 RhpAssignRefAVLocation:
         // Store the object reference
-        str     x15, [x14], #8      // Store and post-increment x14
+        str     x15, [x14]
 
         // Memory barrier to ensure stores are visible to other cores and GC
         dmb     ish                 // Inner shareable domain barrier (sufficient for ARM64)

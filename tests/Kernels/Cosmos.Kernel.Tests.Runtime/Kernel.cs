@@ -42,7 +42,7 @@
 //   121 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
 //   107 tests written in this file, covering 96 distinct endpoints (79%)
 //    25 implemented endpoints are intentionally NOT directly tested (notes below)
-//    65 endpoints expected by the dotnet NativeAOT CoreLib are NOT implemented
+//    52 endpoints expected by the dotnet NativeAOT CoreLib are NOT implemented
 //
 // ┌───────────────────────────────────────────────────┬─────┬────┬─────┬──────┬───────┬──────┬──────┐
 // │ Endpoint                                          │File │ In │ Out │ Impl │ Tests │ In%  │ Out% │
@@ -86,7 +86,6 @@
 // │ RhBuffer_BulkMoveWithWriteBarrier                 │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
 // │ RhBulkMoveWithWriteBarrier                        │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
 // │ RhpAssignRef                                      │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
-// │ RhpByRefAssignRef (ARM64)                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ RhpCheckedAssignRef                               │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
 // │ RhpCheckedLockCmpXchg (asm)                       │ Std │  3 │   1 │ real │   2   │ 100  │ 100  │
 // │ RhpCheckedXchg (asm)                              │ Std │  2 │   1 │ real │   1   │  50  │ 100  │
@@ -162,8 +161,9 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhNewInterfaceDispatchCell                        │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpDispatchResolve                                │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpRegisterDispatchCache                          │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
 // │ RhpResolveInterfaceMethod                         │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatch                                 │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatchOnType                           │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
@@ -177,7 +177,7 @@
 // │ RhpGetModuleSection                               │ Mod │  3 │   2 │ real │   -   │   0  │   0  │
 // │ RhpRegisterOsModule                               │ Mod │  1 │   1 │ real │   -   │   0  │   0  │
 // │ ----- Metadata & Handle Maintenance ------------- │     │    │     │      │       │      │      │
-// │ RhGetRuntimeHelperForType                         │ Mta │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhGetNewObjectHelper                              │ Mta │  1 │   1 │ real │   -   │   0  │   0  │
 // │ RhHandleGetDependent                              │ Mta │  1 │   2 │ real │   -   │   0  │   0  │
 // │ RhHandleSetDependentSecondary                     │ Mta │  2 │   0 │ real │   -   │   0  │   0  │
 // └───────────────────────────────────────────────────┴─────┴────┴─────┴──────┴───────┴──────┴──────┘
@@ -191,24 +191,22 @@
 //   RhpFallbackFailFast         — calls ExceptionHelper.FailFast(); would crash the suite.
 //   RhThrowEx                   — assembly-backed exception dispatch, unsafe to invoke
 //                                 outside a real throw context.
-//   RhpCidResolve, RhpResolveInterfaceMethod, RhResolveDispatch*,
-//   RhNewInterfaceDispatchCell  — need a populated dispatch cell and method table
+//   RhpCidResolve, RhpDispatchResolve, RhpResolveInterfaceMethod,
+//   RhResolveDispatch*          — need a populated dispatch cell and method table
 //                                 layout that only exists at real call sites.
+//   RhpRegisterDispatchCache    — a no-op CoreLib calls once, from a class constructor.
 //   RhFindBlob, RhGetOSModuleFromPointer, RhpCreateTypeManager,
 //   RhpGetClasslibFunction*, RhpGetModuleSection, RhpRegisterOsModule,
 //                               — depend on TypeManager / module-header state set up
 //                                 by the early boot path; no synthetic inputs available.
 //   RhHandleGetDependent, RhHandleSetDependentSecondary,
-//   RhGetRuntimeHelperForType,
+//   RhGetNewObjectHelper,
 //   RhpHandleAlloc, RhpHandleAllocDependent,
 //   RhRegisterFrozenSegment, RhUpdateFrozenSegment
 //                               — require live GC handle/segment state; indirectly
 //                                 exercised by the Memory test suite.
 //   RhGetThreadStaticStorage    — ref return through scheduler state.
 //   RhTypeCast_CheckArrayStore  — UnsafeAccessor chain into CoreLib internals.
-//   RhpByRefAssignRef           — ARM64 only; forwards to an assembly stub. Indirectly
-//                                 exercised by the kernel's own ref-assignment paths
-//                                 on ARM64 CI.
 //
 // Endpoints marked "(asm)" are assembly in Cosmos.Kernel.Native.X64/ARM64 (Runtime.s), with
 // no C# body in src/Cosmos.Kernel.Core/Runtime/: their cells reach them the way CoreLib
@@ -219,42 +217,37 @@
 // MISSING STUBS (expected by dotnet NativeAOT, not implemented in cosmos)
 // =============================================================================
 //
-// Source: grep -rhoP 'RuntimeImport\("R[A-Za-z0-9_]+"' dotnet/runtime/src/coreclr/nativeaot/
+// Source: the RuntimeImport names of dotnet/runtime/src/coreclr/nativeaot/ (v11.0.1)
+// that no RuntimeExport, LibraryImport EntryPoint or assembly .global of src/ provides.
 //
-// Exception dispatch (12):
-//   RhpCallCatchFunclet, RhpCallFilterFunclet, RhpCallFinallyFunclet,
+// Exception dispatch (8):
 //   RhpCallPropagateExceptionCallback, RhpCopyContextFromExInfo,
 //   RhpEHEnumInitFromStackFrameIterator, RhpEHEnumNext,
 //   RhpFirstChanceExceptionNotification, RhpSfiInit, RhpSfiNext,
-//   RhpValidateExInfoStack, RhpGetDispatchCellInfo
+//   RhpValidateExInfoStack
 //
-// GC (full / background / server / knobs) (22):
-//   RhCancelFullGCNotification, RhEndNoGCRegion, RhGetCurrentObjSize,
-//   RhGetGcLatencyMode, RhGetGCNow,
-//   RhGetKnobValues, RhGetLastGCDuration,
-//   RhGetLastGCStartTime, RhGetLoadedOSModules, RhGetLohCompactionMode,
-//   RhGetTotalPauseDuration,
-//   RhIsGCBridgeActive, RhpGetNextFinalizableObject,
+// GC (full / background / server / knobs) (18):
+//   RhCancelFullGCNotification, RhGetCurrentObjSize, RhGetGcLatencyMode,
+//   RhGetGCNow, RhGetLastGCDuration, RhGetLastGCStartTime, RhGetLoadedOSModules,
+//   RhGetLohCompactionMode, RhGetTotalPauseDuration, RhpGetNextFinalizableObject,
 //   RhpInitializeGcStress, RhRegisterForFullGCNotification, RhRegisterGcCallout,
-//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhStartNoGCRegion,
-//   RhUnregisterGcCallout, RhWaitForFullGCApproach, RhWaitForFullGCComplete
+//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhUnregisterGcCallout,
+//   RhWaitForFullGCApproach, RhWaitForFullGCComplete
 //
-// Threading / thread abort / stack stubs (9):
-//   RhCurrentNativeThreadId, RhGetCommonStubAddress, RhGetDefaultStackSize,
-//   RhGetThreadEntryPointAddress, RhpCancelThreadAbort, RhpInitiateThreadAbort,
-//   RhpGetThreadAbortException, RhpSetThreadDoNotTriggerGC,
-//   RhRegisterInlinedThreadStaticRoot
+// Threading / thread interrupt / stack stubs (6):
+//   RhCheckAndClearPendingInterrupt, RhCurrentNativeThreadId,
+//   RhGetCommonStubAddress, RhGetInterruptApcCallback,
+//   RhpSetThreadDoNotTriggerGC, RhRegisterInlinedThreadStaticRoot
 //
-// Thunks / dispatch cell cache (9):
+// Thunks (7):
 //   RhGetCurrentThunkContext, RhpGetNumThunkBlocksPerMapping,
 //   RhpGetNumThunksPerBlock, RhpGetThunkBlockSize, RhpGetThunkDataBlockAddress,
-//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress, RhpSearchDispatchCellCache,
-//   RhpUpdateDispatchCellCache
+//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress
 //
 // Allocation variants (4):
 //   RhpNewArrayFastAlign8, RhpNewFastAlign8, RhpNewFastMisalign, RhpNewFinalizableAlign8
 //
-// Handles / Ref-counted / Objective-C / Cross-reference (5 — RhHandleGet now implemented):
+// Handles / Ref-counted / Objective-C / Cross-reference (5):
 //   RhHandleTryGetCrossReferenceContext, RhpHandleAllocCrossReference,
 //   RhRegisterObjectiveCMarshalBeginEndCallback, RhRegisterRefCountedHandleCallback,
 //   RhUnregisterRefCountedHandleCallback
@@ -262,9 +255,8 @@
 // Interlocked CmpXchg variants (2):
 //   RhpLockCmpXchg32, RhpLockCmpXchg64
 //
-// Misc (5):
+// Misc (2):
 //   RhCompareObjectContentsAndPadding, RhResolveDynamicInterfaceCastableDispatchOnType
-//   (+ 3 already listed above)
 
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.Core.CPU;

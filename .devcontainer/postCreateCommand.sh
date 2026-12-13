@@ -90,7 +90,7 @@ ls -la artifacts/package/release/Cosmos.Kernel.Native.*.nupkg
 echo "Building and packing architecture-independent kernel packages..."
 # The shipped drivers hold no architecture-specific code: one RID-less build
 # (which builds Core, HAL and System RID-less too)
-# and one lib/net10.0 package over the HAL and System public surfaces.
+# and one lib/net11.0 package over the HAL and System public surfaces.
 dotnet build src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release -p:GeneratePackageOnBuild=false
 dotnet pack src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release --no-build -o artifacts/package/release
 dotnet build src/Cosmos.Kernel.Debug/Cosmos.Kernel.Debug.csproj -c Release -p:GeneratePackageOnBuild=false

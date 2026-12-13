@@ -728,7 +728,7 @@ public partial class Engine
         // Candidate paths: standard obj layout and UseArtifactsOutput layout
         string[] candidates =
         [
-            Path.Combine(projectDir, "obj", "Debug", "net10.0", rid, "cosmos", "coverage-map.txt"),
+            Path.Combine(projectDir, "obj", "Debug", "net11.0", rid, "cosmos", "coverage-map.txt"),
             Path.Combine(projectDir, "..", "..", "artifacts", "obj", projectName, $"debug_{rid}", "cosmos", "coverage-map.txt"),
         ];
 

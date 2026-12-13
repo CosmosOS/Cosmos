@@ -40,54 +40,19 @@ internal unsafe class MetaTable
         GarbageCollector.HandleSetSecondary(handle, pSecondary);
     }
 
-    [RuntimeExport("RhGetRuntimeHelperForType")]
-    internal static unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, RuntimeHelperKind kind)
+    /// <summary>
+    /// The allocator CoreLib calls to create an object of <paramref name="pEEType"/>
+    /// (<c>RuntimeHelpers.GetUninitializedObject</c>, <c>Activator</c>): the
+    /// finalizable one when the type has a finalizer.
+    /// </summary>
+    [RuntimeExport("RhGetNewObjectHelper")]
+    internal static unsafe IntPtr RhGetNewObjectHelper(MethodTable* pEEType)
     {
-        switch (kind)
+        if (pEEType->IsFinalizable)
         {
-            case RuntimeHelperKind.AllocateObject:
-                if (pEEType->IsFinalizable)
-                {
-                    return (IntPtr)(delegate*<MethodTable*, void*>)&StartupCodeHelpers.RhpNewFinalizable;
-                }
-                else
-                {
-                    return (IntPtr)(delegate*<MethodTable*, void*>)&Memory.RhpNewFast;
-                }
-
-            case RuntimeHelperKind.IsInst:
-                if (pEEType->HasGenericVariance || pEEType->IsParameterizedType || pEEType->IsFunctionPointer)
-                {
-                    return (IntPtr)(delegate*<object, MethodTable**, int, object?>)&Casting.RhTypeCast_IsInstanceOfAny;
-                }
-                else if (pEEType->IsInterface)
-                {
-                    return (IntPtr)(delegate*<object, MethodTable*, bool>)&Casting.RhTypeCast_IsInstanceOfInterface;
-                }
-                else
-                {
-                    return (IntPtr)(delegate*<object, MethodTable*, object?>)&Casting.RhTypeCast_IsInstanceOfClass;
-                }
-
-            case RuntimeHelperKind.CastClass:
-                if (pEEType->HasGenericVariance || pEEType->IsParameterizedType || pEEType->IsFunctionPointer)
-                {
-                    return (IntPtr)(delegate*<object, MethodTable*, object>)&Casting.RhTypeCast_CheckCastAny;
-                }
-                else if (pEEType->IsInterface)
-                {
-                    return (IntPtr)(delegate*<object, MethodTable*, object?>)&Casting.RhTypeCast_CheckCastInterface;
-                }
-                else
-                {
-                    return (IntPtr)(delegate*<object, MethodTable*, object>)&Casting.RhTypeCast_CheckCastClass;
-                }
-
-            case RuntimeHelperKind.AllocateArray:
-                return (IntPtr)(delegate*<MethodTable*, int, void*>)&Memory.RhpNewArrayFast;
-
-            default:
-                return IntPtr.Zero;
+            return (IntPtr)(delegate*<MethodTable*, void*>)&StartupCodeHelpers.RhpNewFinalizable;
         }
+
+        return (IntPtr)(delegate*<MethodTable*, void*>)&Memory.RhpNewFast;
     }
 }

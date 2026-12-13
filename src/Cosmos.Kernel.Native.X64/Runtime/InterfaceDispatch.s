@@ -26,26 +26,32 @@ g_interfaceDispatchCache:
 
 .text
 
-// Dispatch on an interface: the target from the cache of resolved calls,
-// else resolved by RhpCidResolve (which caches it). Every dispatch site
-// calls it, its cell never changes.
+// Dispatch on an interface: the target the cell holds when the object has
+// the cell's type, else the one from the cache of resolved calls, else the
+// one RhpCidResolve resolves (and caches). Every interface call site calls
+// it with its own cell.
 //
 // On entry (System V ABI):
 //   rdi = 'this' pointer (the object we're dispatching on)
 //   r11 = pointer to the interface dispatch cell
 //
-// The dispatch cell structure is:
-//   Cell[0].m_pStub  = pointer to this function (RhpInitialDynamicInterfaceDispatch)
-//   Cell[0].m_pCache = interface type pointer | flags
-//   Cell[1].m_pStub  = 0
-//   Cell[1].m_pCache = interface slot number
+// The dispatch cell (zero until the site's first call) is:
+//   [r11]     = the type of the object the cell resolved for first
+//   [r11 + 8] = the target resolved for it
 //
-.global RhpInitialDynamicInterfaceDispatch
+.global RhpInterfaceDispatch
 .balign 16
-RhpInitialDynamicInterfaceDispatch:
+RhpInterfaceDispatch:
     // The object's type. On a null this, the AV the caller expects.
     mov     rax, [rdi]
 
+    // The type the cell resolved for: jump to its target. RhpCidResolve
+    // writes the target before the type.
+    cmp     rax, [r11]
+    jne     .Lcache
+    jmp     qword ptr [r11 + 8]
+
+.Lcache:
     // The cache entry of this cell and type, at
     // ((cell ^ type) * 0x9E3779B1) >> 52, times 32 (as Remember computes
     // it). rax and r10 carry no argument: they are free until the target.
@@ -138,17 +144,9 @@ RhpInitialDynamicInterfaceDispatch:
     jmp     r10
 
 // void* get_interface_dispatch_cache(void)
-// The cache RhpInitialDynamicInterfaceDispatch looks calls up in, for
+// The cache RhpInterfaceDispatch looks calls up in, for
 // CachedInterfaceDispatch.Remember to fill.
 .global get_interface_dispatch_cache
 get_interface_dispatch_cache:
     lea     rax, [rip + g_interfaceDispatchCache]
-    ret
-
-// void* get_initial_dynamic_interface_dispatch(void)
-// The stub RhNewInterfaceDispatchCell puts in the cells it creates at runtime
-// (the type loader's generic dictionaries).
-.global get_initial_dynamic_interface_dispatch
-get_initial_dynamic_interface_dispatch:
-    lea     rax, [rip + RhpInitialDynamicInterfaceDispatch]
     ret

@@ -47,7 +47,7 @@
        Visual Studio) was given the host's by the .NET SDK, because a kernel is
        self-contained: win-x64 on Windows. That kernel was compiled against
        the Windows CoreLib. It built without an error, its ISO went to
-       bin/<configuration>/net10.0/win-x64/cosmos/ and it did not boot
+       bin/<configuration>/net11.0/win-x64/cosmos/ and it did not boot
        (issue #3438).
        Set here, ahead of the import below: the props of the kernel packages,
        which that import brings in, pick the assemblies of an architecture by
