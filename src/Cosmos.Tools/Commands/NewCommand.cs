@@ -20,11 +20,23 @@ public class NewSettings : CommandSettings
     [DefaultValue("csharp")]
     public string Language { get; set; } = "csharp";
 
+    [CommandOption("-f|--framework")]
+    [Description("The .NET the kernel targets (net11.0, net10.0); the template's own, net11.0, when omitted")]
+    public string? Framework { get; set; }
+
     public override ValidationResult Validate()
     {
-        return NewCommand.TemplateFor(Language) is null
-            ? ValidationResult.Error($"Unknown language '{Language}': use csharp or vb.")
-            : ValidationResult.Success();
+        if (NewCommand.TemplateFor(Language) is null)
+        {
+            return ValidationResult.Error($"Unknown language '{Language}': use csharp or vb.");
+        }
+
+        if (Framework is not null && !NewCommand.s_frameworks.Contains(Framework))
+        {
+            return ValidationResult.Error($"Unknown framework '{Framework}': use {string.Join(" or ", NewCommand.s_frameworks)}.");
+        }
+
+        return ValidationResult.Success();
     }
 
     /*
@@ -42,6 +54,9 @@ public class NewSettings : CommandSettings
 
 public class NewCommand : AsyncCommand<NewSettings>
 {
+    /// <summary>The target frameworks the kernel templates take, as their <c>--framework</c> names them.</summary>
+    internal static readonly string[] s_frameworks = ["net11.0", "net10.0"];
+
     /// <summary>
     /// The <c>dotnet new</c> template that creates a kernel in
     /// <paramref name="language"/>, or null for a language Cosmos has no
@@ -60,13 +75,14 @@ public class NewCommand : AsyncCommand<NewSettings>
 
     /// <summary>
     /// The <c>dotnet new</c> that creates the kernel <paramref name="name"/>
-    /// from <paramref name="template"/> in <paramref name="outputDir"/>. The
-    /// arguments reach the process as a list, not as one joined string, so a
-    /// path that holds a space stays one argument.
+    /// from <paramref name="template"/> in <paramref name="outputDir"/>, for
+    /// <paramref name="framework"/> when one is given. The arguments reach the
+    /// process as a list, not as one joined string, so a path that holds a
+    /// space stays one argument.
     /// </summary>
-    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir)
+    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir, string? framework = null)
     {
-        string[] args =
+        List<string> args =
         [
             "new", template,
             "-n", name,
@@ -76,6 +92,11 @@ public class NewCommand : AsyncCommand<NewSettings>
             "--EnableGraphics", settings.Graphics.ToString().ToLower()
             */
         ];
+        if (framework is not null)
+        {
+            args.Add("--framework");
+            args.Add(framework);
+        }
 
         return new ProcessStartInfo("dotnet", args)
         {
@@ -95,13 +116,17 @@ public class NewCommand : AsyncCommand<NewSettings>
         AnsiConsole.WriteLine("  " + new string('-', 50));
         AnsiConsole.MarkupLine($"  Name: [blue]{settings.Name}[/]");
         AnsiConsole.MarkupLine($"  Language: [blue]{settings.Language.ToLowerInvariant()}[/]");
+        if (settings.Framework is not null)
+        {
+            AnsiConsole.MarkupLine($"  Framework: [blue]{settings.Framework}[/]");
+        }
         // AnsiConsole.MarkupLine($"  Architecture: [blue]{settings.Arch}[/]");
         // AnsiConsole.MarkupLine($"  Graphics: [blue]{(settings.Graphics ? "Yes" : "No")}[/]");
         AnsiConsole.WriteLine("  " + new string('-', 50));
         AnsiConsole.WriteLine();
 
         string outputDir = settings.Output ?? Path.Combine(Directory.GetCurrentDirectory(), settings.Name);
-        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir);
+        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir, settings.Framework);
 
         AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", psi.ArgumentList)}[/]");
         AnsiConsole.WriteLine();

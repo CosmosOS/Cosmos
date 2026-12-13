@@ -460,7 +460,7 @@ begin
   if not DotNetInstalled then
   begin
     if MsgBox('.NET SDK is required but was not found.' + #13#10 + #13#10 +
-              'Please install .NET 11.0 SDK from https://dot.net/download' + #13#10 + #13#10 +
+              'Please install the .NET 10 or .NET 11 SDK from https://dot.net/download' + #13#10 + #13#10 +
               'Continue anyway?', mbConfirmation, MB_YESNO) = IDNO then
     begin
       Result := False;

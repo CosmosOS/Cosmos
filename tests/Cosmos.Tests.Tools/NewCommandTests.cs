@@ -42,6 +42,37 @@ public class NewCommandTests
         Assert.Equal("cosmos-kernel-csharp", NewCommand.TemplateFor(settings.Language));
     }
 
+    [Theory]
+    [InlineData("net10.0")]
+    [InlineData("net11.0")]
+    public void Validate_AcceptsTheFrameworksOfTheTemplates(string framework)
+    {
+        NewSettings settings = new NewSettings { Name = "MyKernel", Framework = framework };
+
+        Assert.True(settings.Validate().Successful);
+    }
+
+    [Theory]
+    [InlineData("net9.0")]
+    [InlineData("net12.0")]
+    [InlineData("NET10.0")]
+    public void Validate_RejectsAnotherFramework(string framework)
+    {
+        NewSettings settings = new NewSettings { Name = "MyKernel", Framework = framework };
+
+        Assert.False(settings.Validate().Successful);
+    }
+
+    [Fact]
+    public void CreateStartInfo_Framework_GoesToTheTemplate()
+    {
+        string[] expected = ["new", "cosmos-kernel-vb", "-n", "MyKernel", "-o", "MyKernel", "--framework", "net10.0"];
+
+        ProcessStartInfo startInfo = NewCommand.CreateStartInfo("cosmos-kernel-vb", "MyKernel", "MyKernel", "net10.0");
+
+        Assert.Equal(expected, startInfo.ArgumentList);
+    }
+
     [Fact]
     public void CreateStartInfo_OutputWithASpace_StaysOneArgument()
     {
