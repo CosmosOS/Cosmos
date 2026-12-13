@@ -42,7 +42,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System**: Exercises `Cosmos.Kernel.System` logic that needs no hardware, in the host process (`TcpConnection` receive buffer, `Address` identity and formatting, the WAV reading of `WaveHeader`, `MemoryAudioStream` and `WaveAudioStream`, the last one over an in-memory `IVfsFileHandle`, and the square wave `ToneAudioStream` generates for `Console.Beep`). One nested fixture per member under test, holding an `InternalsVisibleTo` grant from the library.
+- **Cosmos.Kernel.Tests.System**: Exercises `Cosmos.Kernel.System` logic that needs no hardware, in the host process (`TcpConnection` receive buffer, `Address` identity and formatting, the WAV reading of `WaveHeader`, `MemoryAudioStream` and `WaveAudioStream`, the last one over an in-memory `IVfsFileHandle`, the square wave `ToneAudioStream` generates for `Console.Beep`, and the DEFLATE, zlib and gzip decoding of `ZLibInflater` and its `Crc32`, checked against the host's own zlib). One nested fixture per member under test, holding an `InternalsVisibleTo` grant from the library.
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
