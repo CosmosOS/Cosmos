@@ -1,6 +1,6 @@
 # Translating the docs
 
-The documentation is published in English, French and Simplified Chinese, and the English pages are the reference the other two follow. This page explains how a translated page is laid out and built, how its headings keep the English anchors, how it records the English page it was made from, how the docs build reports a translation that has fallen behind, and what a contributor does when an English page changes.
+The documentation is published in English, French and Simplified Chinese, and the English pages are the reference the other two follow. This page explains how a translated page is laid out and built, how its headings keep the English anchors, how it records the English page it was made from, how the docs build reports a translation that has fallen behind, what a contributor does when an English page changes, and how to edit the three languages side by side on a local build.
 
 ---
 
@@ -52,6 +52,20 @@ python3 .github/scripts/docs-i18n.py check articles/user/timers.md
 A new English page goes in the `toc.yml` of its folder as usual. Until it is translated, `check` reports it as missing in each language and reports the translated `toc.yml` as different from the English one; the translated tables of contents only list it once the translation exists, since a translated build reports a missing page only at `info` level and would publish the entry as a broken link (`check` reports such an entry). A page that is renamed or deleted takes its translations with it, or `check` reports them as orphans.
 
 The deploy keeps the files already published, because the released versions live next to the dev site on the Pages repository. A deleted translation therefore stays online, and the language dropdown, which finds a page by asking for its URL, still opens it; remove it from the Pages repository as well.
+
+## Editing side by side
+
+Updating a translation means reading the English page and the translated one together, and changing a sentence where you read it instead of hunting for it in a Markdown file. `make docs-edit` serves the site for that, on `http://localhost:8080/_edit/`:
+
+```bash
+make docs-edit
+```
+
+It shows a page of the site in each language, side by side. The three columns scroll together, a link followed in one of them opens the same page in the other two, and the block under the mouse is marked in all three. Each block of an article, from a heading to a diagram, has a pencil that opens the Markdown it was built from in place of the block. Saving writes the Markdown back to its file, and the page comes back rebuilt at the same place a few seconds later, because the server builds the articles of that language alone and resolves their links to the API reference through the last full build. A Markdown file saved from another editor rebuilds its page the same way.
+
+Above each translation, a badge says whether its `source_hash` still matches the English page. When it does not, "What changed" shows the edits made to the English page since the translation was stamped, with the changed words marked, and "Mark up to date" stamps the page once the translation says the same thing again. The pages that have an audio version keep it: the server synthesizes the blocks an edit changed when `edge-tts` is installed (`.github/scripts/docs-audio.py`).
+
+The server needs the API reference of a full build, so run `make docs` once before it. The pages it builds keep the Markdown line of every block, which a published build never does: run `make docs` again afterwards to get the site as it is published. It listens on `localhost` only, since whoever reaches it can write to the files of `docs/`.
 
 ## Adding a language
 

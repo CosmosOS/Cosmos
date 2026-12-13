@@ -1,11 +1,11 @@
 ---
-source_hash: 764844b2f9b77dcefd260b00130e02ca26a487a6
+source_hash: 8dcbf783fa4173403c99d3c6359203a2185a6d3b
 ---
 <a id="translating-the-docs"></a>
 
 # Traduire la documentation
 
-La documentation est publiée en anglais, en français et en chinois simplifié, et les pages anglaises sont la référence que suivent les deux autres. Cette page explique comment une page traduite est organisée et générée, comment ses titres conservent les ancres anglaises, comment elle enregistre la page anglaise dont elle est issue, comment le build de la documentation signale une traduction qui a pris du retard, et ce que fait un contributeur quand une page anglaise change.
+La documentation est publiée en anglais, en français et en chinois simplifié, et les pages anglaises sont la référence que suivent les deux autres. Cette page explique comment une page traduite est organisée et générée, comment ses titres conservent les ancres anglaises, comment elle enregistre la page anglaise dont elle est issue, comment le build de la documentation signale une traduction qui a pris du retard, ce que fait un contributeur quand une page anglaise change, et comment modifier les trois langues côte à côte sur un build local.
 
 ---
 
@@ -67,6 +67,22 @@ python3 .github/scripts/docs-i18n.py check articles/user/timers.md
 Une nouvelle page anglaise va dans le `toc.yml` de son dossier, comme d'habitude. Tant qu'elle n'est pas traduite, `check` la signale comme manquante dans chaque langue et signale le `toc.yml` traduit comme différent de l'anglais ; les tables des matières traduites ne la listent qu'une fois la traduction faite, puisqu'un build traduit ne signale une page absente qu'au niveau `info` et publierait l'entrée comme un lien cassé (`check` signale une telle entrée). Une page renommée ou supprimée emporte ses traductions avec elle, sinon `check` les signale comme orphelines.
 
 Le déploiement conserve les fichiers déjà publiés, parce que les versions publiées sont rangées à côté du site de développement dans le dépôt Pages. Une traduction supprimée reste donc en ligne, et le menu déroulant des langues, qui trouve une page en demandant son URL, l'ouvre encore ; supprimez-la aussi du dépôt Pages.
+
+<a id="editing-side-by-side"></a>
+
+## Modifier côte à côte
+
+Mettre à jour une traduction, c'est lire ensemble la page anglaise et la page traduite, et corriger une phrase là où on la lit au lieu de la chercher dans un fichier Markdown. `make docs-edit` sert le site pour cela, sur `http://localhost:8080/_edit/` :
+
+```bash
+make docs-edit
+```
+
+Il affiche une page du site dans chaque langue, côte à côte. Les trois colonnes défilent ensemble, un lien suivi dans l'une d'elles ouvre la même page dans les deux autres, et le bloc sous la souris est marqué dans les trois. Chaque bloc d'un article, du titre au diagramme, porte un crayon qui ouvre, à la place du bloc, le Markdown dont il est issu. L'enregistrement réécrit ce Markdown dans son fichier, et la page revient reconstruite au même endroit quelques secondes plus tard, parce que le serveur ne construit que les articles de cette langue et résout leurs liens vers la référence de l'API grâce au dernier build complet. Un fichier Markdown enregistré depuis un autre éditeur reconstruit sa page de la même façon.
+
+Au-dessus de chaque traduction, un badge indique si son `source_hash` correspond toujours à la page anglaise. Sinon, « What changed » montre les modifications apportées à la page anglaise depuis l'estampillage de la traduction, avec les mots changés marqués, et « Mark up to date » estampille la page une fois que la traduction dit de nouveau la même chose. Les pages qui ont une version audio la gardent : le serveur synthétise les blocs qu'une modification a changés quand `edge-tts` est installé (`.github/scripts/docs-audio.py`).
+
+Le serveur a besoin de la référence de l'API d'un build complet : lancez `make docs` une fois avant lui. Les pages qu'il construit conservent la ligne Markdown de chaque bloc, ce que ne fait jamais un build publié : relancez `make docs` après pour retrouver le site tel qu'il est publié. Il n'écoute que sur `localhost`, puisque quiconque l'atteint peut écrire dans les fichiers de `docs/`.
 
 <a id="adding-a-language"></a>
 
