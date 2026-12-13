@@ -37,6 +37,11 @@ on:
         required: false
         type: boolean
         default: false
+      framework:
+        description: 'Target framework the kernel is built for (net10.0 or net11.0); empty builds the one the test kernels set'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   run-tests:
@@ -137,6 +142,10 @@ jobs:
           if [ "${{ inputs.coverage }}" = "true" ]; then
             COVERAGE_ARG="--coverage"
           fi
+          FRAMEWORK_ARG=""
+          if [ -n "${{ inputs.framework }}" ]; then
+            FRAMEWORK_ARG="--framework=${{ inputs.framework }}"
+          fi
           echo "Running ${{ inputs.suite_name }} kernel tests for ${{ matrix.arch }}..."
           dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csproj \
             --no-build \
@@ -145,7 +154,8 @@ jobs:
             $TIMEOUT \
             test-results-${{ inputs.suite_id }}-${{ matrix.arch }}.xml \
             ci \
-            $COVERAGE_ARG
+            $COVERAGE_ARG \
+            $FRAMEWORK_ARG
         timeout-minutes: ${{ inputs.step_timeout_minutes }}
         continue-on-error: false
 

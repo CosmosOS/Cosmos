@@ -567,6 +567,175 @@ jobs:
       head_ref: ${{ github.head_ref || github.ref_name }}
 
   # ── Summary ───────────────────────────────────────────────────────────────────
+  # ── .NET 10 ─────────────────────────────────────────────────────────────────
+  # The suites above build their kernels for net11.0, the target framework of
+  # the test kernels. These build some again for net10.0: the packages are the
+  # same, and the switch Cosmos.Sdk sets from the target framework gives them
+  # the .NET 10 runtime contract (interface dispatch, module sections, ARM64
+  # write barriers) and the .NET 10 plugs (Network, File).
+  helloworld-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: HelloWorld (.NET 10)
+      suite_id: helloworld-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.HelloWorld
+      timeout_x64: 60
+      timeout_arm64: 90
+      step_timeout_minutes: 5
+      framework: net10.0
+
+  helloworld-net10-results:
+    needs: helloworld-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: HelloWorld (.NET 10)
+      suite_id: helloworld-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.HelloWorld
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  typecasting-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: TypeCasting (.NET 10)
+      suite_id: typecasting-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.TypeCasting
+      timeout_x64: 120
+      timeout_arm64: 180
+      step_timeout_minutes: 10
+      framework: net10.0
+
+  typecasting-net10-results:
+    needs: typecasting-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: TypeCasting (.NET 10)
+      suite_id: typecasting-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.TypeCasting
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  network-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: Network (.NET 10)
+      suite_id: network-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Network
+      timeout_x64: 120
+      timeout_arm64: 180
+      step_timeout_minutes: 10
+      framework: net10.0
+
+  network-net10-results:
+    needs: network-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: Network (.NET 10)
+      suite_id: network-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Network
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  runtime-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: Runtime (.NET 10)
+      suite_id: runtime-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Runtime
+      timeout_x64: 120
+      timeout_arm64: 180
+      step_timeout_minutes: 10
+      framework: net10.0
+
+  runtime-net10-results:
+    needs: runtime-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: Runtime (.NET 10)
+      suite_id: runtime-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Runtime
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  threading-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: Threading (.NET 10)
+      suite_id: threading-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Threading
+      # The scheduling-policy cells run three fixed CPU-share measurement
+      # windows on top of the lock/mutex waits, which TCG stretches further.
+      timeout_x64: 150
+      timeout_arm64: 240
+      step_timeout_minutes: 12
+      framework: net10.0
+
+  threading-net10-results:
+    needs: threading-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: Threading (.NET 10)
+      suite_id: threading-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Threading
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  garbagecollector-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: GarbageCollector (.NET 10)
+      suite_id: garbagecollector-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector
+      timeout_x64: 120
+      timeout_arm64: 180
+      step_timeout_minutes: 10
+      framework: net10.0
+
+  garbagecollector-net10-results:
+    needs: garbagecollector-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: GarbageCollector (.NET 10)
+      suite_id: garbagecollector-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
+  file-net10-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: File (.NET 10)
+      suite_id: file-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.File
+      timeout_x64: 180
+      timeout_arm64: 360
+      step_timeout_minutes: 10
+      framework: net10.0
+
+  file-net10-results:
+    needs: file-net10-tests
+    if: always()
+    uses: ./.github/workflows/kernel-test-results.yml
+    with:
+      suite_name: File (.NET 10)
+      suite_id: file-net10
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.File
+      event_name: ${{ github.event_name }}
+      head_ref: ${{ github.head_ref || github.ref_name }}
+
   test-summary:
     name: Test Summary
     runs-on: ubuntu-24.04
@@ -574,7 +743,7 @@ jobs:
     # read `needs.<suite>-tests.result`, and the `needs` context only exposes
     # direct dependencies: without the *-tests entries every row evaluates
     # to an empty string and renders "Failed" regardless of the real outcome.
-    needs: [ helloworld-tests, memory-tests, typecasting-tests, timer-tests, network-tests, runtime-tests, threading-tests, math-tests, random-tests, graphic-tests, audio-tests, power-tests, garbagecollector-tests, interrupts-tests, drivers-tests, pci-tests, virtio-tests, storage-tests, fat-tests, file-tests, iso9660-tests, helloworld-results, memory-results, typecasting-results, timer-results, network-results, runtime-results, threading-results, math-results, random-results, graphic-results, audio-results, power-results, garbagecollector-results, interrupts-results, drivers-results, pci-results, virtio-results, storage-results, fat-results, file-results, iso9660-results ]
+    needs: [ helloworld-tests, memory-tests, typecasting-tests, timer-tests, network-tests, runtime-tests, threading-tests, math-tests, random-tests, graphic-tests, audio-tests, power-tests, garbagecollector-tests, interrupts-tests, drivers-tests, pci-tests, virtio-tests, storage-tests, fat-tests, file-tests, iso9660-tests, helloworld-results, memory-results, typecasting-results, timer-results, network-results, runtime-results, threading-results, math-results, random-results, graphic-results, audio-results, power-results, garbagecollector-results, interrupts-results, drivers-results, pci-results, virtio-results, storage-results, fat-results, file-results, iso9660-results, helloworld-net10-tests, typecasting-net10-tests, network-net10-tests, runtime-net10-tests, threading-net10-tests, garbagecollector-net10-tests, file-net10-tests, helloworld-net10-results, typecasting-net10-results, network-net10-results, runtime-net10-results, threading-net10-results, garbagecollector-net10-results, file-net10-results ]
     if: always()
     steps:
       - name: 📊 Generate Summary
@@ -614,6 +783,13 @@ jobs:
           add_row "Fat"              "${{ needs.fat-tests.result }}"
           add_row "File"             "${{ needs.file-tests.result }}"
           add_row "Iso9660"          "${{ needs.iso9660-tests.result }}"
+          add_row "HelloWorld (.NET 10)" "${{ needs.helloworld-net10-tests.result }}"
+          add_row "TypeCasting (.NET 10)" "${{ needs.typecasting-net10-tests.result }}"
+          add_row "Network (.NET 10)" "${{ needs.network-net10-tests.result }}"
+          add_row "Runtime (.NET 10)" "${{ needs.runtime-net10-tests.result }}"
+          add_row "Threading (.NET 10)" "${{ needs.threading-net10-tests.result }}"
+          add_row "GarbageCollector (.NET 10)" "${{ needs.garbagecollector-net10-tests.result }}"
+          add_row "File (.NET 10)" "${{ needs.file-net10-tests.result }}"
 
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Run ID:** ${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
