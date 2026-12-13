@@ -43,9 +43,10 @@ DOCS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 SITE = os.path.join(DOCS, "_site")
 STORE = os.path.join(DOCS, "_audio")
 
-# What is read aloud, by language folder of the site: the voice that reads it,
-# and the folders of that language's site whose pages are narrated.
+# What is read aloud, by language: the voice that reads it, and the folders of
+# that language's site whose pages are narrated.
 NARRATED = {
+    "en": {"voice": "en-US-AvaNeural", "pages": ["articles/user"]},
     "fr": {"voice": "fr-FR-DeniseNeural", "pages": ["articles/user"]},
 }
 
@@ -65,14 +66,25 @@ BREAKS = HEADINGS | ITEMS | {"p", "div"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
 BREAK = "\x00"
+CODE_END = "\x01"
 STAMP = re.compile(r' data-audio="[0-9a-f]+"')
 
 # Units and numbers a voice reads badly as written: it says the abbreviation
 # of a binary size as a word, and that of a bit rate differently from one
-# sentence to the next. A size is singular when it counts one. A B counts
-# bytes only after a space: the B of "SP 800-90B" names a document. A long
-# hexadecimal number is announced, not spelled out digit by digit.
+# sentence to the next. A size is singular when it counts one and, in English,
+# when a determiner opens it, since it then qualifies the noun that follows (a
+# 4 KiB boundary, every 2 MiB block). A B counts bytes only after a space: the
+# B of "SP 800-90B" names a document. A long hexadecimal number is announced,
+# not spelled out digit by digit.
 UNITS = {
+    "en": [(r"\bKiB\b", "kibibytes"), (r"\bMiB\b", "mebibytes"), (r"\bGiB\b", "gibibytes"),
+           (r"(?<![\d.,])1 (kibi|mebi|gibi)bytes\b", r"1 \1byte"),
+           (r"(?i)\b(a|an|the|each|every|per|two|three|four|five|six|seven|eight|nine|ten) "
+            r"(\d+) (kibi|mebi|gibi)bytes\b", r"\1 \2 \3byte"),
+           (r"\bMb/s\b", "megabits per second"),
+           (r"(\d) B\b", r"\1 bytes"),
+           (r"\b0x[0-9A-Fa-f]{6,}\b", "(a hex value)"),
+           (r"\b0x([0-9A-Fa-f]{1,5})\b", r"hex \1")],
     "fr": [(r"\bKi[oB]\b", "kibioctets"), (r"\bMi[oB]\b", "mébioctets"), (r"\bGi[oB]\b", "gibioctets"),
            (r"(?<![\d.,])1 (kibi|mébi|gibi)octets\b", r"1 \1octet"),
            (r"\bMb/s\b", "mégabits par seconde"),
@@ -82,9 +94,12 @@ UNITS = {
 }
 
 # What a voice gets wrong in the running text, where the units and the
-# slashes of the code spans are words already: the French voice reads E/S as a
-# word of its own.
+# slashes of the code spans are words already. The English voice says the
+# slash that joins two words (PS/2, X/Y, try / catch), which the French one
+# passes over; the French one reads E/S as a word of its own. Both read a
+# fraction (1/8) right.
 PROSE = {
+    "en": [(r"(?<=[A-Za-z]) / (?=\w)", ", "), (r"(?<=[A-Za-z])/(?=\w)", " ")],
     "fr": [(r"\bE/S\b", "entrées-sorties")],
 }
 
@@ -92,6 +107,10 @@ PROSE = {
 # dash between spaces is left to the voice: in the guide it separates the two
 # halves of a log line more often than it subtracts.
 OPERATORS = {
+    "en": [("=>", " goes to "), ("<=", " less than or equal to "), (">=", " greater than or equal to "),
+           ("==", " equals "), ("->", " arrow "), ("=", " equals "),
+           ("+", " plus "), ("|", " "), ("*", " "), ("/", " slash "),
+           ("<", " "), (">", " ")],
     "fr": [("=>", " conduit à "), ("<=", " inférieur ou égal à "), (">=", " supérieur ou égal à "),
            ("==", " égale "), ("->", " flèche "), ("=", " égale "),
            ("+", " plus "), ("|", " "), ("*", " "), ("/", " slash "),
@@ -139,6 +158,9 @@ def spoken_code(code, lang):
 def spoken(parts, kind, lang):
     """What the voice is given for a block, from the pieces of text collected in it."""
     text = "".join(parts)
+    # A plural or a possessive written against an inline code span (the
+    # `using`s, `TimerManager`'s) stays attached to it.
+    text = re.sub(rf"{CODE_END}(?=s(?![A-Za-z0-9])|['’]s\b)", "", text).replace(CODE_END, " ")
     text = re.sub(rf"(?:\s*{BREAK})+", BREAK, text)
     text = re.sub(rf"^\s*{BREAK}", "", text)
     text = re.sub(rf"([.!?:;,…])\s*{BREAK}", r"\1 ", text)
@@ -257,7 +279,7 @@ class Page(HTMLParser):
         if block is None:
             return
         if tag == "code" and self.code is not None:
-            block.said.append(" " + spoken_code("".join(self.code), self.lang) + " ")
+            block.said.append(" " + spoken_code("".join(self.code), self.lang) + CODE_END)
             self.code = None
         if depth == block.depth:
             self.block = None
@@ -278,10 +300,23 @@ def audio_name(text, voice):
     return hashlib.sha1(f"{voice}\n{text}".encode()).hexdigest()[:16]
 
 
+def site_of(lang):
+    """The built site of a language: the root for English, its folder for a translation."""
+    return SITE if lang == "en" else os.path.join(SITE, lang)
+
+
+def language_of(page):
+    """The language of a built page: the one whose folder holds it, English outside any."""
+    first = os.path.relpath(os.path.abspath(page), SITE).split(os.sep)[0]
+    if first == os.pardir:
+        raise Unreadable(f"{page}: not a page of docs/_site")
+    return first if os.path.isfile(os.path.join(DOCS, first, "docfx.json")) else "en"
+
+
 def narrated_pages(lang):
     found = []
     for folder in NARRATED[lang]["pages"]:
-        for root, _, files in os.walk(os.path.join(SITE, lang, folder)):
+        for root, _, files in os.walk(os.path.join(site_of(lang), folder)):
             found += [os.path.join(root, name) for name in files if name.endswith(".html")]
     return sorted(found)
 
@@ -338,7 +373,8 @@ def build(args):
             if blocks:
                 pages[path] = (text, blocks)
         if not pages:
-            raise Unreadable(f"{lang}: no built page to narrate under docs/_site/{lang}, build the site first")
+            raise Unreadable(f"{lang}: no built page to narrate under docs/{os.path.relpath(site_of(lang), DOCS)}, "
+                             "build the site first")
 
         missing = {name: text for name, text in wanted.items()
                    if not os.path.isfile(os.path.join(store, name + ".mp3"))}
@@ -403,14 +439,14 @@ def main():
                          help="stamp with the audio the store already holds, synthesize nothing")
     p_build.add_argument("--strict", action="store_true", help="exit 1 when a block has no audio")
     p_text = sub.add_parser("text", help="print what is read aloud for a built page (for debugging)")
-    p_text.add_argument("pages", nargs="+", help="built pages, under docs/_site/<lang>/")
+    p_text.add_argument("pages", nargs="+", help="built pages of docs/_site")
     args = parser.parse_args()
 
     try:
         if args.command == "build":
             return build(args)
         for page in args.pages:
-            lang = os.path.relpath(os.path.abspath(page), SITE).split(os.sep)[0]
+            lang = language_of(page)
             if lang not in NARRATED:
                 raise Unreadable(f"{page}: not a built page of a narrated language ({', '.join(sorted(NARRATED))})")
             for block in Page(STAMP.sub("", read(page)), lang).blocks:

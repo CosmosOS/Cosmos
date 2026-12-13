@@ -157,8 +157,8 @@ docs-serve: docs
 	docfx serve $(DOCS_DIR)/_site --port $(DOCS_PORT)
 
 # Drop the generated site and the generated api/*.yml (both gitignored). The
-# audio of docs/_audio stays: synthesizing the French user guide again takes
-# about twenty minutes.
+# audio of docs/_audio stays: synthesizing a user guide again takes ten to
+# twenty minutes per language.
 docs-clean:
 	rm -rf $(DOCS_DIR)/_site
 	find $(DOCS_DIR)/api -name '*.yml' -delete
