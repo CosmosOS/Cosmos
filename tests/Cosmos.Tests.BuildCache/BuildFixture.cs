@@ -56,6 +56,18 @@ public class BuildFixture
     public string AsmObjDir { get; }
     public string CObjDir { get; }
 
+    /// <summary>The folder the patched references are written to, under the intermediate directory.</summary>
+    public string PatchedRefDir { get; }
+
+    /// <summary>The patched System.Private.CoreLib.</summary>
+    public string PatchedCoreLib { get; }
+
+    /// <summary>The patched System.Console.</summary>
+    public string PatchedConsole { get; }
+
+    /// <summary>The PDB the patcher writes beside the patched kernel.</summary>
+    public string PatchedKernelPdb { get; }
+
     /// <summary>The tree the ISO is made from, under the intermediate directory.</summary>
     public string IsoRootDir { get; }
 
@@ -88,6 +100,10 @@ public class BuildFixture
         AsmObjDir = Path.Combine(objBase, "cosmos", "asm");
         CObjDir = Path.Combine(objBase, "cosmos", "cobj");
         IsoRootDir = Path.Combine(objBase, "cosmos", "iso_root");
+        PatchedRefDir = Path.Combine(objBase, "cosmos", "ref");
+        PatchedCoreLib = Path.Combine(PatchedRefDir, "System.Private.CoreLib.dll");
+        PatchedConsole = Path.Combine(PatchedRefDir, "System.Console.dll");
+        PatchedKernelPdb = Path.Combine(objBase, "cosmos", "DevKernel_patched.pdb");
 
         DevKernelDir = Path.Combine(RootDir, "examples", "DevKernel");
         DevKernelCsproj = Path.Combine(DevKernelDir, "DevKernel.csproj");
@@ -384,6 +400,17 @@ public class BuildFixture
         return new FileRestorer(filePath, original);
     }
 
+    /// <summary>
+    /// Writes a new file into the DevKernel project, a source file the build then
+    /// compiles. Returns an IDisposable that deletes it.
+    /// </summary>
+    public IDisposable AddFile(string fileName, string content)
+    {
+        string path = Path.Combine(DevKernelDir, fileName);
+        File.WriteAllText(path, content);
+        return new FileRemover(path);
+    }
+
     private static string FindRepoRoot()
     {
         string dir = AppContext.BaseDirectory;
@@ -399,6 +426,21 @@ public class BuildFixture
 
         throw new InvalidOperationException(
             "Could not find repo root. Run tests from within the Cosmos repository.");
+    }
+
+    private sealed class FileRemover : IDisposable
+    {
+        private readonly string _path;
+
+        public FileRemover(string path)
+        {
+            _path = path;
+        }
+
+        public void Dispose()
+        {
+            File.Delete(_path);
+        }
     }
 
     private sealed class FileRestorer : IDisposable
