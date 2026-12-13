@@ -2,7 +2,10 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <IncludeBuildOutput>true</IncludeBuildOutput>
-    <SuppressDependenciesWhenPacking>false</SuppressDependenciesWhenPacking>
+    <!-- The analyzer, its code fixes and Cosmos.Build.API ship inside this package, under
+         analyzers/dotnet/cs, so it declares no dependency: the two project references
+         below would otherwise be written into it as packages to restore. -->
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
   </PropertyGroup>
   <PropertyGroup>
     <PackageId>Cosmos.Build.Analyzer.Patcher</PackageId>

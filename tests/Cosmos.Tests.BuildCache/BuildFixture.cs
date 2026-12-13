@@ -130,6 +130,16 @@ public class BuildFixture
     }
 
     /// <summary>
+    /// The packages of this build: the files of the local feed that carry the
+    /// build's version.
+    /// </summary>
+    public IReadOnlyList<string> PackageFiles()
+    {
+        string feedDir = Path.Combine(RootDir, "artifacts", "package", "release");
+        return [.. Directory.EnumerateFiles(feedDir, $"*.{CosmosVersion}.nupkg").Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
     /// Write a kernel named <paramref name="name"/> into <paramref name="projectDir"/>
     /// from the files of the <c>cosmos-kernel-csharp</c> template, the way
     /// <c>dotnet new</c> does: the template's name replaced and the package
