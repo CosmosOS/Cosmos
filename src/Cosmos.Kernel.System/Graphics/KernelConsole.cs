@@ -271,6 +271,24 @@ public class KernelConsole
     }
 
     /// <summary>
+    /// Gets and sets the background color as <see cref="Color"/>.
+    /// </summary>
+    internal Color BackgroundColor
+    {
+        get => Color.FromArgb((int)_backgroundColor);
+        set => _backgroundColor = (uint)value.ToArgb();
+    }
+
+    /// <summary>
+    /// Gets and sets the foreground color as <see cref="Color"/>.
+    /// </summary>
+    internal Color ForegroundColor
+    {
+        get => Color.FromArgb((int)_foregroundColor);
+        set => _foregroundColor = (uint)value.ToArgb();
+    }
+
+    /// <summary>
     /// Creates a new KernelConsole on the given canvas.
     /// </summary>
     /// <param name="canvas">The canvas to render to.</param>
@@ -480,6 +498,31 @@ public class KernelConsole
     internal static uint ConsoleColorToUint(ConsoleColor color)
     {
         return s_palette[(int)color];
+    }
+
+    /// <summary>
+    /// Finds the console color nearest to a color, by distance in RGB: the
+    /// color itself when the palette holds it. Alpha is not compared.
+    /// </summary>
+    internal static ConsoleColor NearestConsoleColor(Color color)
+    {
+        int nearest = 0;
+        int nearestDistance = int.MaxValue;
+        for (int i = 0; i < s_palette.Length; i++)
+        {
+            uint entry = s_palette[i];
+            int red = (int)((entry >> 16) & 0xFF) - color.R;
+            int green = (int)((entry >> 8) & 0xFF) - color.G;
+            int blue = (int)(entry & 0xFF) - color.B;
+            int distance = (red * red) + (green * green) + (blue * blue);
+            if (distance < nearestDistance)
+            {
+                nearest = i;
+                nearestDistance = distance;
+            }
+        }
+
+        return (ConsoleColor)nearest;
     }
 
     /// <summary>

@@ -1,11 +1,11 @@
 ---
-source_hash: 5fa39ad645c5d9a09f04707b4b2c70ec39ff2796
+source_hash: 7d4d4d0f3e70ba104eeee7d3e77aab6e570bc3d1
 ---
 <a id="console-sessions-and-telnet"></a>
 
 # 控制台会话与 Telnet
 
-本文将介绍 Cosmos Gen3 上的控制台会话：在本地显示设备上并排运行多个 shell，像 Linux 切换 tty 那样在它们之间切换，以及通过 Telnet 向远程终端提供 shell。
+本文将介绍 Cosmos Gen3 上的控制台会话：在本地显示设备上并排运行多个 shell，像 Linux 切换 tty 那样在它们之间切换，为它们的文字使用十六种控制台颜色之外的颜色，以及通过 Telnet 向远程终端提供 shell。
 
 控制台会话是 `System.Console` 可以绑定的一个控制台：一块屏幕，以及在它上面敲下的按键。`Console` 跟随调用线程。在某个会话上启动的线程读取该会话的按键并写入它的屏幕，因此同样的 `Console.ReadLine()` 和 `Console.WriteLine()` 代码无需修改就能在每个会话上运行，无论是本地会话还是远程会话。
 
@@ -75,6 +75,36 @@ SessionManager.Switch(2);   // show tty2
 
 QEMU 在窗口中运行时，宿主机桌面可能会在客户机收到之前截获 Alt 加功能键的组合；尤其是 Alt+F4 可能会关闭窗口。使用 Alt 加方向键，或在 shell 命令中调用 `SessionManager.Switch`，可以避免这个问题。
 
+<a id="console-colours"></a>
+
+## 控制台颜色
+
+会话把文字绘制在显示设备的画布上，而不是 VGA 文本模式中，因此它的颜色不限于 `ConsoleColor` 的十六种。`Console.ForegroundColor`、`Console.BackgroundColor` 和 `Console.ResetColor()` 的用法与在 .NET 的其他地方完全相同，`Cosmos.Kernel.System` 的 `ConsoleExtensions` 类还为 `Console` 添加了四个成员，它们接受并返回 `System.Drawing.Color`：
+
+```csharp
+using System.Drawing;
+using Cosmos.Kernel.System;
+
+Console.SetBackgroundColor(Color.FromArgb(18, 18, 18));
+Console.SetForegroundColor(Color.FromArgb(212, 212, 212));
+Console.Clear();   // fills the screen with the background
+Console.WriteLine("Charcoal and soft white");
+
+Console.SetForegroundColor(Color.Orange);
+Console.WriteLine("A colour ConsoleColor does not have");
+
+Color text = Console.GetForegroundColor();
+Console.ResetColor();   // white on black again
+```
+
+这四个成员是扩展成员，因此需要 `using Cosmos.Kernel.System;` 本身：新内核自带的别名 `using Sys = Cosmos.Kernel.System;` 不会把它们引入作用域。
+
+这样调用之后，`Console.ForegroundColor` 和 `Console.BackgroundColor` 读到的仍然是十六种颜色之一，即最接近的那一种。因此，先保存颜色、之后再恢复的代码照常工作，恢复的是这个最接近的颜色，而不是精确的颜色。把这两个属性中的任何一个设为十六种之外的值会抛出 `ArgumentException`，与 .NET 一致。
+
+`GetForegroundColor()` 和 `GetBackgroundColor()` 按值返回颜色。请通过 `ToArgb()` 进行比较，因为 `Color.Orange` 这样的具名颜色只与自身相等：在上面的调用之后，`Console.GetForegroundColor() == Color.Orange` 为 false。文字颜色的 alpha 通道同样起作用：`Color.FromArgb(67, 37, 21)` 是不透明的，而 `Color.FromArgb(0x432515)` 的 alpha 为 0，用它写出的文字不会被绘制。
+
+颜色属于会话，与 `Console` 的其余部分一样：线程修改的是自己所在会话的颜色，其他会话保持不变。
+
 <a id="serving-a-shell-over-telnet"></a>
 
 ## 通过 Telnet 提供 shell
@@ -111,7 +141,7 @@ server.Start();   // port 23 by default: new TelnetServer(shell, 2323) picks ano
 
 - 它回显输入的内容并抑制 go-ahead，从而让客户端进入逐字符模式，因此行编辑器在远程也能正常工作：方向键、Home 和 End、Backspace 和 Delete。
 - 它请求窗口大小（NAWS），因此会话的 `Console.WindowWidth` 和 `WindowHeight` 就是客户端的窗口大小，并会在窗口调整大小时随之变化。
-- 输出以 VT100 序列发送：颜色、光标移动和 `Console.Clear()` 在客户端上的显示效果与在显示设备上一致。
+- 输出以 VT100 序列发送：颜色、光标移动和 `Console.Clear()` 在客户端上的显示效果与在显示设备上一致。十六种控制台颜色之外的颜色是例外：客户端显示十六种中最接近的那一种。
 
 在 QEMU 用户模式网络下，将宿主机的一个端口转发到客户机的 23 端口，然后从宿主机连接：
 
@@ -143,7 +173,7 @@ $ telnet localhost 2323
 
 - 构造函数 `ConsoleSession(int cols, int rows)` 为会话提供屏幕，在被显示之前处于隐藏状态。重写 `Name`（会话在列表中显示的名称）和 `IsRemote`（返回 true）。
 - `EnqueueInput(KeyEvent)` 将终端发送的按键加入队列，并唤醒会话的读取者；可以从任何线程调用它。`Resize(cols, rows)` 跟随终端窗口的大小变化。
-- `On` 钩子报告每一个需要发送给终端的变化：`OnWritten` 对应每个字符，还有 `OnCleared`、`OnCursorMoved`、`OnCursorVisibilityChanged`、`OnColorsChanged`，可通过 `CursorLeft`、`CursorTop`、`ExplicitForeground` 和 `ExplicitBackground` 读取状态。它们在变化过程中运行，此时中断被屏蔽：记录发生了什么变化后立即返回，不要阻塞，也不要进行 I/O。`OnFlush` 和 `OnClosed` 在中断未屏蔽的情况下运行。
+- `On` 钩子报告每一个需要发送给终端的变化：`OnWritten` 对应每个字符，还有 `OnCleared`、`OnCursorMoved`、`OnCursorVisibilityChanged`、`OnColorsChanged`，可通过 `CursorLeft`、`CursorTop`、`ExplicitForeground` 和 `ExplicitBackground` 读取状态。这两个颜色始终是十六种控制台颜色之一，程序设置了十六种之外的颜色时则是最接近的那一种，因此可以用来索引一张包含十六个终端代码的表；`ExplicitForegroundColor` 和 `ExplicitBackgroundColor` 保存精确的颜色，供能够显示它们的终端使用。这些钩子在变化过程中运行，此时中断被屏蔽：记录发生了什么变化后立即返回，不要阻塞，也不要进行 I/O。`OnFlush` 和 `OnClosed` 在中断未屏蔽的情况下运行。
 - `SessionManager.TryRegister(session)` 将会话加入列表，然后 `SessionManager.Start(session, body)` 在它上面运行一个线程。
 
 内核的套接字不能安全地被两个线程同时使用，因此 Telnet 服务器在自己独有的一个线程上读写所有连接：它的钩子把数据追加到一个缓冲区，由该线程负责发送。
@@ -168,10 +198,12 @@ $ telnet localhost 2323
 | 列出已打开的会话 | `SessionManager.GetSessions()` |
 | 查找显示设备上的会话 | `SessionManager.Active` |
 | 在显示设备上显示会话 | `SessionManager.Switch(id)` |
+| 设置十六种之外的控制台颜色 | `Console.SetForegroundColor(color)`、`Console.SetBackgroundColor(color)` |
+| 读取精确的控制台颜色 | `Console.GetForegroundColor()`、`Console.GetBackgroundColor()` |
 | 通过 Telnet 提供 shell | `new TelnetServer(shell)`、`server.Start()`、`server.Stop()` |
 | 为远程终端编写会话类 | `ConsoleSession(cols, rows)`、`Name`、`IsRemote` |
 | 将终端发送的按键加入队列 | `EnqueueInput(key)` |
 | 跟随终端窗口的大小 | `Resize(cols, rows)` |
 | 获知需要发送给终端的变化 | `OnWritten`、`OnCleared`、`OnCursorMoved`、`OnCursorVisibilityChanged`、`OnColorsChanged` |
-| 读取光标位置和颜色 | `CursorLeft`、`CursorTop`、`ExplicitForeground`、`ExplicitBackground` |
+| 读取光标位置和颜色 | `CursorLeft`、`CursorTop`、`ExplicitForeground`、`ExplicitBackground`、`ExplicitForegroundColor`、`ExplicitBackgroundColor` |
 | 将远程会话加入列表并启动其线程 | `SessionManager.TryRegister(session)`、`SessionManager.Start(session, body)` |
