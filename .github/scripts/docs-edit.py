@@ -195,6 +195,8 @@ class Builder:
         # Language -> the files as they were when its last build started:
         # what the line numbers of its pages refer to.
         self.built_from = {}
+        # Language -> why its last build failed, until one succeeds.
+        self.failed = {}
         # Language -> built pages whose blocks may lack audio.
         self.voiceless = {}
         # Language -> the warnings its builds have reported so far: a build
@@ -209,14 +211,21 @@ class Builder:
             self.reasons.setdefault(lang, set()).add(reason)
             self.lock.notify()
 
-    def fresh(self, lang, rel):
-        """Whether the pages of lang were built from the file as it is now."""
+    def stale(self, lang, rel):
+        """Why the pages of lang were not built from the file as it is now, or
+        None when they were."""
         try:
             st = os.stat(os.path.join(DOCS, rel))
         except OSError:
-            return False
+            return f"docs/{rel} is gone"
         with self.lock:
-            return self.built_from.get(lang, {}).get(rel) == (st.st_mtime_ns, st.st_size)
+            if self.built_from.get(lang, {}).get(rel) == (st.st_mtime_ns, st.st_size):
+                return None
+            if lang in self.failed:
+                # No build is coming: waiting would not help.
+                return (f"docs/{rel} changed since this page was built, and the last build of the "
+                        f"{lang} pages failed: {self.failed[lang]}")
+        return f"docs/{rel} changed since this page was built: wait for the page to come back"
 
     def watch(self):
         while True:
@@ -280,11 +289,14 @@ class Builder:
             self.stamp_audio(lang)
         except BuildFailed as e:
             log(f"{lang}: build failed: {e}")
+            with self.lock:
+                self.failed[lang] = str(e)
             self.hub.send({"type": "built", "lang": lang, "ok": False, "kind": kind, "error": str(e),
                            "files": reasons[:8]})
             return
         with self.lock:
             self.built_from[lang] = snapshot
+            self.failed.pop(lang, None)
         seconds = round(time.monotonic() - started, 1)
         found = build_warnings(output)
         keys = {(w["file"], w["code"], w["message"]) for w in found}
@@ -312,6 +324,9 @@ class Builder:
         try:
             run = subprocess.run(self.docfx + ["build", config], cwd=folder_of(lang), env=env,
                                  capture_output=True, text=True, timeout=900)
+        except FileNotFoundError as e:
+            raise BuildFailed(f"docfx is not at {self.docfx[0]} any more: name it in DOCFX "
+                              "and start docs-edit.py again") from e
         except (OSError, subprocess.TimeoutExpired) as e:
             raise BuildFailed(str(e)) from e
         if run.returncode != 0:
@@ -534,8 +549,9 @@ def body_start(lines):
 def get_block(builder, lang, file, line, kind, following, previous=0, previous_kind=""):
     path = source_path(lang, file)
     rel = os.path.relpath(path, DOCS).replace(os.sep, "/")
-    if not builder.fresh(lang, rel):
-        raise Refused(409, f"docs/{rel} changed since this page was built: wait for the page to come back")
+    why = builder.stale(lang, rel)
+    if why:
+        raise Refused(409, why)
     data, _, lines = read_lines(path)
     if line and line < body_start(lines):
         raise Refused(400, "the front matter is not a block")
