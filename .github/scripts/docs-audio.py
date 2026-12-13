@@ -67,18 +67,34 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 BREAK = "\x00"
 STAMP = re.compile(r' data-audio="[0-9a-f]+"')
 
-# Units and numbers a voice reads badly as written.
+# Units and numbers a voice reads badly as written: it says the abbreviation
+# of a binary size as a word, and that of a bit rate differently from one
+# sentence to the next. A size is singular when it counts one. A B counts
+# bytes only after a space: the B of "SP 800-90B" names a document. A long
+# hexadecimal number is announced, not spelled out digit by digit.
 UNITS = {
-    "fr": [(r"\bKiB\b", "kibioctets"), (r"(\d)\s*B\b", r"\1 octets"),
-           (r"\b0x[0-9A-Fa-f]{6,}\b", "(adresse hexadécimale)"),
+    "fr": [(r"\bKi[oB]\b", "kibioctets"), (r"\bMi[oB]\b", "mébioctets"), (r"\bGi[oB]\b", "gibioctets"),
+           (r"(?<![\d.,])1 (kibi|mébi|gibi)octets\b", r"1 \1octet"),
+           (r"\bMb/s\b", "mégabits par seconde"),
+           (r"(\d) B\b", r"\1 octets"),
+           (r"\b0x[0-9A-Fa-f]{6,}\b", "(valeur hexadécimale)"),
            (r"\b0x([0-9A-Fa-f]{1,5})\b", r"hexa \1")],
 }
 
-# How the operators of an inline code span are said, the longer ones first.
+# What a voice gets wrong in the running text, where the units and the
+# slashes of the code spans are words already: the French voice reads E/S as a
+# word of its own.
+PROSE = {
+    "fr": [(r"\bE/S\b", "entrées-sorties")],
+}
+
+# How the operators of an inline code span are said, the longer ones first. A
+# dash between spaces is left to the voice: in the guide it separates the two
+# halves of a log line more often than it subtracts.
 OPERATORS = {
-    "fr": [("<=", " inférieur ou égal à "), (">=", " supérieur ou égal à "),
+    "fr": [("=>", " conduit à "), ("<=", " inférieur ou égal à "), (">=", " supérieur ou égal à "),
            ("==", " égale "), ("->", " flèche "), ("=", " égale "),
-           ("+", " plus "), (" - ", " moins "), ("|", " "), ("*", " "), ("/", " slash "),
+           ("+", " plus "), ("|", " "), ("*", " "), ("/", " slash "),
            ("<", " "), (">", " ")],
 }
 
@@ -127,7 +143,12 @@ def spoken(parts, kind, lang):
     text = re.sub(rf"^\s*{BREAK}", "", text)
     text = re.sub(rf"([.!?:;,…])\s*{BREAK}", r"\1 ", text)
     text = text.replace(BREAK, ". ")
+    # A name written outside a code span is said as one inside it, its
+    # underscores as spaces: a voice says "underscore" (FEATURES_OK).
+    text = re.sub(r"(?<=\w)_(?=\w)", " ", text)
     text = " ".join(spoken_units(text, lang).split())
+    for pattern, said in PROSE[lang]:
+        text = re.sub(pattern, said, text)
     # The spaces put around an inline code span, where punctuation follows it.
     # A full stop that opens a word (.csproj) keeps its space.
     text = re.sub(r" (,|\)|\.(?= |$))", r"\1", text).replace("( ", "(")
