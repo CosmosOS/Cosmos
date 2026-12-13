@@ -1,5 +1,5 @@
 ---
-source_hash: f7d72b4595e3c6448f6685eb24779c849bc235a9
+source_hash: d0abe4d86003c9d39acd9d5c2eae58715a61567b
 ---
 <a id="testing"></a>
 
@@ -43,6 +43,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `LoadPlugs_ShouldIgnoreClassesWithoutPlugAttribute`
   - `LoadPlugs_ShouldHandleOptionalPlugs`
   - `FindPluggedAssemblies_ShouldReturnMatchingAssemblies`
+  - `FindPluggedAssembliesWithPlugs_ListsThePlugAssembliesOfEachTarget`
 - **Cosmos.Tests.SourceGenerators** : exécute `CosmosEntryPointGenerator` et `DriverManifestGenerator` sur des compilations en mémoire et vérifie à l'identique le point d'entrée généré, le manifeste des pilotes et les diagnostics `COSMOSGEN` ; `FeatureParityTests` maintient `DriverFeature`, `KernelFeatures` et les stubs de test en phase, `ReferencedDriverTests` couvre les pilotes provenant d'assemblys référencés, publics ou sous une autorisation `InternalsVisibleTo`, `VisualBasicTests` vérifie les fichiers Visual Basic que reçoit un noyau Visual Basic, et `CachingTests` vérifie que l'ajout d'un pilote laisse le point d'entrée en cache.
 - **Cosmos.Tests.Patcher** : s'assure que les plugs sont correctement appliqués aux méthodes et aux types cibles.
   - `PatchAssembly_ShouldSkipWhenNoMatchingPlugs`
