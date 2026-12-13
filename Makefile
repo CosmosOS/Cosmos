@@ -55,7 +55,7 @@ DEV_DISK_FLAGS := -drive file=$(AHCI_IMG),if=none,id=ahcidisk,format=raw \
                   -device nvme,drive=nvmedisk,serial=cosmos-nvme
 
 .PHONY: setup build clean distclean run run-dev debug-dev disks test test-cache api \
-        docs docs-audio docs-serve docs-clean
+        docs docs-audio docs-serve docs-edit docs-clean
 
 setup:
 	./.devcontainer/postCreateCommand.sh
@@ -155,6 +155,14 @@ docs-audio:
 docs-serve: docs
 	@echo "Serving docs on http://localhost:$(DOCS_PORT) - Ctrl+C to stop."
 	docfx serve $(DOCS_DIR)/_site --port $(DOCS_PORT)
+
+# Edit the docs from the built site on http://localhost:$(DOCS_PORT)/_edit/:
+# English, French and Chinese side by side, a pencil on each block that opens
+# its Markdown, and the page rebuilt at each save (Ctrl+C to stop). Needs the
+# API reference of a full build (make docs) once.
+docs-edit:
+	@command -v docfx >/dev/null 2>&1 || dotnet tool update -g docfx --version $(DOCFX_VERSION)
+	python3 .github/scripts/docs-edit.py --port $(DOCS_PORT)
 
 # Drop the generated site and the generated api/*.yml (both gitignored). The
 # audio of docs/_audio stays: synthesizing a user guide again takes ten to

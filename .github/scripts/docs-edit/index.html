@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs side by side</title>
+<link rel="icon" href="/images/favicon.ico">
+<link rel="stylesheet" href="/public/docfx.min.css">
+<link rel="stylesheet" href="/_edit/app.css">
+<script>
+// The theme the site's own pages use, set before the first paint.
+(function () {
+    var theme = localStorage.getItem('theme') || 'auto';
+    var dark = theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+})();
+</script>
+<script type="module" src="/_edit/app.js"></script>
+</head>
+<body>
+<header class="edit-bar border-bottom">
+    <a class="edit-title" href="/" title="The site, one language at a time"><i class="bi bi-layout-three-columns" aria-hidden="true"></i> Docs side by side</a>
+    <span class="edit-page text-secondary" id="page"></span>
+    <div class="edit-controls">
+        <div class="btn-group btn-group-sm" role="group" aria-label="Languages shown" id="langs"></div>
+        <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="sync" checked>
+            <label class="form-check-label" for="sync">Scroll together</label>
+        </div>
+        <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="pencils" checked>
+            <label class="form-check-label" for="pencils">Pencils</label>
+        </div>
+        <button class="btn btn-sm btn-outline-secondary" type="button" id="theme" title="Light or dark" aria-label="Light or dark"><i class="bi bi-circle-half" aria-hidden="true"></i></button>
+    </div>
+    <div class="edit-builds" id="builds" aria-live="polite"></div>
+</header>
+<div class="edit-notice alert alert-info" id="notice" role="status" hidden></div>
+<!-- Not a <main>: the site's stylesheet hides what a body > main holds besides its .content. -->
+<div class="edit-columns" id="columns"></div>
+</body>
+</html>

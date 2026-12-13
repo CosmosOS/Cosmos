@@ -1,0 +1,200 @@
+/* The side-by-side view (app.js): a bar, then one column per language that
+   fills the rest of the window. Colours come from the site's Bootstrap
+   variables, so the dark theme follows. */
+
+html,
+body {
+    height: 100%;
+}
+
+body {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    overflow: hidden;
+}
+
+.edit-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem 1rem;
+    padding: .4rem .75rem;
+    background: var(--bs-tertiary-bg);
+}
+
+.edit-title {
+    font-weight: 600;
+    color: var(--bs-body-color);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.edit-page {
+    font-family: var(--bs-font-monospace);
+    font-size: .85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1 1 10rem;
+}
+
+.edit-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+}
+
+.edit-controls .form-check {
+    margin: 0;
+    font-size: .875rem;
+}
+
+.edit-builds {
+    display: flex;
+    gap: .25rem;
+}
+
+.edit-build {
+    --bs-btn-padding-y: .1rem;
+    --bs-btn-font-size: .8rem;
+    border: 1px solid var(--bs-border-color);
+    white-space: nowrap;
+}
+
+.edit-build[data-state="ok"] i {
+    color: var(--bs-success);
+}
+
+.edit-build[data-state="warned"] i {
+    color: var(--bs-warning);
+}
+
+.edit-build[data-state="failed"] {
+    color: var(--bs-danger);
+    border-color: var(--bs-danger);
+}
+
+.edit-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    margin: 0;
+    padding: .5rem .75rem;
+    border-radius: 0;
+    white-space: pre-wrap;
+    font-size: .85rem;
+}
+
+.edit-notice span {
+    flex: 1;
+}
+
+.edit-columns {
+    display: grid;
+    flex: 1;
+    min-height: 0;
+}
+
+.edit-column {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-left: 1px solid var(--bs-border-color);
+}
+
+.edit-column:first-child {
+    border-left: 0;
+}
+
+.edit-column[hidden] {
+    display: none;
+}
+
+.edit-column-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem .5rem;
+    padding: .3rem .6rem;
+    border-bottom: 1px solid var(--bs-border-color);
+    font-size: .875rem;
+}
+
+.edit-lang {
+    font-weight: 600;
+}
+
+.edit-more {
+    --bs-btn-padding-x: .25rem;
+    --bs-btn-padding-y: 0;
+    --bs-btn-font-size: .8rem;
+}
+
+.edit-stamp {
+    --bs-btn-padding-y: 0;
+    --bs-btn-font-size: .8rem;
+    margin-left: auto;
+}
+
+.edit-panel {
+    max-height: 40%;
+    overflow: auto;
+    padding: .5rem .6rem;
+    border-bottom: 1px solid var(--bs-border-color);
+    background: var(--bs-tertiary-bg);
+    font-size: .8rem;
+}
+
+.edit-panel-title {
+    margin: 0 0 .35rem;
+}
+
+.edit-diff {
+    margin: 0 0 .5rem;
+    font-size: .78rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.edit-diff-add {
+    background: rgba(var(--bs-success-rgb), .16);
+}
+
+.edit-diff-del {
+    background: rgba(var(--bs-danger-rgb), .14);
+}
+
+.edit-diff-hunk {
+    color: var(--bs-secondary-color);
+}
+
+/* The words a rewritten line changed. */
+.edit-diff mark {
+    padding: 0;
+    color: inherit;
+}
+
+.edit-diff-add mark {
+    background: rgba(var(--bs-success-rgb), .45);
+}
+
+.edit-diff-del mark {
+    background: rgba(var(--bs-danger-rgb), .4);
+}
+
+.edit-problems {
+    margin: 0;
+    padding-left: 1.2rem;
+}
+
+.edit-column iframe {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bs-body-bg);
+}

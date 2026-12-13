@@ -1,0 +1,145 @@
+/* What .github/scripts/docs-edit.py adds to every page it serves (page.js).
+   Marks are drawn with outline and box-shadow, which take no room: a block
+   under the mouse must not move the text around it. */
+
+.docs-edit-hover {
+    outline: 1px dashed rgba(var(--bs-primary-rgb), .55);
+    outline-offset: 4px;
+    border-radius: 2px;
+}
+
+/* The block of another column that matches the one under the mouse or being
+   edited. */
+.docs-edit-peer {
+    background: rgba(var(--bs-warning-rgb), .14);
+    box-shadow: 0 0 0 5px rgba(var(--bs-warning-rgb), .14);
+    border-radius: 2px;
+}
+
+.docs-edit-pencil {
+    position: absolute;
+    z-index: 1030;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    line-height: 1;
+    color: var(--bs-primary);
+    background: var(--bs-body-bg);
+    border: 1px solid rgba(var(--bs-primary-rgb), .55);
+    border-radius: 50%;
+}
+
+.docs-edit-pencil:hover,
+.docs-edit-pencil:focus-visible {
+    color: var(--bs-body-bg);
+    background: var(--bs-primary);
+}
+
+.docs-edit-hidden {
+    display: none !important;
+}
+
+.docs-edit-box {
+    margin: 0 0 1rem;
+    padding: .5rem;
+    border: 1px solid rgba(var(--bs-primary-rgb), .6);
+    border-radius: .375rem;
+    background: var(--bs-tertiary-bg);
+}
+
+.docs-edit-where {
+    margin-bottom: .35rem;
+    font-size: .8rem;
+    color: var(--bs-secondary-color);
+}
+
+.docs-edit-text {
+    min-height: 3.5rem;
+    font-family: var(--bs-font-monospace);
+    font-size: .85rem;
+    line-height: 1.5;
+    resize: vertical;
+    overflow: hidden;
+}
+
+.docs-edit-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin-top: .5rem;
+}
+
+.docs-edit-hint,
+.docs-edit-state {
+    font-size: .8rem;
+    color: var(--bs-secondary-color);
+}
+
+.docs-edit-state {
+    margin-left: auto;
+}
+
+/* The block an edit came back with, for a moment after the page reloads. */
+.docs-edit-flash {
+    animation: docs-edit-flash 2.5s ease-out;
+    border-radius: 2px;
+}
+
+@keyframes docs-edit-flash {
+    from {
+        background: rgba(var(--bs-success-rgb), .25);
+        box-shadow: 0 0 0 5px rgba(var(--bs-success-rgb), .25);
+    }
+    to {
+        background: transparent;
+        box-shadow: 0 0 0 5px transparent;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .docs-edit-flash {
+        animation: none;
+    }
+}
+
+.docs-edit-toasts {
+    position: fixed;
+    left: 1rem;
+    bottom: 1rem;
+    z-index: 1060;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    max-width: min(32rem, calc(100vw - 2rem));
+}
+
+.docs-edit-toast {
+    margin: 0;
+    padding: .5rem .75rem;
+    font-size: .85rem;
+    box-shadow: var(--bs-box-shadow-sm);
+}
+
+/* Out of the reader's bar, which takes the bottom of the window. */
+.reader-open .docs-edit-toasts {
+    bottom: 4.5rem;
+}
+
+.docs-edit-open {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 1050;
+    background: var(--bs-body-bg);
+}
+
+.reader-open .docs-edit-open {
+    display: none;
+}
+
+/* Inside the side-by-side view, each column stays on its language: the view
+   moves the columns together. */
+.docs-edit-framed .language-select {
+    display: none;
+}

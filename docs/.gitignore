@@ -9,3 +9,5 @@
 _site
 # The audio files of the narrated pages (.github/scripts/docs-audio.py).
 _audio
+# The configuration of a build of the articles alone (.github/scripts/docs-edit.py).
+docfx.edit.json
