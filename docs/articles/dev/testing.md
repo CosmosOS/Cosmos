@@ -303,6 +303,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 4. *(Optional)* XML output path (JUnit format)
 5. *(Optional)* Mode: `ci` or `dev`
 
+**Options:** `--coverage` instruments the kernel for code coverage. `--framework=net10.0` builds it for .NET 10: the test kernels target `net11.0`, which `tests/Kernels/Directory.Build.props` sets, and the option passes the other target framework as `CosmosTestFramework`, since restore ignores a `TargetFramework` given on the command line. `make test KERNEL=Runtime FRAMEWORK=net10.0` does the same.
+
 **Recommended timeouts:**
 
 | Suite | x64 | ARM64 |
@@ -611,6 +613,7 @@ The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration t
 - `memory-tests`: Matrix build for x64/arm64
 - `memory-results`: Renders the combined PR comment into a `pr-comment-memory` artifact
 - one such pair per suite, through `fat-tests`/`fat-results`, `file-tests`/`file-results` and `iso9660-tests`/`iso9660-results`
+- `helloworld-net10-tests`/`helloworld-net10-results` and a pair for TypeCasting, Network, Runtime, Threading, GarbageCollector and File: the same suites built for `net10.0`, which run the .NET 10 interface dispatch, write barriers and plugs
 - `test-summary`: Final status summary
 
 **Triggers:**

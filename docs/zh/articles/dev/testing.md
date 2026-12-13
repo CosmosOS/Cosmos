@@ -1,5 +1,5 @@
 ---
-source_hash: d0abe4d86003c9d39acd9d5c2eae58715a61567b
+source_hash: b3e744339132aa2b2a1b60bb6a7b9e1d5a6197a6
 ---
 <a id="testing"></a>
 
@@ -343,6 +343,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. 超时时间（秒）
 4. *（可选）* XML 输出路径（JUnit 格式）
 5. *（可选）* 模式：`ci` 或 `dev`
+
+**选项：** `--coverage` 为内核插入代码覆盖率检测。`--framework=net10.0` 为 .NET 10 编译内核：测试内核的目标为 `net11.0`，由 `tests/Kernels/Directory.Build.props` 设置，该选项以 `CosmosTestFramework` 的名义传入另一个目标框架，因为还原会忽略在命令行上给出的 `TargetFramework`。`make test KERNEL=Runtime FRAMEWORK=net10.0` 的效果相同。
 
 **推荐的超时时间：**
 
@@ -690,6 +692,7 @@ CI 工作流（`.github/workflows/kernel-tests.yml`）在 x64 和 ARM64 上运�
 - `memory-tests`：x64/arm64 的矩阵构建
 - `memory-results`：将合并后的 PR 评论生成到 `pr-comment-memory` 产物中
 - 每个套件都有这样一对作业，直到 `fat-tests`/`fat-results`、`file-tests`/`file-results` 和 `iso9660-tests`/`iso9660-results`
+- `helloworld-net10-tests`/`helloworld-net10-results`，以及 TypeCasting、Network、Runtime、Threading、GarbageCollector 和 File 各一对：为 `net10.0` 编译的相同套件，运行 .NET 10 的接口分派、写屏障和 plug
 - `test-summary`：最终状态汇总
 
 **触发条件：**

@@ -1,5 +1,5 @@
 ---
-source_hash: d0abe4d86003c9d39acd9d5c2eae58715a61567b
+source_hash: b3e744339132aa2b2a1b60bb6a7b9e1d5a6197a6
 ---
 <a id="testing"></a>
 
@@ -343,6 +343,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. Délai d'expiration en secondes
 4. *(Facultatif)* Chemin de la sortie XML (format JUnit)
 5. *(Facultatif)* Mode : `ci` ou `dev`
+
+**Options :** `--coverage` instrumente le noyau pour la couverture de code. `--framework=net10.0` le compile pour .NET 10 : les noyaux de test ciblent `net11.0`, que fixe `tests/Kernels/Directory.Build.props`, et l'option transmet l'autre framework cible sous le nom `CosmosTestFramework`, car la restauration ignore un `TargetFramework` passé en ligne de commande. `make test KERNEL=Runtime FRAMEWORK=net10.0` fait de même.
 
 **Délais d'expiration recommandés :**
 
@@ -690,6 +692,7 @@ Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'in
 - `memory-tests` : build matriciel pour x64/arm64
 - `memory-results` : produit le commentaire de PR combiné dans un artefact `pr-comment-memory`
 - une paire de ce type par suite, jusqu'à `fat-tests`/`fat-results`, `file-tests`/`file-results` et `iso9660-tests`/`iso9660-results`
+- `helloworld-net10-tests`/`helloworld-net10-results` et une paire pour TypeCasting, Network, Runtime, Threading, GarbageCollector et File : les mêmes suites compilées pour `net10.0`, qui exécutent le dispatch d'interface, les barrières d'écriture et les plugs de .NET 10
 - `test-summary` : récapitulatif final de l'état
 
 **Déclencheurs :**

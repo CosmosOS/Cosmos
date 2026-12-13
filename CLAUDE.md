@@ -23,6 +23,7 @@ make run                            # Build + run in QEMU (x64 uses KVM)
 make clean                          # Remove output-x64/, output-arm64/, artifacts/
 make test KERNEL=Memory             # Run a kernel test suite (HelloWorld, Memory, TypeCasting, Timer, Network, Runtime, Threading, Math, GarbageCollector, Graphic, Audio, Storage, Fat, File, Iso9660, ...)
 make test KERNEL=HelloWorld ARCH=arm64 TIMEOUT=90
+make test KERNEL=Runtime FRAMEWORK=net10.0   # Build the test kernel for .NET 10 (the test kernels target net11.0)
 ```
 
 Build pipeline: Source -> Patcher (IL method replacement via Mono.Cecil) -> ILC (AOT) -> GCC (linking) -> ISO (xorriso + Limine bootloader).
@@ -35,11 +36,13 @@ The full rules are in the [Coding Guidelines](docs/articles/dev/coding-guideline
 
 Dual-arch (x64/ARM64) with compile-time selection via `DefineConstants` and `RuntimeIdentifier`:
 
-- **Native x64**: `src/Cosmos.Kernel.Native.X64/` - YASM `.asm` files (Runtime, InterfaceDispatch, Interrupts, etc.)
+- **Native x64**: `src/Cosmos.Kernel.Native.X64/` - YASM `.asm` files (Runtime, WriteBarriers, InterfaceDispatch, Interrupts, etc.)
 - **Native ARM64**: `src/Cosmos.Kernel.Native.ARM64/` - GAS `.s` files
 - **HAL x64**: `src/Cosmos.Kernel.HAL.X64/` (platform code only: the machine description, the line routing, the tick source, the firmware clock)
 - **HAL ARM64**: `src/Cosmos.Kernel.HAL.ARM64/` (platform code only: the machine description over ACPI, the device tree and the virt table, the line routing, the tick source, the firmware clock)
 - Multi-arch packages bundle both architectures; NuGet selects by RID at build time
+
+A kernel targets net10.0 or net11.0; the packages target net10.0 and serve both. Cosmos.Sdk sets the ILC feature switch `Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11` from the kernel's target framework, Core branches on `TargetRuntime.IsNet11` where the NativeAOT runtime contract changed (interface dispatch cells, module section rows), and the native packages assemble `Runtime/net10.0/` or `Runtime/net11.0/` (dispatch stubs, write barriers).
 
 ## Feature switches
 

@@ -95,6 +95,7 @@ dotnet test tests/Cosmos.Tests.Patcher            # one build-toolchain suite; S
 dotnet test tests/Cosmos.Kernel.Tests.System      # host-side unit tests of Cosmos.Kernel.System
 make test KERNEL=Memory         # kernel integration suite in QEMU
 make test KERNEL=Memory ARCH=arm64
+make test KERNEL=Memory FRAMEWORK=net10.0   # the same suite built for .NET 10
 ```
 
 Before submitting a PR, run the suites relevant to the change. CI runs both architectures; a PR needs both green.

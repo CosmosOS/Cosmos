@@ -16,7 +16,7 @@ This document establishes the coding style and architecture patterns for Cosmos 
 - [10. Memory & Safety](#10-memory--safety)
 - [11. Error Handling](#11-error-handling)
 - [12. Nullable Reference Types](#12-nullable-reference-types)
-- [13. Modern C# / .NET 11 Idioms](#13-modern-c--net-11-idioms)
+- [13. Modern C# / .NET 10 Idioms](#13-modern-c--net-10-idioms)
 - [14. AOT Constraints](#14-aot-constraints)
 - [15. Documentation](#15-documentation)
 - [16. Testing](#16-testing)
@@ -931,9 +931,9 @@ Nullable warnings (`CS86xx`) are not errors yet: do not introduce new ones.
 
 ---
 
-## 13. Modern C# / .NET 11 Idioms
+## 13. Modern C# / .NET 10 Idioms
 
-The project targets `<LangVersion>latest</LangVersion>` and .NET 11. Use modern language features throughout.
+The project targets `<LangVersion>latest</LangVersion>` and .NET 10. Use modern language features throughout.
 
 ### Modern Patterns
 
@@ -1136,7 +1136,7 @@ if (CosmosFeatures.KeyboardEnabled)
 
 NativeAOT imposes strict limitations. **All kernel code must be AOT-compatible.**
 
-Each .NET release improves NativeAOT, but the fundamental constraints remain.
+.NET 10 has improved NativeAOT with smaller binaries and broader platform support, but the fundamental constraints remain.
 
 ### Forbidden
 

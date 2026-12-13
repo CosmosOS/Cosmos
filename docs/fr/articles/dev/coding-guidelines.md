@@ -1,5 +1,5 @@
 ---
-source_hash: 7c6b9259ddfe657ca464127427730b6a5af54f23
+source_hash: 58faad776dc2851c0a242283fccfa46542d02f05
 ---
 <a id="coding-guidelines"></a>
 
@@ -23,7 +23,7 @@ Ce document établit le style de code et les modèles d'architecture de Cosmos G
 - [10. Mémoire et sûreté](#10-memory--safety)
 - [11. Gestion des erreurs](#11-error-handling)
 - [12. Types référence nullables](#12-nullable-reference-types)
-- [13. Idiomes modernes de C# / .NET 11](#13-modern-c--net-11-idioms)
+- [13. Idiomes modernes de C# / .NET 10](#13-modern-c--net-10-idioms)
 - [14. Contraintes AOT](#14-aot-constraints)
 - [15. Documentation](#15-documentation)
 - [16. Tests](#16-testing)
@@ -942,11 +942,11 @@ Les avertissements de nullabilité (`CS86xx`) ne sont pas encore des erreurs : n
 
 ---
 
-<a id="13-modern-c--net-11-idioms"></a>
+<a id="13-modern-c--net-10-idioms"></a>
 
-## 13. Idiomes modernes de C# / .NET 11
+## 13. Idiomes modernes de C# / .NET 10
 
-Le projet cible `<LangVersion>latest</LangVersion>` et .NET 11. Utilisez partout les fonctionnalités modernes du langage.
+Le projet cible `<LangVersion>latest</LangVersion>` et .NET 10. Utilisez partout les fonctionnalités modernes du langage.
 
 <a id="modern-patterns"></a>
 
@@ -1159,7 +1159,7 @@ if (CosmosFeatures.KeyboardEnabled)
 
 NativeAOT impose des limitations strictes. **Tout le code du noyau doit être compatible AOT.**
 
-Chaque version de .NET améliore NativeAOT, mais les contraintes fondamentales demeurent.
+.NET 10 a amélioré NativeAOT avec des binaires plus petits et une prise en charge plus large des plateformes, mais les contraintes fondamentales demeurent.
 
 <a id="forbidden"></a>
 
