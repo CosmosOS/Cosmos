@@ -24,7 +24,7 @@
 // |-----------------|---------------------|---------------------|---------------------|---------------------|---------------------|---------------------|
 // | T01 Clean       | runs                | runs                | runs                | runs                | runs                | runs                |
 // | T02 No-change   | OK hit + hash mtime | OK hit + hash mtime | OK snapshot eq      | OK snapshot eq      | OK hit + hash mtime | OK hit + hash mtime |
-// | T03 C# change   | rebuilds            | rebuilds            | OK snapshot eq      | OK snapshot eq      | rebuilds (mtime)    | rebuilds (mtime)    |
+// | T03 C# change   | kernel only         | rebuilds            | OK snapshot eq      | OK snapshot eq      | rebuilds (mtime)    | rebuilds (mtime)    |
 // | T04 C# revert   | OK hit              | OK hit              | OK hit              | OK hit              | OK hit              | OK hit              |
 // | T05 ASM change  | OK hit              | OK hit + mtime eq   | rebuilds (keys)     | OK snapshot eq      | rebuilds (mtime)    | rebuilds (mtime)    |
 // | T06 ASM revert  | OK hit              | OK hit              | OK hit              | OK hit              | OK hit              | OK hit              |
@@ -38,9 +38,14 @@
 // | T14 Switch flip | OK hit              | rebuilds (mtime)    | OK snapshot eq      | OK snapshot eq      | rebuilds (mtime)    | rebuilds (mtime)    |
 // | T15 isoFiles    | OK hit              | OK hit              | -                   | -                   | OK hit              | rebuilds (mtime)    |
 // | T16 /boot clash | build fails         | -                   | -                   | -                   | -                   | -                   |
+// | T17 Kernel plug | kernel + its target | rebuilds            | -                   | -                   | -                   | -                   |
+// | T18 Coverage    | every assembly      | rebuilds            | -                   | -                   | -                   | -                   |
+// | T19 Patch fails | build fails         | -                   | -                   | -                   | -                   | -                   |
 // |-----------------------------------------------------------------------------------------------------------------------------------------------------|
 //
 // =====================================================================
+
+using System.Text.RegularExpressions;
 
 namespace Cosmos.Tests.BuildCache;
 [Collection("BuildCache")]
@@ -93,6 +98,32 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
         Assert.True(result.Stdout.Contains("ILC cache hit"), $"{label}: missing ILC cache hit\n{result.Output}");
         Assert.True(result.Stdout.Contains("Linker cache hit"), $"{label}: missing linker cache hit\n{result.Output}");
         Assert.True(result.Stdout.Contains("ISO cache hit"), $"{label}: missing ISO cache hit\n{result.Output}");
+    }
+
+    /// <summary>The file names of the assemblies a build ran the patcher on, sorted.</summary>
+    private static List<string> PatchedAssemblies(BuildResult result)
+    {
+        return [.. Regex.Matches(result.Stdout, @"Batch patching: (.+?) -> ")
+            .Select(m => Path.GetFileName(m.Groups[1].Value.Trim()))
+            .Distinct()
+            .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>Asserts that a build patched every assembly it patches, keeping no earlier output.</summary>
+    private static void AssertEveryAssemblyPatched(BuildResult result, string label)
+    {
+        Assert.True(result.Success, $"{label}: build failed:\n{result.Output}");
+        Match counts = Regex.Match(result.Stdout, @"Patching (\d+) of (\d+) assemblies");
+        Assert.True(counts.Success, $"{label}: the patcher did not run\n{result.Output}");
+        Assert.Equal(counts.Groups[2].Value, counts.Groups[1].Value);
+        Assert.DoesNotContain("Patcher cache hit", result.Stdout);
+    }
+
+    /// <summary>Asserts that a build failed on the patcher's run for the kernel, naming it.</summary>
+    private static void AssertKernelPatchFailed(BuildResult result, string label)
+    {
+        Assert.False(result.Success, $"{label}: the build should fail:\n{result.Output}");
+        Assert.Matches(@"Cosmos\.Patcher failed for ""[^""]*DevKernel\.dll""", result.Output);
     }
 
     /// <summary>Builds and asserts that the ISO, and nothing upstream of it, was rebuilt.</summary>
@@ -197,7 +228,10 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
 
     // ==================================================================
     // TEST 3: C# change → only patcher + ILC + linker + ISO rebuild.
-    //                     ASM and CC stay strictly cached.
+    //                     ASM and CC stay strictly cached, and the
+    //                     patcher runs on the kernel alone: it plugs no
+    //                     type of another assembly, so System.Private.CoreLib
+    //                     and the other patched references are kept.
     // ==================================================================
     [Fact, TestPriority(3)]
     public void T03_CSharpChange_RebuildsManagedOnly()
@@ -205,6 +239,7 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
         DateTime elfBefore = File.GetLastWriteTimeUtc(_fixture.ElfFile);
         DateTime isoBefore = File.GetLastWriteTimeUtc(_fixture.IsoFile);
         DateTime ilcBefore = File.GetLastWriteTimeUtc(_fixture.IlcOutput);
+        DateTime coreLibBefore = File.GetLastWriteTimeUtc(_fixture.PatchedCoreLib);
         Dictionary<string, DateTime> asmObjBefore = SnapshotDir(_fixture.AsmObjDir, "*.obj");
         Dictionary<string, DateTime> cObjBefore = SnapshotDir(_fixture.CObjDir, "*.o");
 
@@ -220,6 +255,10 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
         //  rebuild messages and timestamps changed instead.)
         Assert.Contains("Batch patching:", result.Stdout);
         Assert.Contains("[ILC] Compiling:", result.Stdout);
+
+        // The kernel is the one assembly patched again.
+        Assert.Equal(["DevKernel.dll"], PatchedAssemblies(result));
+        Assert.Equal(coreLibBefore, File.GetLastWriteTimeUtc(_fixture.PatchedCoreLib));
 
         // ASM and CC object directories must be untouched (managed change
         // doesn't affect ASM or C compilation inputs).
@@ -651,5 +690,139 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
         BuildResult verify = _fixture.Build();
         Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
         AssertAllCacheHits(verify, "after the /boot clash is removed");
+    }
+
+    // ==================================================================
+    // TEST 17: A plug in the kernel makes the kernel an input of the
+    //          assembly it plugs. Adding one repatches that assembly with
+    //          the kernel, an edit of the kernel then repatches both, and
+    //          removing the plug repatches both once more.
+    //          System.Private.CoreLib, which the plug does not touch, stays
+    //          cached throughout.
+    // ==================================================================
+    private const string ConsolePlugSource = """
+        using Cosmos.Build.API.Attributes;
+
+        namespace DevKernel;
+
+        [Plug("System.Console")]
+        internal static class ConsoleImpl
+        {
+        }
+        """;
+
+    [Fact, TestPriority(17)]
+    public void T17_KernelPlug_RepatchesItsTarget()
+    {
+        string[] kernelAndConsole = ["DevKernel.dll", "System.Console.dll"];
+        DateTime coreLibBefore = File.GetLastWriteTimeUtc(_fixture.PatchedCoreLib);
+        DateTime consoleBefore = File.GetLastWriteTimeUtc(_fixture.PatchedConsole);
+
+        Thread.Sleep(1100);
+        using (IDisposable plug = _fixture.AddFile("PatchCacheConsoleImpl.cs", ConsolePlugSource))
+        {
+            BuildResult added = _fixture.Build();
+            Assert.True(added.Success, $"Build with a plug in the kernel failed:\n{added.Output}");
+            Assert.Equal(kernelAndConsole, PatchedAssemblies(added));
+            Assert.NotEqual(consoleBefore, File.GetLastWriteTimeUtc(_fixture.PatchedConsole));
+
+            consoleBefore = File.GetLastWriteTimeUtc(_fixture.PatchedConsole);
+            Thread.Sleep(1100);
+            using (IDisposable marker = _fixture.InjectMarker(_fixture.DevKernelCs, "cs"))
+            {
+                BuildResult edited = _fixture.Build();
+                Assert.True(edited.Success, $"Build after an edit of the plugging kernel failed:\n{edited.Output}");
+                Assert.Equal(kernelAndConsole, PatchedAssemblies(edited));
+                Assert.NotEqual(consoleBefore, File.GetLastWriteTimeUtc(_fixture.PatchedConsole));
+            }
+        }
+
+        consoleBefore = File.GetLastWriteTimeUtc(_fixture.PatchedConsole);
+        Thread.Sleep(1100);
+        BuildResult removed = _fixture.Build();
+        Assert.True(removed.Success, $"Build after the plug was removed failed:\n{removed.Output}");
+        Assert.Equal(kernelAndConsole, PatchedAssemblies(removed));
+        Assert.NotEqual(consoleBefore, File.GetLastWriteTimeUtc(_fixture.PatchedConsole));
+        Assert.Equal(coreLibBefore, File.GetLastWriteTimeUtc(_fixture.PatchedCoreLib));
+
+        BuildResult verify = _fixture.Build();
+        Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
+        AssertAllCacheHits(verify, "after the kernel plug was removed");
+    }
+
+    // ==================================================================
+    // TEST 18: Coverage switched on patches every assembly and writes the
+    //          plug maps; a second coverage build patches them again, as
+    //          instrumentation rewrites the patched outputs in place; and
+    //          switched off, none of the instrumented outputs is kept.
+    // ==================================================================
+    [Fact, TestPriority(18)]
+    public void T18_CoverageSwitch_RepatchesEveryAssembly()
+    {
+        string coreLibPlugMap = Path.Combine(_fixture.PatchedRefDir, "plug-map-System.Private.CoreLib.txt");
+        File.Delete(coreLibPlugMap);
+
+        BuildResult coverage = _fixture.Build("-p:CosmosCoverage=true");
+        AssertEveryAssemblyPatched(coverage, "coverage switched on");
+        Assert.True(File.Exists(coreLibPlugMap), $"No plug map was written for System.Private.CoreLib:\n{coverage.Output}");
+
+        BuildResult again = _fixture.Build("-p:CosmosCoverage=true");
+        AssertEveryAssemblyPatched(again, "second coverage build");
+
+        BuildResult plain = _fixture.Build();
+        AssertEveryAssemblyPatched(plain, "coverage switched off");
+
+        BuildResult verify = _fixture.Build();
+        Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
+        AssertAllCacheHits(verify, "after coverage was switched off");
+    }
+
+    // ==================================================================
+    // TEST 19: A run of the patcher that fails fails the build, wherever
+    //          it comes in the list, and the output it leaves is never
+    //          reused. A directory where the patcher writes the kernel's
+    //          PDB makes the kernel's run fail.
+    // ==================================================================
+    [Fact, TestPriority(19)]
+    public void T19_FailedPatch_FailsTheBuild()
+    {
+        File.Delete(_fixture.PatchedKernelPdb);
+        Directory.CreateDirectory(_fixture.PatchedKernelPdb);
+        try
+        {
+            using IDisposable marker = _fixture.InjectMarker(_fixture.DevKernelCs, "cs");
+            AssertKernelPatchFailed(_fixture.Build(), "the kernel alone to patch");
+        }
+        finally
+        {
+            Directory.Delete(_fixture.PatchedKernelPdb);
+        }
+
+        // The kernel is back to the bytes whose key was recorded before the
+        // failed run; that run dropped the key, so the kernel is patched again
+        // instead of keeping what the failed run left.
+        BuildResult recovered = _fixture.Build();
+        Assert.True(recovered.Success, $"Build after the failed patch failed:\n{recovered.Output}");
+        Assert.Equal(["DevKernel.dll"], PatchedAssemblies(recovered));
+
+        // Every assembly to patch: the kernel's run comes first and the runs
+        // after it succeed, which must not hide its failure.
+        File.Delete(_fixture.PatcherHashFile);
+        File.Delete(_fixture.PatchedKernelPdb);
+        Directory.CreateDirectory(_fixture.PatchedKernelPdb);
+        try
+        {
+            AssertKernelPatchFailed(_fixture.Build(), "every assembly to patch");
+        }
+        finally
+        {
+            Directory.Delete(_fixture.PatchedKernelPdb);
+        }
+
+        AssertEveryAssemblyPatched(_fixture.Build(), "after the second failed patch");
+
+        BuildResult verify = _fixture.Build();
+        Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
+        AssertAllCacheHits(verify, "after a failed patch");
     }
 }
