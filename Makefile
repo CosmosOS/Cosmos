@@ -1,6 +1,9 @@
 ARCH       ?= x64
 TIMEOUT    ?= 30
 KERNEL     ?= HelloWorld
+# The .NET a test kernel is built for (make test), net10.0 or net11.0; empty
+# keeps the one tests/Kernels/Directory.Build.props sets.
+FRAMEWORK  ?=
 
 OUTPUT     := ./output-$(ARCH)
 
@@ -126,7 +129,7 @@ test:
 	dotnet build $(TEST_ENGINE) -c Debug
 	dotnet run --project $(TEST_ENGINE) --no-build \
 		-- tests/Kernels/Cosmos.Kernel.Tests.$(KERNEL) $(ARCH) $(TIMEOUT) \
-		test-results-$(KERNEL)-$(ARCH).xml ci
+		test-results-$(KERNEL)-$(ARCH).xml ci $(if $(FRAMEWORK),--framework=$(FRAMEWORK))
 
 test-cache:
 	dotnet test tests/Cosmos.Tests.BuildCache/ -c Debug

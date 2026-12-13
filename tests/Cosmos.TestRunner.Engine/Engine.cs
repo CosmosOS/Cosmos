@@ -725,12 +725,16 @@ public partial class Engine
         string projectName = Path.GetFileName(projectDir);
         string rid = _config.Architecture == "arm64" ? "linux-arm64" : "linux-x64";
 
-        // Candidate paths: standard obj layout and UseArtifactsOutput layout
-        string[] candidates =
-        [
-            Path.Combine(projectDir, "obj", "Debug", "net11.0", rid, "cosmos", "coverage-map.txt"),
-            Path.Combine(projectDir, "..", "..", "artifacts", "obj", projectName, $"debug_{rid}", "cosmos", "coverage-map.txt"),
-        ];
+        // Candidate paths: standard obj layout, under the target framework the kernel was
+        // built for when one was asked, else under any, and UseArtifactsOutput layout
+        string objDebug = Path.Combine(projectDir, "obj", "Debug");
+        IEnumerable<string> frameworks = _config.TargetFramework is not null
+            ? [_config.TargetFramework]
+            : Directory.Exists(objDebug) ? Directory.GetDirectories(objDebug).Select(Path.GetFileName).OfType<string>() : [];
+        List<string> candidates = frameworks
+            .Select(framework => Path.Combine(objDebug, framework, rid, "cosmos", "coverage-map.txt"))
+            .ToList();
+        candidates.Add(Path.Combine(projectDir, "..", "..", "artifacts", "obj", projectName, $"debug_{rid}", "cosmos", "coverage-map.txt"));
 
         foreach (var path in candidates)
         {

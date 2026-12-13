@@ -1,0 +1,13 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))" />
+
+  <!-- The .NET the test kernels target: net11.0, or the CosmosTestFramework
+       the test runner passes (make test FRAMEWORK=net10.0, the engine's
+       framework option). A TargetFramework given on the command line would
+       not do: restore ignores it and keeps the project's own. A kernel's
+       csproj sets none; a library here (Drivers.Library) keeps its own. -->
+  <PropertyGroup>
+    <TargetFramework>$(CosmosTestFramework)</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>

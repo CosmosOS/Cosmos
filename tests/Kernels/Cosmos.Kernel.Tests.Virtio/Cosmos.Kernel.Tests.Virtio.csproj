@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
     <!-- The suite reads the experimental driver kit seam (COSMOS0003): the
          tree through DriverEngine.Nodes and the drivers' state objects. -->
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>

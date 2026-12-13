@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
     <!-- The suite reads the experimental driver kit seam (COSMOS0003):
          DeviceNode, DeviceResource, PlatformIdentity, PciHostAccess,
          PciIdentity and PciAccess, through the suite's HAL grant. -->

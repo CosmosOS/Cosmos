@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
     <!-- The MSI-X table tests read the experimental driver kit seam
          (COSMOS0003): DeviceNode, PciAccess and PciBar, through the
          suite's HAL grant. -->

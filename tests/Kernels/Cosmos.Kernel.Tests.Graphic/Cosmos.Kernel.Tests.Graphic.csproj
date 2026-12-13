@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
     <!-- The display tests read the experimental driver kit seam (COSMOS0003):
          the IDisplayModes, IHardwareCursor and ISvgaAdapter facets and the
          ICanvas3DFactory through DisplayDevice.TryGetFacet. -->
