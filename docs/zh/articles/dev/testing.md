@@ -1,5 +1,5 @@
 ---
-source_hash: 77cc2c0d777155bb51c17270ba28b1b4eb2b6bdc
+source_hash: 400e93c43ba9a1858fb338558c6bd38c841705d8
 ---
 <a id="testing"></a>
 
@@ -53,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），`ToneAudioStream` 为 `Console.Beep` 生成的方波，以及 `ZLibInflater` 和它的 `Crc32` 对 DEFLATE、zlib 和 gzip 的解码，用主机自带的 zlib 对照检查）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
+- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），`ToneAudioStream` 为 `Console.Beep` 生成的方波，`ZLibInflater` 和它的 `Crc32` 对 DEFLATE、zlib 和 gzip 的解码，用主机自带的 zlib 对照检查，以及 `BrotliDecompressor` 的 Brotli 解码：主机 Brotli 库写出的流被完整解码回原始内容，截断或损坏后的版本与该库的解码器对照，静态字典则按 RFC 7932 给出的大小和 CRC-32 检查）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
