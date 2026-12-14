@@ -1,6 +1,6 @@
 # How the Managed Kernel Comes Up
 
-This page details phase 3 of the [boot chain](startup.md#the-boot-chain). It runs after the C bootstrap, `kmain()`, has set up the CPU and the platform, and before your kernel's code is called.
+This page details phase 3 of the [boot chain](startup-boot-chain.md). It runs after the C bootstrap, `kmain()`, has set up the CPU and the platform, and before your kernel's code is called.
 
 Cosmos is not one C# library: it is split into several packages stacked in layers, from the runtime core (`Cosmos.Kernel.Core`) up to the services your kernel uses (`Cosmos.Kernel.System`). Each layer depends only on the ones below it. The [Kernel Project Layout](../dev/kernel-project-layout.md) page describes these packages and how they depend on each other.
 

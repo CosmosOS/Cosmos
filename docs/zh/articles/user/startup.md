@@ -1,5 +1,5 @@
 ---
-source_hash: 60cb7affa6a0386426bf83a87e4c761889699713
+source_hash: 92eeb47e1f75f9ea93daeb6b2dba703681745bdc
 ---
 <a id="kernel-startup"></a>
 
@@ -17,30 +17,7 @@ source_hash: 60cb7affa6a0386426bf83a87e4c761889699713
 | 入口衔接机制 | 由 IL2CPU 生成对 `Kernel.Start()` 的调用 | 由源代码生成器生成 `CosmosEntryPoint.Main()` |
 | 生命周期 | `BeforeRun` / `Run` / `AfterRun` | `BeforeRun` / `Run` / `AfterRun`（未变） |
 
-<a id="the-boot-chain"></a>
-
-## 启动链
-
-```
-UEFI firmware
-    │
-Limine            loads kernel.elf, maps it in the higher half, sets up the framebuffer
-    │
-kmain()           native C bootstrap (Cosmos.Kernel/Bootstrap/kmain.c)
-    ├─ Phase 1    CPU: enable SIMD, initialize the serial port
-    ├─ Phase 2    Platform: RSDP + HHDM from Limine, early ACPI parse (MADT, MCFG)
-    ├─ Phase 3    Managed runtime: heap, GC, type system, library initializers
-    └─ Phase 4    User kernel: Main(argc, argv) → Kernel.Start()
-```
-
-开机时，首先运行的是设备的固件：PC上的BIOS或UEFI，或是ARM64设备上的UEFI。固件会在ISO镜像中找到引导加载程序，并将控制权交给他。
-
-[Limine](https://limine-bootloader.org/) 引导加载程序加载构建流水线生成的内核 ELF，然后跳转到 `kmain()`，这是一段编译进每个内核的小型 C 引导代码。从这里开始：
-
-- **阶段 1：CPU。** 首先启用 [SIMD](https://zh.wikipedia.org/wiki/%E5%8D%95%E6%8C%87%E4%BB%A4%E6%B5%81%E5%A4%9A%E6%95%B0%E6%8D%AE%E6%B5%81)（NativeAOT 生成的代码从第一条指令起就会使用 XMM 寄存器），并初始化串口，因此这一行之后的所有内容都会记录到日志中。
-- **阶段 2：平台。** 引导代码向 Limine 请求 [ACPI RSDP](https://wiki.osdev.org/RSDP) [和高半区直接映射的](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map)偏移量，然后进行早期 ACPI 解析：[MADT](https://wiki.osdev.org/MADT)（中断控制器和 CPU 的描述所在）和 [MCFG](https://wiki.osdev.org/MCFG)（[PCIe](https://wiki.osdev.org/PCI_Express) 配置空间所在）。
-- **阶段 3：托管运行时。** NativeAOT的启动路径。C# 世界正是在这里一个包接一个包地运转起来（见[托管内核如何启动](startup-managed-kernel.md)）。
-- **阶段 4：用户内核。** 引导代码调用托管式的 `Main()` 函数，该函数最终会调用您内核中的 `Start()` 函数。
+内核代码运行之前发生的事情有专门的页面：[启动链](startup-boot-chain.md)介绍机器从通电到调用你的内核的 `Start()` 的过程，[托管内核如何启动](startup-managed-kernel.md)则详细介绍这条链的第三个阶段，即 C# 运行时和 Cosmos 包启动的阶段。
 
 <a id="the-generated-entry-point"></a>
 
@@ -186,7 +163,7 @@ foreach (string arg in Environment.GetCommandLineArgs())
 
 ## 观察启动过程
 
-上面的每个阶段都会把日志输出到串口（COM1），`cosmos run` 会把串口连接到你的终端；当内核无法启动时，这是首先要查看的内容：
+[启动链](startup-boot-chain.md)的每个阶段都会把日志输出到串口（COM1），`cosmos run` 会把串口连接到你的终端；当内核无法启动时，这是首先要查看的内容：
 
 ```
 ========================================

@@ -1,11 +1,11 @@
 ---
-source_hash: b2a75e6e44588de0b6e2e3ca99088a7fc1829ba8
+source_hash: 6585ee53b0f6734bcd8a1c62db7f2ca22e174b8e
 ---
 <a id="how-the-managed-kernel-comes-up"></a>
 
 # 托管内核如何启动
 
-本页详细介绍[启动链](startup.md#the-boot-chain)的阶段 3。它在 C 引导代码 `kmain()` 设置好 CPU 和平台之后、调用你的内核代码之前运行。
+本页详细介绍[启动链](startup-boot-chain.md)的阶段 3。它在 C 引导代码 `kmain()` 设置好 CPU 和平台之后、调用你的内核代码之前运行。
 
 Cosmos 不是单一的库，而是拆分为多个分层的包，从运行时核心（`Cosmos.Kernel.Core`）一直到内核所使用的服务（`Cosmos.Kernel.System`）。每一层只依赖它下面的层。[内核项目结构](../dev/kernel-project-layout.md)页面介绍了这些包及其依赖关系。
 

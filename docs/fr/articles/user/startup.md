@@ -1,5 +1,5 @@
 ---
-source_hash: 60cb7affa6a0386426bf83a87e4c761889699713
+source_hash: 92eeb47e1f75f9ea93daeb6b2dba703681745bdc
 ---
 <a id="kernel-startup"></a>
 
@@ -17,30 +17,7 @@ Les principales différences si vous venez de Gen2 :
 | Mécanique du point d'entrée | IL2CPU émet l'appel à `Kernel.Start()` | Un générateur de source émet `CosmosEntryPoint.Main()` |
 | Cycle de vie | `BeforeRun` / `Run` / `AfterRun` | `BeforeRun` / `Run` / `AfterRun` (inchangé) |
 
-<a id="the-boot-chain"></a>
-
-## La chaîne de démarrage
-
-```
-UEFI firmware
-    │
-Limine            loads kernel.elf, maps it in the higher half, sets up the framebuffer
-    │
-kmain()           native C bootstrap (Cosmos.Kernel/Bootstrap/kmain.c)
-    ├─ Phase 1    CPU: enable SIMD, initialize the serial port
-    ├─ Phase 2    Platform: RSDP + HHDM from Limine, early ACPI parse (MADT, MCFG)
-    ├─ Phase 3    Managed runtime: heap, GC, type system, library initializers
-    └─ Phase 4    User kernel: Main(argc, argv) → Kernel.Start()
-```
-
-À la mise sous tension, c'est le firmware de la machine qui s'exécute en premier : le BIOS ou l'UEFI d'un PC, ou l'UEFI d'une machine ARM64. Le firmware trouve le chargeur d'amorçage sur l'ISO et lui passe la main.
-
-Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du noyau produit par le pipeline de build, puis saute vers `kmain()`, un petit code d'amorçage en C compilé dans chaque noyau. À partir de là :
-
-- **Phase 1 : CPU.** [SIMD](https://fr.wikipedia.org/wiki/Single_instruction_multiple_data) est activé en premier (le code généré par NativeAOT utilise les registres XMM dès la toute première instruction) et le port série est initialisé, si bien que tout ce qui suit cette ligne est journalisé.
-- **Phase 2 : Plateforme.** Le code d'amorçage demande à Limine le [ACPI RSDP](https://wiki.osdev.org/RSDP) et l'adresse du [mappage direct en moitié haute](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map), puis effectue une analyse ACPI précoce : la [MADT](https://wiki.osdev.org/MADT) (où se trouvent les contrôleurs d'interruptions et les CPU) et la [MCFG](https://wiki.osdev.org/MCFG) (où se trouve l'espace de configuration [PCIe](https://wiki.osdev.org/PCI_Express)).
-- **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir [Comment le noyau managé démarre](startup-managed-kernel.md)).
-- **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau.
+Ce qui se passe avant l'exécution du code de votre noyau a ses propres pages : [La chaîne de démarrage](startup-boot-chain.md) suit la machine de la mise sous tension jusqu'au `Start()` de votre noyau, et [Comment le noyau managé démarre](startup-managed-kernel.md) détaille la troisième phase de cette chaîne, où démarrent le runtime C# et les packages Cosmos.
 
 <a id="the-generated-entry-point"></a>
 
@@ -186,7 +163,7 @@ foreach (string arg in Environment.GetCommandLineArgs())
 
 ## Observer un démarrage
 
-Chacune des phases ci-dessus journalise sur le port série (COM1), que `cosmos run` relie à votre terminal, et c'est la première chose à lire lorsqu'un noyau ne démarre pas :
+Chacune des phases de la [chaîne de démarrage](startup-boot-chain.md) journalise sur le port série (COM1), que `cosmos run` relie à votre terminal, et c'est la première chose à lire lorsqu'un noyau ne démarre pas :
 
 ```
 ========================================

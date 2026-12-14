@@ -12,28 +12,7 @@ The main differences if you come from Gen2:
 | Entry plumbing | IL2CPU emits the call to `Kernel.Start()` | A source generator emits `CosmosEntryPoint.Main()` |
 | Lifecycle | `BeforeRun` / `Run` / `AfterRun` | `BeforeRun` / `Run` / `AfterRun` (unchanged) |
 
-## The boot chain
-
-```
-UEFI firmware
-    │
-Limine            loads kernel.elf, maps it in the higher half, sets up the framebuffer
-    │
-kmain()           native C bootstrap (Cosmos.Kernel/Bootstrap/kmain.c)
-    ├─ Phase 1    CPU: enable SIMD, initialize the serial port
-    ├─ Phase 2    Platform: RSDP + HHDM from Limine, early ACPI parse (MADT, MCFG)
-    ├─ Phase 3    Managed runtime: heap, GC, type system, library initializers
-    └─ Phase 4    User kernel: Main(argc, argv) → Kernel.Start()
-```
-
-When the power is turned on, the machine's firmware runs first: the BIOS or UEFI on a PC, or the UEFI on an ARM64 machine. The firmware locates the boot loader on the ISO and hands control over to it.
-
-The [Limine](https://limine-bootloader.org/) bootloader loads the kernel ELF produced by the build pipeline, and jumps to `kmain()`, a small C bootstrap compiled into every kernel. From there:
-
-- **Phase 1: CPU.** [SIMD](https://en.wikipedia.org/wiki/Single_instruction,_multiple_data) is enabled first (NativeAOT-generated code uses XMM registers from the very first instruction) and the serial port is initialized, so everything after this line is logged.
-- **Phase 2: Platform.** The bootstrap asks Limine for the [ACPI RSDP](https://wiki.osdev.org/RSDP) and the [higher-half direct-map](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map) offset, then does an early ACPI parse: the [MADT](https://wiki.osdev.org/MADT) (where the interrupt controllers and CPUs are) and the [MCFG](https://wiki.osdev.org/MCFG) (where [PCIe](https://wiki.osdev.org/PCI_Express) configuration space lives).
-- **Phase 3: Managed runtime.** The NativeAOT startup path. This is where the C# world comes alive, one Dotnet package at a time (see [How the Managed Kernel Comes Up](startup-managed-kernel.md)).
-- **Phase 4: User Kernel.** The boot code calls the managed `Main()` function, which leads to the `Start()` function in your kernel.
+What happens before your kernel's code runs has pages of its own: [The Boot Chain](startup-boot-chain.md) follows the machine from power-on to your kernel's `Start()`, and [How the Managed Kernel Comes Up](startup-managed-kernel.md) details the third phase of that chain, where the C# runtime and the Cosmos packages start.
 
 ## The generated entry point
 
@@ -167,7 +146,7 @@ foreach (string arg in Environment.GetCommandLineArgs())
 
 ## Watching a boot
 
-Every phase above logs to the serial port (COM1), which `cosmos run` connects to your terminal, the first thing to read when a kernel does not come up:
+Every phase of the [boot chain](startup-boot-chain.md) logs to the serial port (COM1), which `cosmos run` connects to your terminal, the first thing to read when a kernel does not come up:
 
 ```
 ========================================
