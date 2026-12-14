@@ -9,9 +9,11 @@
   - name: IDE Extensions
     href: install-ide-extensions.md
 - name: Kernel Startup
-  href: startup.md
-- name: Kernel Startup - How the Managed Kernel Comes Up
-  href: startup-managed-kernel.md
+  items:
+  - name: Introduction
+    href: startup.md
+  - name: How the Managed Kernel Comes Up
+    href: startup-managed-kernel.md
 - name: Visual Basic Kernels
   href: visual-basic.md
 - name: File System
@@ -33,9 +35,11 @@
 - name: Mouse
   href: mouse.md
 - name: Writing a Driver
-  href: drivers.md
-- name: Writing a Driver - Glossary
-  href: driver-glossary.md
+  items:
+  - name: Guide
+    href: drivers.md
+  - name: Glossary
+    href: driver-glossary.md
 - name: Writing a Scheduler
   href: scheduler-plugging.md
 - name: Debugging with VSCode and QEMU

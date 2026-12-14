@@ -1,4 +1,4 @@
-# source_hash: 9260e9743f4c0023ab7ca8af9628f062acc2f7d3
+# source_hash: e6935232cad0168d71eb9d5abca0ab41b2e22f7b
 - name: 安装指南
   items:
   - name: 简介
@@ -10,9 +10,11 @@
   - name: IDE 扩展
     href: install-ide-extensions.md
 - name: 内核启动
-  href: startup.md
-- name: 内核启动 - 托管内核如何启动
-  href: startup-managed-kernel.md
+  items:
+  - name: 简介
+    href: startup.md
+  - name: 托管内核如何启动
+    href: startup-managed-kernel.md
 - name: Visual Basic 内核
   href: visual-basic.md
 - name: 文件系统
@@ -34,9 +36,11 @@
 - name: 鼠标
   href: mouse.md
 - name: 编写驱动程序
-  href: drivers.md
-- name: 编写驱动程序 - 术语表
-  href: driver-glossary.md
+  items:
+  - name: 指南
+    href: drivers.md
+  - name: 术语表
+    href: driver-glossary.md
 - name: 编写调度器
   href: scheduler-plugging.md
 - name: 使用 VS Code 和 QEMU 调试
