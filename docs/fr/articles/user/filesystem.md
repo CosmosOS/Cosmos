@@ -1,5 +1,5 @@
 ---
-source_hash: 4031737b5fa5e62f724dc7b247c4827ed3edc906
+source_hash: 8cf56a0a3cf61879350618469c09a8f4a97f3a52
 ---
 <a id="file-system"></a>
 
@@ -562,6 +562,29 @@ using (StreamReader reader = new("/mnt/notes.txt"))
 <!-- screenshot: console affichant les deux lignes relues par StreamReader -->
 ![Flux](images/filesystem-streams.png)
 
+<a id="compressed-files"></a>
+
+## Fichiers compressés
+
+Les données circulent souvent compressées : un fichier `.gz` téléchargé depuis un serveur, ou le flux zlib d'une image PNG. Les flux standard de `System.IO.Compression` les lisent dans votre kernel, sans appel propre à Cosmos. `GZipStream` lit le gzip, `ZLibStream` le zlib et `DeflateStream` le DEFLATE brut, c'est-à-dire les données compressées que gzip et zlib entourent d'un en-tête et d'une somme de contrôle.
+
+Vous enveloppez le flux qui contient les octets compressés, ici un fichier, et vous lisez les octets décompressés depuis cette enveloppe :
+
+```csharp
+using System.IO.Compression;   // GZipStream, CompressionMode
+
+using FileStream file = File.OpenRead("/mnt/members.gz");
+using GZipStream gzip = new(file, CompressionMode.Decompress);
+using StreamReader reader = new(gzip);
+string text = reader.ReadToEnd();
+```
+
+Un fichier `.gz` peut contenir plusieurs parties compressées mises bout à bout, que gzip appelle des membres : `cat a.gz b.gz > both.gz` en produit un. `GZipStream` lit ces membres l'un après l'autre, comme un seul flux.
+
+Lire des données qui ne sont pas du gzip, du zlib ou du DEFLATE valide, ou dont la somme de contrôle ne correspond pas, lève une `InvalidDataException`. Un fichier coupé avant la fin, comme le laisse un téléchargement interrompu, ne lève rien : la lecture s'arrête là où les données s'arrêtent, et aucune somme de contrôle n'est vérifiée.
+
+Seule la décompression est disponible. Cosmos remplace en effet le zlib natif qu'appellent ces flux par un décodeur managé, et n'embarque aucun encodeur. Si vous ouvrez l'un de ces flux pour compresser, avec `CompressionMode.Compress`, un `CompressionLevel` ou `ZLibCompressionOptions`, il lève une `IOException`. Son message indique que la routine de compression n'a pas pu être chargée, et son exception interne, une `PlatformNotSupportedException`, indique que Cosmos ne compresse pas. `BrotliStream` ne repose sur rien dans Cosmos, ni en lecture ni en écriture.
+
 <a id="current-directory-and-relative-paths"></a>
 
 ## Répertoire courant et chemins relatifs
@@ -645,3 +668,4 @@ IBlockDevice                           (the kit's AHCI, NVMe, virtio-blk and USB
 | Lister les montages | `VfsManager.Mounts` |
 | Lire l'espace libre | `VfsManager.TryStatFs(mountPoint, out stats)` |
 | Manipuler des fichiers | `File`, `Directory`, `FileStream`, `StreamReader`, `StreamWriter` |
+| Lire un fichier compressé | `GZipStream`, `ZLibStream`, `DeflateStream` avec `CompressionMode.Decompress` |

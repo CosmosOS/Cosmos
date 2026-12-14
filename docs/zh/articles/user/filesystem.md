@@ -1,5 +1,5 @@
 ---
-source_hash: 4031737b5fa5e62f724dc7b247c4827ed3edc906
+source_hash: 8cf56a0a3cf61879350618469c09a8f4a97f3a52
 ---
 <a id="file-system"></a>
 
@@ -562,6 +562,29 @@ using (StreamReader reader = new("/mnt/notes.txt"))
 <!-- screenshot: 控制台打印通过 StreamReader 读回的两行 -->
 ![流](images/filesystem-streams.png)
 
+<a id="compressed-files"></a>
+
+## 压缩文件
+
+数据常常以压缩形式传递：从服务器下载的 `.gz` 文件，或 PNG 图像中的 zlib 流。标准的 `System.IO.Compression` 流可以在你的内核中读取它们，不需要任何 Cosmos 专用的调用。`GZipStream` 读取 gzip，`ZLibStream` 读取 zlib，`DeflateStream` 读取原始 DEFLATE，也就是 gzip 和 zlib 用头部和校验和包裹起来的压缩数据。
+
+用解压流包装保存压缩字节的流（这里是一个文件），然后从这个包装流读取解压后的字节：
+
+```csharp
+using System.IO.Compression;   // GZipStream, CompressionMode
+
+using FileStream file = File.OpenRead("/mnt/members.gz");
+using GZipStream gzip = new(file, CompressionMode.Decompress);
+using StreamReader reader = new(gzip);
+string text = reader.ReadToEnd();
+```
+
+一个 `.gz` 文件可以把多个压缩部分首尾相接地放在一起，gzip 把它们叫作成员：`cat a.gz b.gz > both.gz` 就会生成这样的文件。`GZipStream` 会依次读取这些成员，作为一个流读出。
+
+读取不是有效 gzip、zlib 或 DEFLATE 的数据，或者校验和不匹配的数据，会抛出 `InvalidDataException`。被截断的文件，例如下载中断后留下的文件，不会抛出异常：读取在数据结束处停止，也不会检查任何校验和。
+
+目前只支持解压缩，因为 Cosmos 用一个托管的解码器替换了这些流调用的原生 zlib，而且没有附带编码器。以压缩方式打开这些流（传入 `CompressionMode.Compress`、`CompressionLevel` 或 `ZLibCompressionOptions`）会抛出 `IOException`。它的消息说压缩例程无法加载，它的内部异常是 `PlatformNotSupportedException`，说明 Cosmos 不支持压缩。`BrotliStream` 在 Cosmos 中没有任何实现，读取和写入都不行。
+
 <a id="current-directory-and-relative-paths"></a>
 
 ## 当前目录与相对路径
@@ -645,3 +668,4 @@ IBlockDevice                           (the kit's AHCI, NVMe, virtio-blk and USB
 | 列出挂载 | `VfsManager.Mounts` |
 | 读取可用空间 | `VfsManager.TryStatFs(mountPoint, out stats)` |
 | 操作文件 | `File`、`Directory`、`FileStream`、`StreamReader`、`StreamWriter` |
+| 读取压缩文件 | `GZipStream`、`ZLibStream`、`DeflateStream`，配合 `CompressionMode.Decompress` |
