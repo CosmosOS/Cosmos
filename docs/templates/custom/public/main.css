@@ -102,3 +102,22 @@ article .reader-current {
         background-color: color-mix(in srgb, var(--bs-primary) 8%, transparent);
     }
 }
+
+/* Two columns side by side, written in a page with docfx's :::row::: and
+   :::column::: blocks: the boot chain sets its diagram beside the text that
+   walks through it. docfx renders them as a section.row holding div.column,
+   and Bootstrap's .row gives each child the full width, which stacks them.
+   On a wide screen the columns share the row instead; on a narrow one they
+   stay stacked, the diagram first. */
+@media (min-width: 992px) {
+    article section.row {
+        flex-wrap: nowrap;
+        align-items: flex-start;
+    }
+
+    article section.row > .column {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+    }
+}
