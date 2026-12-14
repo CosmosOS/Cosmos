@@ -1,6 +1,14 @@
-# source_hash: ad3a1a7da6abde405fac5ee1880f90abc9920098
+# source_hash: 9260e9743f4c0023ab7ca8af9628f062acc2f7d3
 - name: Guide d'installation
-  href: install.md
+  items:
+  - name: Introduction
+    href: install.md
+  - name: Windows
+    href: install-windows.md
+  - name: Linux et macOS
+    href: install-linux-macos.md
+  - name: Extensions pour IDE
+    href: install-ide-extensions.md
 - name: Démarrage du noyau
   href: startup.md
 - name: Démarrage du noyau - Comment le noyau managé démarre
