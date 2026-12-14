@@ -1,5 +1,5 @@
 ---
-source_hash: ac1ecaf87f908c2f397bf1ac8f6d30f7f438c17d
+source_hash: 1d59d4a8d9a002379e03f622500271a1d04dcdcd
 ---
 <a id="kernel-startup"></a>
 
@@ -136,7 +136,9 @@ Chacune des phases de la [chaîne de démarrage](startup-boot-chain.md) journali
 [Kernel] Calling Run()...
 ```
 
-Les deux lignes `sata0` apparaissent quand un disque est attaché (`cosmos run --disk disk.img`) : le pilote AHCI du kit le publie pendant l'étape des pilotes, et le gestionnaire de stockage l'enregistre au cours de la publication en analysant ses partitions, ce qui explique que la ligne du gestionnaire précède celle du kit. Avec une clé USB (`cosmos run --disk disk.img,usb`), ce sont les lignes du pilote xHCI qui apparaissent à leur place : le périphérique trouvé par le parcours des ports racines pendant le sondage, la ligne du contrôleur, puis le nœud d'interface de la clé proposé au pilote de stockage de masse et son disque enregistré pendant ce sondage :
+Les lignes qui commencent par `[Drivers]` viennent du [kit de pilotes](drivers.md), la partie de Cosmos qui associe chaque périphérique de la machine à un pilote. Une ligne qui concerne un périphérique commence par son nom, par exemple `pci:0000:00:03.0` pour le périphérique PCI à cette adresse, puis indique ce qui lui est arrivé : un pilote l'a pris en charge (`offer XhciDriver -> bound`), ou un pilote a publié ce qu'il y a trouvé, comme un disque ou un écran.
+
+Par exemple, les deux lignes `sata0` n'apparaissent que si un disque est attaché (`cosmos run --disk disk.img`) : le pilote AHCI a trouvé le disque et l'a publié, et le gestionnaire de stockage l'a enregistré. Si le disque est attaché comme une clé USB (`cosmos run --disk disk.img,usb`), ce sont les pilotes USB qui journalisent les mêmes étapes : le pilote xHCI trouve la clé, puis le pilote de stockage de masse la prend en charge et publie son disque, `usb0` :
 
 ```
 [Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)

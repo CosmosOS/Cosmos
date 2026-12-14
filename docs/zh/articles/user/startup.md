@@ -1,5 +1,5 @@
 ---
-source_hash: ac1ecaf87f908c2f397bf1ac8f6d30f7f438c17d
+source_hash: 1d59d4a8d9a002379e03f622500271a1d04dcdcd
 ---
 <a id="kernel-startup"></a>
 
@@ -136,7 +136,9 @@ foreach (string arg in Environment.GetCommandLineArgs())
 [Kernel] Calling Run()...
 ```
 
-两行 `sata0` 日志在连接了磁盘时出现（`cosmos run --disk disk.img`）：工具包的 AHCI 驱动程序在驱动阶段发布该磁盘，存储管理器在发布过程中注册它并扫描其分区，这就是管理器的那一行出现在工具包那一行之前的原因。使用 U 盘时（`cosmos run --disk disk.img,usb`），取而代之的是 xHCI 驱动程序的日志：探测过程中根端口扫描找到的设备、控制器那一行，然后是 U 盘的接口节点被提供给大容量存储驱动程序，以及在该探测过程中注册的磁盘：
+以 `[Drivers]` 开头的日志来自[驱动工具包](drivers.md)，它是 Cosmos 中为机器的每个设备匹配驱动程序的部分。与某个设备有关的日志行以该设备的名称开头，例如 `pci:0000:00:03.0` 表示位于该地址的 PCI 设备，后面说明这个设备发生了什么：某个驱动程序绑定了它（`offer XhciDriver -> bound`），或者某个驱动程序发布了它在设备上找到的东西，例如磁盘或显示设备。
+
+例如，只有在连接了磁盘时（`cosmos run --disk disk.img`），才会出现那两行 `sata0` 日志：AHCI 驱动程序找到并发布了该磁盘，存储管理器注册了它。如果把磁盘作为 U 盘连接（`cosmos run --disk disk.img,usb`），记录同样步骤的就是 USB 驱动程序：xHCI 驱动程序找到 U 盘，然后大容量存储驱动程序绑定它，并发布它的磁盘 `usb0`：
 
 ```
 [Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)
