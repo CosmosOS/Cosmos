@@ -1,5 +1,5 @@
 ---
-source_hash: f7d72b4595e3c6448f6685eb24779c849bc235a9
+source_hash: 2b48ef203c46ef1f51df603b22805b63da76fb61
 ---
 <a id="testing"></a>
 
@@ -43,6 +43,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `LoadPlugs_ShouldIgnoreClassesWithoutPlugAttribute`
   - `LoadPlugs_ShouldHandleOptionalPlugs`
   - `FindPluggedAssemblies_ShouldReturnMatchingAssemblies`
+  - `FindPluggedAssembliesWithPlugs_ListsThePlugAssembliesOfEachTarget`
 - **Cosmos.Tests.SourceGenerators**：在内存中的编译上运行 `CosmosEntryPointGenerator` 和 `DriverManifestGenerator`，并精确检查生成的入口点、驱动程序清单和 `COSMOSGEN` 诊断；`FeatureParityTests` 使 `DriverFeature`、`KernelFeatures` 和测试桩保持一致，`ReferencedDriverTests` 覆盖来自被引用程序集的驱动程序，包括公共驱动程序和通过 `InternalsVisibleTo` 授权访问的驱动程序，`VisualBasicTests` 检查 Visual Basic 内核得到的 Visual Basic 文件，`CachingTests` 检查添加驱动程序后入口点仍保持缓存。
 - **Cosmos.Tests.Patcher**：确保 plug 被成功应用到目标方法和类型上。
   - `PatchAssembly_ShouldSkipWhenNoMatchingPlugs`
@@ -52,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），以及 `ToneAudioStream` 为 `Console.Beep` 生成的方波）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
+- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），`ToneAudioStream` 为 `Console.Beep` 生成的方波，`ZLibInflater` 和它的 `Crc32` 对 DEFLATE、zlib 和 gzip 的解码，用主机自带的 zlib 对照检查，以及 `BrotliDecompressor` 的 Brotli 解码：主机 Brotli 库写出的流被完整解码回原始内容，截断或损坏后的版本与该库的解码器对照，静态字典则按 RFC 7932 给出的大小和 CRC-32 检查）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
@@ -342,6 +343,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. 超时时间（秒）
 4. *（可选）* XML 输出路径（JUnit 格式）
 5. *（可选）* 模式：`ci` 或 `dev`
+
+**选项：** `--coverage` 为内核插入代码覆盖率检测。`--framework=net10.0` 为 .NET 10 编译内核：测试内核的目标为 `net11.0`，由 `tests/Kernels/Directory.Build.props` 设置，该选项以 `CosmosTestFramework` 的名义传入另一个目标框架，因为还原会忽略在命令行上给出的 `TargetFramework`。`make test KERNEL=Runtime FRAMEWORK=net10.0` 的效果相同。
 
 **推荐的超时时间：**
 
@@ -681,12 +684,12 @@ Assert.Fail("Custom error message");
 
 ## CI 集成
 
-CI 工作流（`.github/workflows/kernel-tests.yml`）在 x64 和 ARM64 上运行内核集成测试。
+CI 工作流（`.github/workflows/kernel-tests.yml`）为 .NET 11 和 .NET 10 运行内核集成测试，覆盖 x64 和 ARM64：每个套件把内核编译四次，在每种架构上分别面向 `net11.0` 和 `net10.0`。
 
 **作业：**
-- `helloworld-tests`：x64/arm64 的矩阵构建
+- `helloworld-tests`：net11.0/net10.0 与 x64/arm64 的矩阵构建
 - `helloworld-results`：将合并后的 PR 评论生成到 `pr-comment-helloworld` 产物中
-- `memory-tests`：x64/arm64 的矩阵构建
+- `memory-tests`：net11.0/net10.0 与 x64/arm64 的矩阵构建
 - `memory-results`：将合并后的 PR 评论生成到 `pr-comment-memory` 产物中
 - 每个套件都有这样一对作业，直到 `fat-tests`/`fat-results`、`file-tests`/`file-results` 和 `iso9660-tests`/`iso9660-results`
 - `test-summary`：最终状态汇总
@@ -696,12 +699,14 @@ CI 工作流（`.github/workflows/kernel-tests.yml`）在 x64 和 ARM64 上运�
 - 拉取请求（任意分支）
 - 手动触发，可选择架构
 
-**PR 评论**：每个测试套件对应一条评论，x64 和 arm64 各占一行，显示测试数量、耗时和产物链接。`*-results` 作业只负责生成评论：来自派生仓库（fork）的拉取请求所触发的 `pull_request` 运行只持有只读令牌，无法发布评论。`.github/workflows/kernel-test-comment.yml` 在 Kernel Tests 或 Kernel Coverage 完成后通过 `workflow_run` 运行，它在基础仓库中运行，无论拉取请求来自何处都具有写权限，会下载 `pr-comment-*` 产物，并发布或更新评论。只有当某个拉取请求的头部就是该次运行的头部提交时，它才信任产物中的 PR 编号；而且 GitHub 从默认分支运行它，因此对它的修改要在合并后才会生效。
+**PR 评论**：每个测试套件对应一条评论，每个目标框架和架构各占一列，显示测试数量和产物链接。`*-results` 作业只负责生成评论：来自派生仓库（fork）的拉取请求所触发的 `pull_request` 运行只持有只读令牌，无法发布评论。`.github/workflows/kernel-test-comment.yml` 在 Kernel Tests 或 Kernel Coverage 完成后通过 `workflow_run` 运行，它在基础仓库中运行，无论拉取请求来自何处都具有写权限，会下载 `pr-comment-*` 产物，并发布或更新评论。只有当某个拉取请求的头部就是该次运行的头部提交时，它才信任产物中的 PR 编号；而且 GitHub 从默认分支运行它，因此对它的修改要在合并后才会生效。
 
 **产物（保留 30 天）：**
-- `test-results-{suite}-{arch}.xml`：JUnit XML 结果
-- `uart-log-{suite}-{arch}`：完整的 UART 输出
-- `{Suite}-Test-ISO-{arch}`：可启动的内核 ISO + ELF
+- `test-results-{suite}-{framework}-{arch}.xml`：JUnit XML 结果
+- `uart-log-{suite}-{framework}-{arch}`：完整的 UART 输出
+- `{Suite}-Test-ISO-{framework}-{arch}`：可启动的内核 ISO + ELF
+
+`kernel-test-run.yml` 以 JSON 列表接收目标框架（`frameworks`，默认两者都有）。Kernel Coverage 传入 `["net11.0"]`：它的报告合并各套件命中的方法，而 Core 的两个构建中的方法并不相同。
 
 <a id="example-ci-step"></a>
 

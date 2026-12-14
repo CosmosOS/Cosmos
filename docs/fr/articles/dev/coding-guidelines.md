@@ -1,5 +1,5 @@
 ---
-source_hash: 58faad776dc2851c0a242283fccfa46542d02f05
+source_hash: e6a22e66308eb2617afb15782c428b2d391dc1c2
 ---
 <a id="coding-guidelines"></a>
 
@@ -946,7 +946,9 @@ Les avertissements de nullabilité (`CS86xx`) ne sont pas encore des erreurs : n
 
 ## 13. Idiomes modernes de C# / .NET 10
 
-Le projet cible `<LangVersion>latest</LangVersion>` et .NET 10. Utilisez partout les fonctionnalités modernes du langage.
+Le projet cible `<LangVersion>latest</LangVersion>`. Utilisez partout les fonctionnalités modernes du langage.
+
+Les bibliothèques compilées dans un noyau sont construites pour .NET 10 et .NET 11 (`CosmosKernelTargetFrameworks` dans `Directory.Build.props`), et les outils pour .NET 10. Le code propre à une seule version, une API qu'ajoute .NET 11 ou une partie du contrat du runtime NativeAOT que .NET 11 a changée, se place sous `#if NET11_0_OR_GREATER`. `make setup` compile les deux builds.
 
 <a id="modern-patterns"></a>
 

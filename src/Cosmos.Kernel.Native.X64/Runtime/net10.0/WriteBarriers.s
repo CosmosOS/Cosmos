@@ -1,4 +1,7 @@
-// Write barrier implementations for x64
+// The x64 write barrier of the .NET 10 JIT that the runtime does not inline:
+// the copy of one reference field. The JIT of .NET 11 copies reference fields
+// without it. Cosmos.Kernel.Native.X64.props assembles the folder of the .NET
+// the kernel targets.
 
 .intel_syntax noprefix
 

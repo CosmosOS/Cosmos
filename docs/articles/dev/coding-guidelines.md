@@ -933,7 +933,9 @@ Nullable warnings (`CS86xx`) are not errors yet: do not introduce new ones.
 
 ## 13. Modern C# / .NET 10 Idioms
 
-The project targets `<LangVersion>latest</LangVersion>` and .NET 10. Use modern language features throughout.
+The project targets `<LangVersion>latest</LangVersion>`. Use modern language features throughout.
+
+The libraries compiled into a kernel build for .NET 10 and .NET 11 (`CosmosKernelTargetFrameworks` in `Directory.Build.props`), and the tools for .NET 10. Code for one version only, an API that .NET 11 adds or a part of the NativeAOT runtime contract that .NET 11 changed, goes under `#if NET11_0_OR_GREATER`. `make setup` compiles both builds.
 
 ### Modern Patterns
 

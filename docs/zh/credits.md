@@ -1,5 +1,5 @@
 ---
-source_hash: 86a75862e5053e5fdca2ca093d3a1a3f11e645a6
+source_hash: 5681ca2dbc81f2647e1919ef2dd1d05a337ed698
 ---
 <a id="credits"></a>
 
@@ -16,8 +16,9 @@ Cosmos Gen3 站在其他开源项目的肩膀上。本页列出随 Cosmos 一起
 | 项目 | 许可证 | 用途 | 位置 |
 |---|---|---|---|
 | [BigGustave](https://github.com/EliotJones/BigGustave) | Unlicense | PNG 解码（`Cosmos.Kernel.System.Graphics.Png`） | `src/Cosmos.Kernel.System/ThirdParty/BigGustave/` |
-| [SharpZipLib](https://github.com/icsharpcode/SharpZipLib) | MIT | 为 PNG 解码器提供托管的 DEFLATE/zlib 解压缩 | `src/Cosmos.Kernel.System/ThirdParty/SharpZipLib/` |
+| [SharpZipLib](https://github.com/icsharpcode/SharpZipLib) | MIT | 为 PNG 解码器以及 `DeflateStream`、`ZLibStream` 和 `GZipStream` 提供托管的 DEFLATE 解压缩 | `src/Cosmos.Kernel.System/ThirdParty/SharpZipLib/` |
 | [LunarFonts](https://github.com/Relfos/LunarFonts) | MIT | TrueType 字体加载与光栅化（`TrueTypeFont`） | `src/Cosmos.Kernel.System/ThirdParty/LunarFonts/` |
+| [Brotli](https://github.com/google/brotli) | MIT | 为 `BrotliStream` 和 `BrotliDecoder` 提供托管的 Brotli 解压缩：静态字典、变换表和上下文表，以及移植自 Brotli 自身的解码器 | `src/Cosmos.Kernel.System/ThirdParty/Brotli/`（数据表）以及 `src/Cosmos.Kernel.System/Compression/` 中的 `BrotliDecompressor*.cs` 和 `BrotliHuffman.cs`（解码器移植） |
 | [Spleen](https://github.com/fcambus/spleen) | BSD-2-Clause | 控制台和画布默认使用的 16x32 字体 | `src/Cosmos.Kernel.System/Graphics/Fonts/` |
 | [Cosm3D](https://github.com/Samma2009/Cosm3D) | MIT | VMware SVGA II 显示驱动程序的 SVGA3D 命令层与画布（`Cosmos.Kernel.Drivers.Pci.Display.VmwareSvga.VmwareSvga3D`、`VmwareSvgaCanvas3D`） | `src/Cosmos.Kernel.Drivers/Pci/Display/VmwareSvga/`：`VmwareSvga3D.cs`、`VmwareSvgaCanvas3D.cs` 以及 `Enums/` 和 `Structs/` 中的词汇类型 |
 

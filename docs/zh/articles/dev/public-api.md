@@ -1,5 +1,5 @@
 ---
-source_hash: 0d3aeff06b8d65a8186f8e3a74eabfe356e9ab23
+source_hash: 70ca3614ad2ce2f79e2f6a8c170ad84cd28ef631
 ---
 <a id="public-api-tracking"></a>
 
@@ -202,7 +202,7 @@ API 站点发布的正是这四个项目，没有其他项目：`docs/docfx.json
 
 有三类内容不写入这两个文件，前两类是通过 `.editorconfig` 中的覆盖设置实现的，这些设置在对应路径下把 `RS0016`/`RS0017` 设为 `none`：
 
-- `Cosmos.Kernel.System/ThirdParty/` 下内置的第三方代码目录（`SharpZipLib`、BigGustave PNG 解码器、LunarFonts TrueType 光栅化器）。正是这项豁免让那次清理得以进行，而不会搅动已声明的 API 面；如今这三个目录树已全部为 `internal`，因此它目前没有豁免任何内容，而是作为常设规则留给下一个内置的第三方代码树。
+- `Cosmos.Kernel.System/ThirdParty/` 下内置的第三方代码目录（`SharpZipLib`、BigGustave PNG 解码器、LunarFonts TrueType 光栅化器、Brotli 数据表）。正是这项豁免让那次清理得以进行，而不会搅动已声明的 API 面；如今这四个目录树已全部为 `internal`，因此它目前没有豁免任何内容，而是作为常设规则留给下一个内置的第三方代码树。
 - 生成的 `KernelVersion.g.cs`，其中包含 `Kernel.VersionString`：声明 API 的格式会记录常量的值，而这个值每次标记版本号时都会变化。
 - `internal` 符号，包括通过 `InternalsVisibleTo` 暴露给测试内核的所有内容。
 

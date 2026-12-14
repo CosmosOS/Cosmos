@@ -1,5 +1,5 @@
 ---
-source_hash: f7d72b4595e3c6448f6685eb24779c849bc235a9
+source_hash: 2b48ef203c46ef1f51df603b22805b63da76fb61
 ---
 <a id="testing"></a>
 
@@ -43,6 +43,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `LoadPlugs_ShouldIgnoreClassesWithoutPlugAttribute`
   - `LoadPlugs_ShouldHandleOptionalPlugs`
   - `FindPluggedAssemblies_ShouldReturnMatchingAssemblies`
+  - `FindPluggedAssembliesWithPlugs_ListsThePlugAssembliesOfEachTarget`
 - **Cosmos.Tests.SourceGenerators** : exécute `CosmosEntryPointGenerator` et `DriverManifestGenerator` sur des compilations en mémoire et vérifie à l'identique le point d'entrée généré, le manifeste des pilotes et les diagnostics `COSMOSGEN` ; `FeatureParityTests` maintient `DriverFeature`, `KernelFeatures` et les stubs de test en phase, `ReferencedDriverTests` couvre les pilotes provenant d'assemblys référencés, publics ou sous une autorisation `InternalsVisibleTo`, `VisualBasicTests` vérifie les fichiers Visual Basic que reçoit un noyau Visual Basic, et `CachingTests` vérifie que l'ajout d'un pilote laisse le point d'entrée en cache.
 - **Cosmos.Tests.Patcher** : s'assure que les plugs sont correctement appliqués aux méthodes et aux types cibles.
   - `PatchAssembly_ShouldSkipWhenNoMatchingPlugs`
@@ -52,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, et l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
+- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`, le décodage DEFLATE, zlib et gzip de `ZLibInflater` et de son `Crc32`, vérifié avec le zlib de l'hôte, et le décodage Brotli de `BrotliDecompressor`, sur des flux écrits par la bibliothèque Brotli de l'hôte, décodés en entier jusqu'à leur contenu d'origine puis comparés au décodeur de cette bibliothèque une fois tronqués ou endommagés, avec le dictionnaire statique vérifié contre la taille et le CRC-32 qu'indique la RFC 7932). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
@@ -342,6 +343,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. Délai d'expiration en secondes
 4. *(Facultatif)* Chemin de la sortie XML (format JUnit)
 5. *(Facultatif)* Mode : `ci` ou `dev`
+
+**Options :** `--coverage` instrumente le noyau pour la couverture de code. `--framework=net10.0` le compile pour .NET 10 : les noyaux de test ciblent `net11.0`, que fixe `tests/Kernels/Directory.Build.props`, et l'option transmet l'autre framework cible sous le nom `CosmosTestFramework`, car la restauration ignore un `TargetFramework` passé en ligne de commande. `make test KERNEL=Runtime FRAMEWORK=net10.0` fait de même.
 
 **Délais d'expiration recommandés :**
 
@@ -681,12 +684,12 @@ Assert.Fail("Custom error message");
 
 ## Intégration CI
 
-Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'intégration du noyau sur x64 et sur ARM64.
+Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'intégration du noyau pour .NET 11 et .NET 10, sur x64 et sur ARM64 : chaque suite compile son noyau quatre fois, pour `net11.0` et `net10.0` sur chaque architecture.
 
 **Jobs :**
-- `helloworld-tests` : build matriciel pour x64/arm64
+- `helloworld-tests` : build matriciel pour net11.0/net10.0 et x64/arm64
 - `helloworld-results` : produit le commentaire de PR combiné dans un artefact `pr-comment-helloworld`
-- `memory-tests` : build matriciel pour x64/arm64
+- `memory-tests` : build matriciel pour net11.0/net10.0 et x64/arm64
 - `memory-results` : produit le commentaire de PR combiné dans un artefact `pr-comment-memory`
 - une paire de ce type par suite, jusqu'à `fat-tests`/`fat-results`, `file-tests`/`file-results` et `iso9660-tests`/`iso9660-results`
 - `test-summary` : récapitulatif final de l'état
@@ -696,12 +699,14 @@ Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'in
 - Pull requests (n'importe quelle branche)
 - Déclenchement manuel avec choix de l'architecture
 
-**Commentaires de PR :** chaque suite de tests reçoit un commentaire avec des lignes distinctes pour x64 et arm64, qui indique le nombre de tests, la durée et des liens vers les artefacts. Les jobs `*-results` ne font que produire le commentaire : une exécution `pull_request` pour une pull request issue d'un fork dispose d'un jeton en lecture seule et ne peut pas publier. `.github/workflows/kernel-test-comment.yml` s'exécute sur `workflow_run` une fois que Kernel Tests ou Kernel Coverage se termine, dans le dépôt de base et avec un accès en écriture quelle que soit l'origine de la pull request, télécharge les artefacts `pr-comment-*` et publie ou met à jour les commentaires. Il ne fait confiance au numéro de PR d'un artefact que lorsque la tête de cette pull request est le commit de tête de l'exécution, et GitHub l'exécute depuis la branche par défaut, si bien qu'une modification de ce fichier ne prend effet qu'après la fusion.
+**Commentaires de PR :** chaque suite de tests reçoit un commentaire avec une colonne par framework cible et par architecture, qui indique le nombre de tests et des liens vers les artefacts. Les jobs `*-results` ne font que produire le commentaire : une exécution `pull_request` pour une pull request issue d'un fork dispose d'un jeton en lecture seule et ne peut pas publier. `.github/workflows/kernel-test-comment.yml` s'exécute sur `workflow_run` une fois que Kernel Tests ou Kernel Coverage se termine, dans le dépôt de base et avec un accès en écriture quelle que soit l'origine de la pull request, télécharge les artefacts `pr-comment-*` et publie ou met à jour les commentaires. Il ne fait confiance au numéro de PR d'un artefact que lorsque la tête de cette pull request est le commit de tête de l'exécution, et GitHub l'exécute depuis la branche par défaut, si bien qu'une modification de ce fichier ne prend effet qu'après la fusion.
 
 **Artefacts (conservés 30 jours) :**
-- `test-results-{suite}-{arch}.xml` : résultats JUnit XML
-- `uart-log-{suite}-{arch}` : sortie UART complète
-- `{Suite}-Test-ISO-{arch}` : ISO de noyau démarrable + ELF
+- `test-results-{suite}-{framework}-{arch}.xml` : résultats JUnit XML
+- `uart-log-{suite}-{framework}-{arch}` : sortie UART complète
+- `{Suite}-Test-ISO-{framework}-{arch}` : ISO de noyau démarrable + ELF
+
+`kernel-test-run.yml` reçoit les frameworks cibles sous forme de liste JSON (`frameworks`, les deux par défaut). Kernel Coverage passe `["net11.0"]` : son rapport fusionne les méthodes atteintes par chaque suite, et Core n'a pas les mêmes méthodes dans ses deux builds.
 
 <a id="example-ci-step"></a>
 

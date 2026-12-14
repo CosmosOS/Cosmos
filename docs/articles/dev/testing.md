@@ -32,6 +32,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `LoadPlugs_ShouldIgnoreClassesWithoutPlugAttribute`
   - `LoadPlugs_ShouldHandleOptionalPlugs`
   - `FindPluggedAssemblies_ShouldReturnMatchingAssemblies`
+  - `FindPluggedAssembliesWithPlugs_ListsThePlugAssembliesOfEachTarget`
 - **Cosmos.Tests.SourceGenerators**: Runs `CosmosEntryPointGenerator` and `DriverManifestGenerator` on in-memory compilations and checks the generated entry point, the driver manifest and the `COSMOSGEN` diagnostics exactly; `FeatureParityTests` keeps `DriverFeature`, `KernelFeatures` and the test stubs in step, `ReferencedDriverTests` covers drivers from referenced assemblies, public and under an `InternalsVisibleTo` grant, `VisualBasicTests` checks the Visual Basic files a Visual Basic kernel gets, and `CachingTests` checks that adding a driver leaves the entry point cached.
 - **Cosmos.Tests.Patcher**: Ensures that plugs are applied successfully to target methods and types.
   - `PatchAssembly_ShouldSkipWhenNoMatchingPlugs`
@@ -41,7 +42,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System**: Exercises `Cosmos.Kernel.System` logic that needs no hardware, in the host process (`TcpConnection` receive buffer, `Address` identity and formatting, the WAV reading of `WaveHeader`, `MemoryAudioStream` and `WaveAudioStream`, the last one over an in-memory `IVfsFileHandle`, and the square wave `ToneAudioStream` generates for `Console.Beep`). One nested fixture per member under test, holding an `InternalsVisibleTo` grant from the library.
+- **Cosmos.Kernel.Tests.System**: Exercises `Cosmos.Kernel.System` logic that needs no hardware, in the host process (`TcpConnection` receive buffer, `Address` identity and formatting, the WAV reading of `WaveHeader`, `MemoryAudioStream` and `WaveAudioStream`, the last one over an in-memory `IVfsFileHandle`, the square wave `ToneAudioStream` generates for `Console.Beep`, the DEFLATE, zlib and gzip decoding of `ZLibInflater` and its `Crc32`, checked against the host's own zlib, and the Brotli decoding of `BrotliDecompressor`, on streams the host's own Brotli library wrote, decoded back to their payload whole and compared with that library's decoder once cut short or damaged, with the static dictionary checked against the size and CRC-32 that RFC 7932 states). One nested fixture per member under test, holding an `InternalsVisibleTo` grant from the library.
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
@@ -301,6 +302,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. Timeout in seconds
 4. *(Optional)* XML output path (JUnit format)
 5. *(Optional)* Mode: `ci` or `dev`
+
+**Options:** `--coverage` instruments the kernel for code coverage. `--framework=net10.0` builds it for .NET 10: the test kernels target `net11.0`, which `tests/Kernels/Directory.Build.props` sets, and the option passes the other target framework as `CosmosTestFramework`, since restore ignores a `TargetFramework` given on the command line. `make test KERNEL=Runtime FRAMEWORK=net10.0` does the same.
 
 **Recommended timeouts:**
 
@@ -602,12 +605,12 @@ Assert.Fail("Custom error message");
 
 ## CI Integration
 
-The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration tests on both x64 and ARM64.
+The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration tests for .NET 11 and .NET 10, on x64 and ARM64: each suite builds its kernel four times, for `net11.0` and `net10.0` on each architecture.
 
 **Jobs:**
-- `helloworld-tests`: Matrix build for x64/arm64
+- `helloworld-tests`: Matrix build for net11.0/net10.0 and x64/arm64
 - `helloworld-results`: Renders the combined PR comment into a `pr-comment-helloworld` artifact
-- `memory-tests`: Matrix build for x64/arm64
+- `memory-tests`: Matrix build for net11.0/net10.0 and x64/arm64
 - `memory-results`: Renders the combined PR comment into a `pr-comment-memory` artifact
 - one such pair per suite, through `fat-tests`/`fat-results`, `file-tests`/`file-results` and `iso9660-tests`/`iso9660-results`
 - `test-summary`: Final status summary
@@ -617,12 +620,14 @@ The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration t
 - Pull requests (any branch)
 - Manual dispatch with architecture selection
 
-**PR Comments:** Each test suite gets one comment with separate rows for x64 and arm64, showing test counts, duration, and links to artifacts. The `*-results` jobs only render the comment: a `pull_request` run for a pull request from a fork holds a read-only token and cannot post. `.github/workflows/kernel-test-comment.yml` runs on `workflow_run` once Kernel Tests or Kernel Coverage completes, in the base repository and with write access whatever the origin of the pull request, downloads the `pr-comment-*` artifacts and posts or updates the comments. It trusts the PR number in an artifact only when that pull request's head is the run's head commit, and GitHub runs it from the default branch, so a change to it takes effect after merge.
+**PR Comments:** Each test suite gets one comment with a column per target framework and architecture, showing test counts and links to artifacts. The `*-results` jobs only render the comment: a `pull_request` run for a pull request from a fork holds a read-only token and cannot post. `.github/workflows/kernel-test-comment.yml` runs on `workflow_run` once Kernel Tests or Kernel Coverage completes, in the base repository and with write access whatever the origin of the pull request, downloads the `pr-comment-*` artifacts and posts or updates the comments. It trusts the PR number in an artifact only when that pull request's head is the run's head commit, and GitHub runs it from the default branch, so a change to it takes effect after merge.
 
 **Artifacts (30-day retention):**
-- `test-results-{suite}-{arch}.xml`: JUnit XML results
-- `uart-log-{suite}-{arch}`: Full UART output
-- `{Suite}-Test-ISO-{arch}`: Bootable kernel ISO + ELF
+- `test-results-{suite}-{framework}-{arch}.xml`: JUnit XML results
+- `uart-log-{suite}-{framework}-{arch}`: Full UART output
+- `{Suite}-Test-ISO-{framework}-{arch}`: Bootable kernel ISO + ELF
+
+`kernel-test-run.yml` takes the target frameworks as a JSON list (`frameworks`, both by default). Kernel Coverage passes `["net11.0"]`: its report merges the methods each suite hit, and Core does not have the same methods in its two builds.
 
 ### Example CI Step
 

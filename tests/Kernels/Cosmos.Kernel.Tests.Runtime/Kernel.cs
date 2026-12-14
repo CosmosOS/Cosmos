@@ -39,10 +39,14 @@
 //            100%  = every return value / out param / buffer state asserted against expected
 //
 // Summary:
-//   121 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   107 tests written in this file, covering 96 distinct endpoints (79%)
-//    25 implemented endpoints are intentionally NOT directly tested (notes below)
-//    65 endpoints expected by the dotnet NativeAOT CoreLib are NOT implemented
+//   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
+//   108 tests written in this file, covering 97 distinct endpoints (78%)
+//    28 implemented endpoints are intentionally NOT directly tested (notes below)
+//    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
+//
+// A kernel targets net10.0 or net11.0. A row marked ".NET 10" or ".NET 11" is an
+// export only that version's CoreLib or compiler calls, and only Core's build for
+// that version has it (#if NET11_0_OR_GREATER); the counts above take both builds.
 //
 // ┌───────────────────────────────────────────────────┬─────┬────┬─────┬──────┬───────┬──────┬──────┐
 // │ Endpoint                                          │File │ In │ Out │ Impl │ Tests │ In%  │ Out% │
@@ -85,8 +89,8 @@
 // │ ----- Write Barriers / Refs / Array Helpers ----- │     │    │     │      │       │      │      │
 // │ RhBuffer_BulkMoveWithWriteBarrier                 │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
 // │ RhBulkMoveWithWriteBarrier                        │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
+// │ RhpByRefAssignRef (ARM64, .NET 10)                │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ RhpAssignRef                                      │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
-// │ RhpByRefAssignRef (ARM64)                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ RhpCheckedAssignRef                               │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
 // │ RhpCheckedLockCmpXchg (asm)                       │ Std │  3 │   1 │ real │   2   │ 100  │ 100  │
 // │ RhpCheckedXchg (asm)                              │ Std │  2 │   1 │ real │   1   │  50  │ 100  │
@@ -97,6 +101,7 @@
 // │ ceil                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
 // │ ceilf                                             │ Mth │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ modf                                              │ Mth │  2 │   1 │ real │   1   │  33  │ 100  │
+// │ modff                                             │ Mth │  2 │   1 │ real │   1   │ 100  │ 100  │
 // │ RhpDbl2Int                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ RhpDbl2Lng                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ sqrt                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
@@ -162,8 +167,10 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhNewInterfaceDispatchCell                        │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhNewInterfaceDispatchCell (.NET 10)              │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpDispatchResolve (.NET 11)                      │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpRegisterDispatchCache (.NET 11)                │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
 // │ RhpResolveInterfaceMethod                         │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatch                                 │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatchOnType                           │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
@@ -177,7 +184,8 @@
 // │ RhpGetModuleSection                               │ Mod │  3 │   2 │ real │   -   │   0  │   0  │
 // │ RhpRegisterOsModule                               │ Mod │  1 │   1 │ real │   -   │   0  │   0  │
 // │ ----- Metadata & Handle Maintenance ------------- │     │    │     │      │       │      │      │
-// │ RhGetRuntimeHelperForType                         │ Mta │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhGetNewObjectHelper (.NET 11)                    │ Mta │  1 │   1 │ real │   -   │   0  │   0  │
+// │ RhGetRuntimeHelperForType (.NET 10)               │ Mta │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhHandleGetDependent                              │ Mta │  1 │   2 │ real │   -   │   0  │   0  │
 // │ RhHandleSetDependentSecondary                     │ Mta │  2 │   0 │ real │   -   │   0  │   0  │
 // └───────────────────────────────────────────────────┴─────┴────┴─────┴──────┴───────┴──────┴──────┘
@@ -191,24 +199,26 @@
 //   RhpFallbackFailFast         — calls ExceptionHelper.FailFast(); would crash the suite.
 //   RhThrowEx                   — assembly-backed exception dispatch, unsafe to invoke
 //                                 outside a real throw context.
-//   RhpCidResolve, RhpResolveInterfaceMethod, RhResolveDispatch*,
+//   RhpCidResolve, RhpDispatchResolve, RhpResolveInterfaceMethod,
+//   RhResolveDispatch*,
 //   RhNewInterfaceDispatchCell  — need a populated dispatch cell and method table
 //                                 layout that only exists at real call sites.
+//   RhpRegisterDispatchCache    — a no-op CoreLib calls once, from a class constructor.
 //   RhFindBlob, RhGetOSModuleFromPointer, RhpCreateTypeManager,
 //   RhpGetClasslibFunction*, RhpGetModuleSection, RhpRegisterOsModule,
 //                               — depend on TypeManager / module-header state set up
 //                                 by the early boot path; no synthetic inputs available.
 //   RhHandleGetDependent, RhHandleSetDependentSecondary,
-//   RhGetRuntimeHelperForType,
+//   RhGetNewObjectHelper, RhGetRuntimeHelperForType,
 //   RhpHandleAlloc, RhpHandleAllocDependent,
 //   RhRegisterFrozenSegment, RhUpdateFrozenSegment
 //                               — require live GC handle/segment state; indirectly
 //                                 exercised by the Memory test suite.
 //   RhGetThreadStaticStorage    — ref return through scheduler state.
 //   RhTypeCast_CheckArrayStore  — UnsafeAccessor chain into CoreLib internals.
-//   RhpByRefAssignRef           — ARM64 only; forwards to an assembly stub. Indirectly
-//                                 exercised by the kernel's own ref-assignment paths
-//                                 on ARM64 CI.
+//   RhpByRefAssignRef           — ARM64 and .NET 10 only; forwards to an assembly stub.
+//                                 Indirectly exercised by the kernel's own
+//                                 ref-assignment paths on ARM64.
 //
 // Endpoints marked "(asm)" are assembly in Cosmos.Kernel.Native.X64/ARM64 (Runtime.s), with
 // no C# body in src/Cosmos.Kernel.Core/Runtime/: their cells reach them the way CoreLib
@@ -219,42 +229,42 @@
 // MISSING STUBS (expected by dotnet NativeAOT, not implemented in cosmos)
 // =============================================================================
 //
-// Source: grep -rhoP 'RuntimeImport\("R[A-Za-z0-9_]+"' dotnet/runtime/src/coreclr/nativeaot/
+// Source: the RuntimeImport names of dotnet/runtime/src/coreclr/nativeaot/ (v11.0.1)
+// that no RuntimeExport, LibraryImport EntryPoint or assembly .global of src/ provides.
+// The CoreLib of .NET 10 (the v10.0 runtime the dotnet/runtime submodule held before)
+// misses 59: the names below not marked (.NET 11), and RhEndNoGCRegion,
+// RhIsGCBridgeActive, RhStartNoGCRegion, RhpCancelThreadAbort, RhpGetDispatchCellInfo,
+// RhpGetThreadAbortException, RhpInitiateThreadAbort, RhpSearchDispatchCellCache and
+// RhpUpdateDispatchCellCache.
 //
-// Exception dispatch (12):
-//   RhpCallCatchFunclet, RhpCallFilterFunclet, RhpCallFinallyFunclet,
+// Exception dispatch (8):
 //   RhpCallPropagateExceptionCallback, RhpCopyContextFromExInfo,
 //   RhpEHEnumInitFromStackFrameIterator, RhpEHEnumNext,
 //   RhpFirstChanceExceptionNotification, RhpSfiInit, RhpSfiNext,
-//   RhpValidateExInfoStack, RhpGetDispatchCellInfo
+//   RhpValidateExInfoStack
 //
-// GC (full / background / server / knobs) (22):
-//   RhCancelFullGCNotification, RhEndNoGCRegion, RhGetCurrentObjSize,
-//   RhGetGcLatencyMode, RhGetGCNow,
-//   RhGetKnobValues, RhGetLastGCDuration,
-//   RhGetLastGCStartTime, RhGetLoadedOSModules, RhGetLohCompactionMode,
-//   RhGetTotalPauseDuration,
-//   RhIsGCBridgeActive, RhpGetNextFinalizableObject,
+// GC (full / background / server / knobs) (18):
+//   RhCancelFullGCNotification, RhGetCurrentObjSize, RhGetGcLatencyMode,
+//   RhGetGCNow, RhGetLastGCDuration, RhGetLastGCStartTime, RhGetLoadedOSModules,
+//   RhGetLohCompactionMode, RhGetTotalPauseDuration, RhpGetNextFinalizableObject,
 //   RhpInitializeGcStress, RhRegisterForFullGCNotification, RhRegisterGcCallout,
-//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhStartNoGCRegion,
-//   RhUnregisterGcCallout, RhWaitForFullGCApproach, RhWaitForFullGCComplete
+//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhUnregisterGcCallout,
+//   RhWaitForFullGCApproach, RhWaitForFullGCComplete
 //
-// Threading / thread abort / stack stubs (9):
-//   RhCurrentNativeThreadId, RhGetCommonStubAddress, RhGetDefaultStackSize,
-//   RhGetThreadEntryPointAddress, RhpCancelThreadAbort, RhpInitiateThreadAbort,
-//   RhpGetThreadAbortException, RhpSetThreadDoNotTriggerGC,
-//   RhRegisterInlinedThreadStaticRoot
+// Threading / thread interrupt / stack stubs (6):
+//   RhCheckAndClearPendingInterrupt (.NET 11), RhCurrentNativeThreadId,
+//   RhGetCommonStubAddress, RhGetInterruptApcCallback (.NET 11),
+//   RhpSetThreadDoNotTriggerGC, RhRegisterInlinedThreadStaticRoot
 //
-// Thunks / dispatch cell cache (9):
+// Thunks (7):
 //   RhGetCurrentThunkContext, RhpGetNumThunkBlocksPerMapping,
 //   RhpGetNumThunksPerBlock, RhpGetThunkBlockSize, RhpGetThunkDataBlockAddress,
-//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress, RhpSearchDispatchCellCache,
-//   RhpUpdateDispatchCellCache
+//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress
 //
 // Allocation variants (4):
 //   RhpNewArrayFastAlign8, RhpNewFastAlign8, RhpNewFastMisalign, RhpNewFinalizableAlign8
 //
-// Handles / Ref-counted / Objective-C / Cross-reference (5 — RhHandleGet now implemented):
+// Handles / Ref-counted / Objective-C / Cross-reference (5):
 //   RhHandleTryGetCrossReferenceContext, RhpHandleAllocCrossReference,
 //   RhRegisterObjectiveCMarshalBeginEndCallback, RhRegisterRefCountedHandleCallback,
 //   RhUnregisterRefCountedHandleCallback
@@ -262,9 +272,8 @@
 // Interlocked CmpXchg variants (2):
 //   RhpLockCmpXchg32, RhpLockCmpXchg64
 //
-// Misc (5):
+// Misc (2):
 //   RhCompareObjectContentsAndPadding, RhResolveDynamicInterfaceCastableDispatchOnType
-//   (+ 3 already listed above)
 
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.Core.CPU;
@@ -291,7 +300,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 107);
+        TR.Start("Runtime Tests", expectedTests: 108);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -395,6 +404,8 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("ceilf_Values", Test_ceilf_Values);
         // -- modf --
         TR.Run("modf_SplitsFractional", Test_modf_SplitsFractional);
+        // -- modff --
+        TR.Run("modff_SplitsFractional", Test_modff_SplitsFractional);
         // -- sqrt --
         TR.Run("sqrt_Values", Test_sqrt_Values);
         // -- RhpDbl2Int --
@@ -1133,6 +1144,23 @@ public unsafe class Kernel : Sys.Kernel
         double frac = RuntimeMath.ModF(3.75, &intPart);
         Assert.True(intPart == 3.0, "modf integer part");
         Assert.True(frac > 0.749 && frac < 0.751, "modf fractional part is about 0.75");
+    }
+
+    // -- modff --
+    private static void Test_modff_SplitsFractional()
+    {
+        float intPart = 0f;
+        float frac = RuntimeMath.ModFF(-2.75f, &intPart);
+        Assert.True(intPart == -2f, "modff integer part keeps the sign");
+        Assert.True(frac == -0.75f, "modff fractional part keeps the sign");
+        frac = RuntimeMath.ModFF(float.PositiveInfinity, &intPart);
+        Assert.True(float.IsPositiveInfinity(intPart) && frac == 0f, "modff of infinity is infinity and 0");
+        frac = RuntimeMath.ModFF(float.NaN, &intPart);
+        Assert.True(float.IsNaN(intPart) && float.IsNaN(frac), "modff of NaN is NaN twice");
+
+        // CoreLib reaches it through MathF.Truncate.
+        Assert.True(MathF.Truncate(2.5f) == 2f, "MathF.Truncate(2.5) == 2");
+        Assert.True(MathF.Truncate(-2.5f) == -2f, "MathF.Truncate(-2.5) == -2");
     }
 
     // -- sqrt --
