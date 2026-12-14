@@ -16,10 +16,8 @@ The steps from power-on to your kernel's main loop have pages of their own:
 
 - [The Boot Chain](startup-boot-chain.md) follows the machine from power-on to your kernel's `Start()`.
 - [How the Managed Kernel Comes Up](startup-managed-kernel.md) details the third phase of that chain, where the C# runtime and the Cosmos packages start.
-- [The Generated Entry Point](startup-entry-point.md) details the fourth, the `Main()` method the SDK writes for you, which starts your kernel.
+- [The Generated Entry Point](startup-entry-point.md) details the fourth phase, the `Main()` method the SDK writes for you, which starts your kernel.
 - [Managed Kernel Lifecycle](startup-lifecycle.md) follows what your kernel's `Start()` does, from enabling interrupts to calling your `BeforeRun()`, `Run()` and `AfterRun()`.
-
-To halt the CPU, reboot or power off the machine from your kernel, see [Stopping the Machine](stopping.md).
 
 ## A minimal kernel
 
@@ -51,7 +49,8 @@ public class Kernel : Sys.Kernel
 - `Stop()`: call it from anywhere to exit the loop after the current `Run()` completes.
 - `AfterRun()`: optional cleanup once the loop has ended.
 
-An uncaught exception inside `Run()` propagates out of the loop, so wrap the body in `try`/`catch` if a command failing should not take the kernel down.
+> [!WARNING]
+> An uncaught exception inside `Run()` propagates out of the loop, so wrap the body in `try`/`catch` if a command failing should not take the kernel down.
 
 ## Customizing startup
 
@@ -66,9 +65,11 @@ protected override void OnBoot()
 }
 ```
 
-A headless kernel that later wants `Console` output calls `KernelConsole.Initialize()` itself: it is the only route on the ring, `Console.WriteLine` does not bring the console up on its own. The call is idempotent, so it is safe whether or not `base.OnBoot()` already ran, and it returns `false` when graphics are compiled out, no display is published, or the display has no mode.
+> [!NOTE]
+> A headless kernel that later wants `Console` output calls `KernelConsole.Initialize()` itself: `Console.WriteLine` does not bring the console up on its own. The call is idempotent, so it is safe whether or not `base.OnBoot()` already ran, and it returns `false` when graphics are compiled out, no display is published, or the display has no mode.
 
-For total control you can override `Start()` itself and take over the lifecycle: the default implementation in [`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) is small and a good starting point to copy from.
+> [!NOTE]
+> For total control you can override `Start()` itself and take over the lifecycle: the default implementation in [`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) is small and a good starting point to copy from.
 
 ## The kernel command line
 

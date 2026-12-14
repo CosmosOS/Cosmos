@@ -1,5 +1,5 @@
 ---
-source_hash: 1d59d4a8d9a002379e03f622500271a1d04dcdcd
+source_hash: c0bc8b929e65c91f5954e6750c06f64d258c4400
 ---
 <a id="kernel-startup"></a>
 
@@ -21,10 +21,8 @@ Les étapes qui mènent de la mise sous tension à la boucle principale de votre
 
 - [La chaîne de démarrage](startup-boot-chain.md) suit la machine de la mise sous tension jusqu'au `Start()` de votre noyau.
 - [Comment le noyau managé démarre](startup-managed-kernel.md) détaille la troisième phase de cette chaîne, où démarrent le runtime C# et les packages Cosmos.
-- [Le point d'entrée généré](startup-entry-point.md) détaille la quatrième, la méthode `Main()` que le SDK écrit pour vous et qui démarre votre noyau.
+- [Le point d'entrée généré](startup-entry-point.md) détaille la quatrième phase, la méthode `Main()` que le SDK écrit pour vous et qui démarre votre noyau.
 - [Cycle de vie du noyau managé](startup-lifecycle.md) suit ce que fait le `Start()` de votre noyau, de l'activation des interruptions jusqu'aux appels de vos `BeforeRun()`, `Run()` et `AfterRun()`.
-
-Pour mettre le CPU en attente, redémarrer ou éteindre la machine depuis votre noyau, consultez [Arrêter la machine](stopping.md).
 
 <a id="a-minimal-kernel"></a>
 
@@ -58,7 +56,8 @@ public class Kernel : Sys.Kernel
 - `Stop()` : appelez-le depuis n'importe où pour sortir de la boucle une fois le `Run()` en cours terminé.
 - `AfterRun()` : nettoyage facultatif une fois la boucle terminée.
 
-Une exception non interceptée dans `Run()` se propage hors de la boucle : enveloppez donc le corps dans un `try`/`catch` si l'échec d'une commande ne doit pas faire tomber le noyau.
+> [!WARNING]
+> Une exception non interceptée dans `Run()` se propage hors de la boucle : enveloppez donc le corps dans un `try`/`catch` si l'échec d'une commande ne doit pas faire tomber le noyau.
 
 <a id="customizing-startup"></a>
 
@@ -75,9 +74,11 @@ protected override void OnBoot()
 }
 ```
 
-Un noyau headless qui veut plus tard une sortie `Console` appelle lui-même `KernelConsole.Initialize()` : c'est la seule voie sur l'anneau supporté, `Console.WriteLine` ne fait pas apparaître la console de lui-même. L'appel est idempotent : il peut donc être fait sans risque, que `base.OnBoot()` se soit déjà exécuté ou non, et il renvoie `false` lorsque les graphismes sont exclus de la compilation, qu'aucun écran n'est publié ou que l'écran n'a aucun mode.
+> [!NOTE]
+> Un noyau headless qui veut plus tard une sortie `Console` appelle lui-même `KernelConsole.Initialize()` : `Console.WriteLine` ne fait pas apparaître la console de lui-même. L'appel est idempotent : il peut donc être fait sans risque, que `base.OnBoot()` se soit déjà exécuté ou non, et il renvoie `false` lorsque les graphismes sont exclus de la compilation, qu'aucun écran n'est publié ou que l'écran n'a aucun mode.
 
-Pour un contrôle total, vous pouvez redéfinir `Start()` lui-même et prendre en main le cycle de vie : l'implémentation par défaut dans [`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) est courte et constitue un bon point de départ à copier.
+> [!NOTE]
+> Pour un contrôle total, vous pouvez redéfinir `Start()` lui-même et prendre en main le cycle de vie : l'implémentation par défaut dans [`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) est courte et constitue un bon point de départ à copier.
 
 <a id="the-kernel-command-line"></a>
 
