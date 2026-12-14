@@ -1,4 +1,4 @@
-# source_hash: d47c69cdf5af07702e93e3dd836e2e9c69db05f8
+# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
 - name: Guide d'installation
   items:
   - name: Introduction
@@ -17,6 +17,12 @@
     href: startup-boot-chain.md
   - name: Comment le noyau managé démarre
     href: startup-managed-kernel.md
+  - name: Le point d'entrée généré
+    href: startup-entry-point.md
+  - name: Cycle de vie du noyau managé
+    href: startup-lifecycle.md
+- name: Arrêter la machine
+  href: stopping.md
 - name: Noyaux en Visual Basic
   href: visual-basic.md
 - name: Système de fichiers
