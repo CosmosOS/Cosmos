@@ -59,7 +59,10 @@ let pencilsOn = localStorage.getItem('docs-edit-pencils') !== 'off';
 history.scrollRestoration = 'manual';
 
 // The blocks that can be edited, in the order of the page: the children of the
-// article that carry a Markdown line, a list item by item. Each knows the
+// article that carry a Markdown line, a list item by item, and the children of
+// each column of a row (docfx's :::row::: and :::column::: blocks, which it
+// renders as section.row and div.column) as if they stood in the article. Each
+// knows the
 // section it sits in (the id of the heading above it, the English one on a
 // translated page) and its rank there, which is how the columns of the
 // side-by-side view find each other's blocks.
@@ -99,19 +102,26 @@ function collect() {
             place(el, { kind: 'html', file: previous.file, line: 0, after: previous });
         }
     };
-    for (const child of article.children) {
-        if (child.matches('ul, ol')) {
-            for (const item of child.children) {
-                if (item.tagName === 'LI') {
-                    add(item, 'item');
+    const walk = container => {
+        for (const child of container.children) {
+            if (child.matches('section.row')) {
+                for (const column of child.querySelectorAll(':scope > div.column')) {
+                    walk(column);
                 }
+            } else if (child.matches('ul, ol')) {
+                for (const item of child.children) {
+                    if (item.tagName === 'LI') {
+                        add(item, 'item');
+                    }
+                }
+            } else if (child.matches(ALERT)) {
+                add(child, 'quote');
+            } else {
+                add(child, KINDS[child.tagName] ?? 'html');
             }
-        } else if (child.matches(ALERT)) {
-            add(child, 'quote');
-        } else {
-            add(child, KINDS[child.tagName] ?? 'html');
         }
-    }
+    };
+    walk(article);
     return units;
 }
 

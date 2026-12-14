@@ -446,9 +446,11 @@ def build_warnings(output):
 
 BLANK = re.compile(r"^\s*$")
 # What a block's lines do not take from the lines before the next block: blank
-# lines, the anchor docs-i18n.py puts in front of a translated heading, and a
-# comment (a screenshot note is about what follows it).
-TRAILING = re.compile(r'^\s*(?:<a id="[^"]*"></a>|<!--.*-->)?\s*$')
+# lines, the anchor docs-i18n.py puts in front of a translated heading, a
+# comment (a screenshot note is about what follows it), and the lines that open
+# and close a row and its columns (:::row:::, :::column-end:::), which belong
+# to the layout of the page and not to the block next to them.
+TRAILING = re.compile(r'^\s*(?:<a id="[^"]*"></a>|<!--.*-->|:::(?:row|column)(?:-end)?(?:\s[^:]*)?:::)?\s*$')
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 SETEXT = re.compile(r"^ {0,3}(?:=+|-+)\s*$")
 
