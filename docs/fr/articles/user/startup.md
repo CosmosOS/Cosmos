@@ -1,11 +1,11 @@
 ---
-source_hash: 008972e4c041882d29d3f228490422663868a801
+source_hash: 29f051fabb0f44d963ce0189c689475a0ceb8712
 ---
 <a id="kernel-startup"></a>
 
 # Démarrage du noyau
 
-Dans cet article, nous verrons ce qui se passe entre la mise sous tension et le premier appel à la méthode `Run()` de votre noyau : la chaîne de démarrage, les phases d'initialisation et le cycle de vie `BeforeRun`/`Run`/`AfterRun` sur lequel repose votre noyau.
+Dans cet article, nous verrons ce qui se passe entre la mise sous tension de votre machine jusqu'au premier appel à la méthode de votre noyau : la chaîne de démarrage, les phases d'initialisation et le cycle de vie sur lequel repose votre noyau.
 
 Les principales différences si vous venez de Gen2 :
 
@@ -33,18 +33,22 @@ kmain()           native C bootstrap (Cosmos.Kernel/Bootstrap/kmain.c)
     └─ Phase 4    User kernel: Main(argc, argv) → Kernel.Start()
 ```
 
+À la mise sous tension, c'est le firmware de la machine qui s'exécute en premier : le BIOS ou l'UEFI d'un PC, ou l'UEFI d'une machine ARM64. Le firmware trouve le chargeur d'amorçage sur l'ISO et lui passe la main.
+
 Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du noyau produit par le pipeline de build, puis saute vers `kmain()`, un petit code d'amorçage en C compilé dans chaque noyau. À partir de là :
 
-- **Phase 1 : CPU.** SIMD est activé en premier (le code généré par NativeAOT utilise les registres XMM dès la toute première instruction) et le port série est initialisé, si bien que tout ce qui suit cette ligne est journalisé. Sur ARM64, la vérification d'alignement est également désactivée à ce stade.
-- **Phase 2 : plateforme.** Le code d'amorçage demande à Limine le RSDP ACPI et le décalage du mappage direct en moitié haute, puis effectue une analyse ACPI précoce : la MADT (où se trouvent les contrôleurs d'interruptions et les CPU) et la MCFG (où se trouve l'espace de configuration PCIe).
-- **Phase 3 : runtime managé.** Le chemin de démarrage de NativeAOT s'exécute. C'est là que le monde C# prend vie, un package à la fois (voir la section suivante).
-- **Phase 4 : noyau utilisateur.** Le code d'amorçage construit `argv` à partir de la ligne de commande du noyau et appelle le `Main` managé, qui aboutit au `Start()` de votre noyau.
+- **Phase 1 : CPU.** [SIMD](https://fr.wikipedia.org/wiki/Single_instruction_multiple_data) est activé en premier (le code généré par NativeAOT utilise les registres XMM dès la toute première instruction) et le port série est initialisé, si bien que tout ce qui suit cette ligne est journalisé.
+- **Phase 2 : Plateforme.** Le code d'amorçage demande à Limine le [ACPI RSDP](https://wiki.osdev.org/RSDP) et l'adresse du [mappage direct en moitié haute](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map), puis effectue une analyse ACPI précoce : la [MADT](https://wiki.osdev.org/MADT) (où se trouvent les contrôleurs d'interruptions et les CPU) et la [MCFG](https://wiki.osdev.org/MCFG) (où se trouve l'espace de configuration [PCIe](https://wiki.osdev.org/PCI_Express)).
+- **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir la section suivante).
+- **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau.
 
 <a id="phase-3-how-the-managed-kernel-comes-up"></a>
 
 ## Phase 3 : comment le noyau managé démarre
 
-Chaque package Cosmos fournit un *initialiseur de bibliothèque* que le runtime exécute avant la moindre ligne de votre code. Le SDK les ordonne en trois temps : le tas d'abord, puis les initialiseurs propres au runtime, puis les bibliothèques du noyau, chacune après les packages qu'elle référence.
+Cosmos n'est pas une seule bibliothèque C# : il est découpé en plusieurs packages empilés en couches, du cœur du runtime (`Cosmos.Kernel.Core`) jusqu'aux services que votre noyau utilise (`Cosmos.Kernel.System`). Chaque couche ne dépend que de celles qui sont en dessous d'elle. La page [Organisation des projets du noyau](../dev/kernel-project-layout.md) présente ces packages et leurs dépendances.
+
+Chaque package Cosmos fournit un *initialiseur de bibliothèque* que le runtime Dotnet exécute avant la moindre ligne de votre code. Le SDK les ordonne en trois temps : le tas d'abord, puis les initialiseurs propres au runtime, puis les bibliothèques du noyau, chacune après les packages qu'elle référence.
 
 1. **Cosmos.Kernel.Core** : découpe le tas dans la carte mémoire de Limine, initialise le ramasse-miettes, puis enregistre le système de types (champs statiques, constructeurs statiques immédiats, initialiseurs de module). Rien n'alloue avant cette étape.
 2. **Les initialiseurs propres au runtime** (`System.Private.CoreLib` et ses compagnons) : l'`OutOfMemoryException` préallouée, l'exécuteur de constructeurs de classe, le chargeur de types et les callbacks de réflexion, les métadonnées de trace de pile. L'exécuteur de constructeurs de classe est créé ici : un champ statique dont le type a un constructeur statique paresseux peut donc être lu à partir de cette étape, et pas avant.
@@ -58,7 +62,7 @@ Chacune des étapes 3 à 5 est conditionnée par un commutateur de fonctionnalit
 
 ## Le point d'entrée généré
 
-Vous n'écrivez jamais de `Main` pour un noyau Cosmos. Le SDK fournit un générateur de source qui l'émet à partir de la propriété de projet `CosmosKernelClass` :
+Vous n'écrivez jamais de `Main()` pour un noyau Cosmos. Le SDK fournit un générateur de source qui l'émet à partir de la propriété de projet `CosmosKernelClass` :
 
 ```csharp
 // <auto-generated/> CosmosEntryPoint.g.cs
@@ -74,8 +78,6 @@ public static class CosmosEntryPoint
 }
 ```
 
-`DriverManifest` est le second fichier généré : la liste des classes de pilotes que le noyau embarque, enregistrée avant le démarrage du noyau pour que l'étape des pilotes de `Start()` puisse leur proposer des périphériques. Un noyau sans pilote qui lui soit propre embarque tout de même les vingt-cinq que Cosmos livre dans `Cosmos.Kernel.Drivers` : le pilote de l'hôte PCI, le pilote de port racine PCI Express, le pilote Intel E1000E, les pilotes de transport virtio PCI et MMIO, les pilotes virtio-net, virtio-input et virtio-blk, les quatre pilotes d'affichage, virtio-gpu, VMware SVGA II, AMD DCN 3.1.5 et la partie graphique intégrée d'Intel, les deux pilotes de stockage, AHCI et NVMe, le pilote HD Audio, les sept pilotes USB, les contrôleurs hôtes xHCI, EHCI et OHCI avec les pilotes de classe hub, clavier HID boot, souris HID boot et stockage de masse, et les trois pilotes PS/2, le contrôleur 8042 avec les pilotes de classe clavier et souris, dont vingt-deux dépendent d'un commutateur de fonctionnalité (les sept pilotes USB de `CosmosEnableUsb`, le clavier et la souris PS/2 de `CosmosEnableKeyboard` et `CosmosEnableMouse`, le pilote HD Audio de `CosmosEnableAudio`). La page [Manifeste des pilotes](../dev/build/driver-manifest.md) décrit comment la liste est construite et comment un projet exclut un pilote ou choisit d'en inclure un.
-
 `CosmosKernelClass` vaut `<RootNamespace>.Kernel` par défaut : une classe nommée `Kernel` dans l'espace de noms racine de votre projet est donc prise en compte automatiquement. Pour utiliser un autre type, définissez la propriété explicitement :
 
 ```xml
@@ -85,6 +87,8 @@ public static class CosmosEntryPoint
 ```
 
 `KernelEntry.Start` enregistre ensuite cette instance comme `Kernel.Current` et appelle son `Start()`. `KernelEntry` est une mécanique de démarrage réservée à ce code généré, publique parce que ce code est compilé dans l'assembly de votre noyau ; votre propre code ne l'appelle jamais.
+
+`DriverManifest` est le second fichier généré : la liste des classes de pilotes que le noyau embarque, enregistrée avant le démarrage du noyau pour que l'étape des pilotes de `Start()` puisse leur proposer des périphériques. Un noyau sans pilote qui lui soit propre embarque tout de même les vingt-cinq que Cosmos livre dans `Cosmos.Kernel.Drivers`.
 
 ## Sys.Kernel.Start()
 
