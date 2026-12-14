@@ -7,6 +7,7 @@ on:
       - 'docs/**'
       - '.github/workflows/build-docs.yml'
       - '.github/scripts/docs-i18n.py'
+      - '.github/scripts/docs-audio.py'
       # The check step also reports README translations that fell behind.
       - 'README*.md'
   # Build on PRs too, without publishing. docfx.json names four projects by
@@ -17,6 +18,7 @@ on:
       - 'docs/**'
       - '.github/workflows/build-docs.yml'
       - '.github/scripts/docs-i18n.py'
+      - '.github/scripts/docs-audio.py'
       - 'README*.md'
 
 jobs:
@@ -72,6 +74,48 @@ jobs:
     - name: Check translations
       continue-on-error: true
       run: python3 .github/scripts/docs-i18n.py check
+
+    # The audio version of the narrated pages (.github/scripts/docs-audio.py,
+    # the English and French user guides). Its store is the audio/ folder
+    # already published on the Pages site, fetched alone: a file is named
+    # after a hash of the text it reads, so only the blocks that changed since
+    # the last deploy are synthesized, and the deploy adds their files to the
+    # folder. The first deploy synthesizes both guides, about half an hour.
+    - name: Resolve Pages target
+      id: pages
+      run: |
+        if [[ "$GITHUB_REPOSITORY" == "CosmosOS/Cosmos" ]]; then
+          echo "repository=CosmosOS/cosmosos.github.io" >> "$GITHUB_OUTPUT"
+          echo "branch=master" >> "$GITHUB_OUTPUT"
+        else
+          echo "repository=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "branch=gh-pages" >> "$GITHUB_OUTPUT"
+        fi
+
+    # A Pages branch that does not exist yet, or holds no audio/, is an empty
+    # store: everything is synthesized.
+    - name: Fetch the published audio
+      run: |
+        pages="$RUNNER_TEMP/pages"
+        if git clone --quiet --depth 1 --filter=blob:none --sparse \
+             --branch "${{ steps.pages.outputs.branch }}" \
+             "https://github.com/${{ steps.pages.outputs.repository }}.git" "$pages"; then
+          git -C "$pages" sparse-checkout set audio
+        fi
+        mkdir -p "$pages/audio"
+        echo "$(find "$pages/audio" -name '*.mp3' | wc -l) audio file(s) published"
+
+    # Not pinned: the service refuses an edge-tts a few months old.
+    - name: Install edge-tts
+      run: pipx install edge-tts
+
+    # Non-blocking, like the translation check: a block the service did not
+    # voice is left without audio, and the reader leaves it out. --strict
+    # marks the step failed when that happens, so that it shows on the run.
+    - name: Narrate the user guides
+      continue-on-error: true
+      timeout-minutes: 90
+      run: python3 .github/scripts/docs-audio.py build --strict --store "$RUNNER_TEMP/pages/audio"
 
     - name: Verify output
       run: find docs/_site -type f | head -50

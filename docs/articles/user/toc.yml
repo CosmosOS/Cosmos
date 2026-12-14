@@ -1,7 +1,27 @@
 - name: Installation Guide
-  href: install.md
+  items:
+  - name: Introduction
+    href: install.md
+  - name: Windows
+    href: install-windows.md
+  - name: Linux and macOS
+    href: install-linux-macos.md
+  - name: IDE Extensions
+    href: install-ide-extensions.md
 - name: Kernel Startup
-  href: startup.md
+  items:
+  - name: Introduction
+    href: startup.md
+  - name: The Boot Chain
+    href: startup-boot-chain.md
+  - name: How the Managed Kernel Comes Up
+    href: startup-managed-kernel.md
+  - name: The Generated Entry Point
+    href: startup-entry-point.md
+  - name: Managed Kernel Lifecycle
+    href: startup-lifecycle.md
+- name: Stopping the Machine
+  href: stopping.md
 - name: Visual Basic Kernels
   href: visual-basic.md
 - name: File System
@@ -23,9 +43,11 @@
 - name: Mouse
   href: mouse.md
 - name: Writing a Driver
-  href: drivers.md
-- name: Writing a Driver - Glossary
-  href: driver-glossary.md
+  items:
+  - name: Guide
+    href: drivers.md
+  - name: Glossary
+    href: driver-glossary.md
 - name: Writing a Scheduler
   href: scheduler-plugging.md
 - name: Debugging with VSCode and QEMU

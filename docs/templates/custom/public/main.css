@@ -14,3 +14,110 @@
 .navbar-selects select {
     width: auto;
 }
+
+/* The audio reader (reader.js): the button under the page title, and the bar
+   that stays at the bottom of the window while a page is read aloud. */
+:root {
+    --reader-mark: #fff8c5;
+    --reader-mark-edge: #d4a72c;
+}
+
+[data-bs-theme="dark"] {
+    --reader-mark: #3a3520;
+    --reader-mark-edge: #b08800;
+}
+
+.reader-listen {
+    margin-bottom: 1rem;
+}
+
+.reader-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1030;
+    padding: .5rem 0;
+    background: var(--bs-tertiary-bg);
+}
+
+.reader-bar > div {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+}
+
+.reader-bar select {
+    width: auto;
+}
+
+.reader-toggle {
+    min-width: 6.5rem;
+}
+
+.reader-position {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.reader-hint {
+    flex: 1;
+    overflow: hidden;
+    font-size: .8rem;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.reader-bar .btn-close {
+    margin-left: auto;
+}
+
+/* The hint lists keyboard shortcuts, of no use where the bar is this narrow. */
+@media (max-width: 767.98px) {
+    .reader-hint {
+        display: none;
+    }
+}
+
+/* Room under the page for the bar, which would otherwise cover its last lines. */
+.reader-open body {
+    padding-bottom: 3.5rem;
+}
+
+/* The block being read. It is drawn with shadows, which take no room: marking
+   a block must not move the text around it. */
+article .reader-current {
+    border-radius: 1px;
+    background-color: var(--reader-mark);
+    box-shadow: 0 0 0 .35rem var(--reader-mark), -3px 0 0 .35rem var(--reader-mark-edge);
+}
+
+/* While the reader is open, a click on a block reads from there. */
+.reader-open article [data-audio] {
+    cursor: pointer;
+}
+
+@media (hover: hover) {
+    .reader-open article [data-audio]:not(.reader-current):hover {
+        background-color: color-mix(in srgb, var(--bs-primary) 8%, transparent);
+    }
+}
+
+/* Two columns side by side, written in a page with docfx's :::row::: and
+   :::column::: blocks: the boot chain sets its diagram beside the text that
+   walks through it. docfx renders them as a section.row holding div.column,
+   and Bootstrap's .row gives each child the full width, which stacks them.
+   On a wide screen the columns share the row instead; on a narrow one they
+   stay stacked, the diagram first. */
+@media (min-width: 992px) {
+    article section.row {
+        flex-wrap: nowrap;
+        align-items: flex-start;
+    }
+
+    article section.row > .column {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+    }
+}

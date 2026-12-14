@@ -1,5 +1,5 @@
 ---
-source_hash: c72d51aa7dc241de295bff490bee80e7c768e10d
+source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
 ---
 <a id="visual-basic-kernels"></a>
 
@@ -34,7 +34,7 @@ cosmos build
 cosmos run
 ```
 
-VS Code、Visual Studio 和 Rider 的 Cosmos 扩展（[IDE 扩展](install.md#ide-extensions)）在创建内核时会询问使用哪种语言。
+VS Code、Visual Studio 和 Rider 的 Cosmos 扩展（[IDE 扩展](install-ide-extensions.md)）在创建内核时会询问使用哪种语言。
 
 这个文件夹里的内容与 C# 内核的文件夹相同，只是 `MyKernel.csproj` 和 `Kernel.cs` 换成了 `MyKernel.vbproj` 和 `Kernel.vb`。本指南其他文章要求写进 `.csproj` 的属性（例如功能开关），在这里写进 `.vbproj`，写法不变。下面这个属性会把网络栈排除在内核之外：
 

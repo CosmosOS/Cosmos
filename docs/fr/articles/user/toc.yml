@@ -1,8 +1,28 @@
-# source_hash: b180fc5564fb6fde1bc3bbe4ee829e66cbae0809
+# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
 - name: Guide d'installation
-  href: install.md
+  items:
+  - name: Introduction
+    href: install.md
+  - name: Windows
+    href: install-windows.md
+  - name: Linux et macOS
+    href: install-linux-macos.md
+  - name: Extensions pour IDE
+    href: install-ide-extensions.md
 - name: Démarrage du noyau
-  href: startup.md
+  items:
+  - name: Introduction
+    href: startup.md
+  - name: La chaîne de démarrage
+    href: startup-boot-chain.md
+  - name: Comment le noyau managé démarre
+    href: startup-managed-kernel.md
+  - name: Le point d'entrée généré
+    href: startup-entry-point.md
+  - name: Cycle de vie du noyau managé
+    href: startup-lifecycle.md
+- name: Arrêter la machine
+  href: stopping.md
 - name: Noyaux en Visual Basic
   href: visual-basic.md
 - name: Système de fichiers
@@ -24,9 +44,11 @@
 - name: Souris
   href: mouse.md
 - name: Écrire un pilote
-  href: drivers.md
-- name: Écrire un pilote - Glossaire
-  href: driver-glossary.md
+  items:
+  - name: Guide
+    href: drivers.md
+  - name: Glossaire
+    href: driver-glossary.md
 - name: Écrire un ordonnanceur
   href: scheduler-plugging.md
 - name: Déboguer avec VS Code et QEMU
