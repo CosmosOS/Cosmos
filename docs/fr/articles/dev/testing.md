@@ -1,5 +1,5 @@
 ---
-source_hash: 2b48ef203c46ef1f51df603b22805b63da76fb61
+source_hash: dfdefc1f5bca2afca10142ca55be61866cc35dba
 ---
 <a id="testing"></a>
 
@@ -93,7 +93,7 @@ Les tests d'intégration du noyau compilent un véritable noyau NativeAOT, le d�
 | Suite | Tests | Description |
 |-------|-------|-------------|
 | **HelloWorld** | 3 | Arithmétique de base, logique booléenne, comparaison d'entiers |
-| **Memory** | 74 | Boxing/unboxing, égalité de structures, allocation mémoire, collections, copie mémoire, traduction d'adresses |
+| **Memory** | 78 | Boxing/unboxing, égalité de structures, allocation mémoire, collections, copie mémoire, traduction d'adresses, les décomptes par type de l'allocateur de pages |
 | **Drivers** | 65 par cellule | Kit de pilotes sur le bus synthétique : manifeste, arbitrage, publication, interruptions, travail différé, démontage, enfants, un écran qui atteint le gestionnaire d'écrans, un périphérique bloc qui atteint le gestionnaire de stockage et emporte ses montages quand il est rétracté ; sur x64, l'hôte PCI et le pilote E1000E sur la carte réseau par défaut de q35 ; sur la cellule usb-kbd, le pilote xHCI et le pilote de clavier USB sur un usb-kbd branché au démarrage, d'abord décliné par le propre pilote de la suite, avec une touche injectée via QMP, puis débranché et rebranché ; sur les cellules usb-kbd-ehci, usb-kbd-ohci, usb-kbd-ehci-ohci et usb-kbd-ohci-hub, les pilotes EHCI et OHCI et le pilote de clavier USB sur le même clavier, sur un usb-ehci, sur un pci-ohci, sur un EHCI ICH9 qui confie le clavier pleine vitesse à son compagnon pci-ohci, et derrière un usb-hub sur un pci-ohci ; sur la cellule usb-mouse, le pilote de souris USB sur un usb-mouse branché au démarrage, avec des événements de pointeur injectés via QMP ; sur x64, le pilote 8042 et les pilotes de clavier et de souris PS/2 sur le contrôleur intégré de q35, avec une touche et des événements de pointeur injectés via QMP ; sur les cellules virtio-blk-pci et virtio-blk-mmio, le pilote virtio-blk sur le disque de la cellule ; sur virtio-blk-pci, le pilote de port racine PCI Express sur le port derrière lequel se trouve le disque, avec le disque retiré puis rebranché |
 | **Pci** | 8 | Le nœud d'hôte PCI du kit de pilotes, son mécanisme de configuration et les nœuds de fonction qu'il publie, lus via `DriverDiagnostics`, le `PciHostAccess` de l'hôte et le `PciAccess` des nœuds, comparés à un parcours brut des bus de l'hôte |
 | **Virtio** | 14 par cellule | Les pilotes virtio sur le kit de pilotes, sur les deux transports et avec ACPI désactivé : les nœuds réseau, d'entrée et bloc liés, l'interface consommée avec son lien, son adresse MAC et son mode d'interruption par cellule, le disque enregistré, et la fonction PCI ou l'emplacement MMIO lié par son pilote de transport |
