@@ -98,7 +98,8 @@ Get-ChildItem -Path "artifacts/package/release/Cosmos.Kernel.Native.*.nupkg" | F
 Write-Host "Building and packing architecture-independent kernel packages..." -ForegroundColor Cyan
 # The shipped drivers hold no architecture-specific code: one RID-less build
 # (which builds Core, HAL and System RID-less too)
-# and one lib/net10.0 package over the HAL and System public surfaces.
+# and one package, a lib/<tfm> per target framework, over the HAL and System
+# public surfaces.
 dotnet build src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release -p:GeneratePackageOnBuild=false
 dotnet pack src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release --no-build -o artifacts/package/release
 dotnet build src/Cosmos.Kernel.Debug/Cosmos.Kernel.Debug.csproj -c Release -p:GeneratePackageOnBuild=false
@@ -133,43 +134,47 @@ $MultiArchProjects = @(
     "Cosmos.Kernel"
 )
 
+# The target frameworks the kernel libraries build for (CosmosKernelTargetFrameworks
+# in Directory.Build.props): each build lands in artifacts/bin/<project>/release_<tfm>_<rid>/.
+$KernelTfms = ((dotnet msbuild src/Cosmos.Kernel/Cosmos.Kernel.csproj -getProperty:TargetFrameworks) -join '').Trim().Split(';')
+Write-Host "Kernel target frameworks: $($KernelTfms -join ' ')" -ForegroundColor Cyan
+
+# Stage the builds of one architecture, one folder per target framework
+# (artifacts/multiarch/<project>/<arch>/<tfm>/), which Directory.MultiArch.targets
+# packs as runtimes/linux-<arch>/lib/<tfm>/.
+function Stage-MultiArch([string]$Arch) {
+    foreach ($proj in $MultiArchProjects) {
+        foreach ($tfm in $KernelTfms) {
+            $destPath = "artifacts/multiarch/$proj/$Arch/$tfm/"
+            New-Item -ItemType Directory -Force -Path $destPath | Out-Null
+            $sourcePath1 = "artifacts/bin/$proj/release_${tfm}_linux-$Arch/$proj.dll"
+            $sourcePath2 = "artifacts/bin/$proj/release_${tfm}/$proj.dll"
+
+            if (Test-Path $sourcePath1) {
+                Copy-Item $sourcePath1 $destPath
+            } elseif (Test-Path $sourcePath2) {
+                Copy-Item $sourcePath2 $destPath
+            } else {
+                Write-Error "No $tfm build of $proj for $Arch"
+                exit 1
+            }
+        }
+    }
+}
+
 # Build all multi-arch packages for x64
 Write-Host "Building all multi-arch packages for x64..." -ForegroundColor Cyan
 dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-x64 -p:CosmosArch=x64 --no-incremental
 
-# Stage x64 builds
 Write-Host "Staging x64 builds..." -ForegroundColor Cyan
-foreach ($proj in $MultiArchProjects) {
-    New-Item -ItemType Directory -Force -Path "artifacts/multiarch/$proj/x64" | Out-Null
-    $sourcePath1 = "artifacts/bin/$proj/release_linux-x64/$proj.dll"
-    $sourcePath2 = "artifacts/bin/$proj/release/$proj.dll"
-    $destPath = "artifacts/multiarch/$proj/x64/"
-
-    if (Test-Path $sourcePath1) {
-        Copy-Item $sourcePath1 $destPath -ErrorAction SilentlyContinue
-    } elseif (Test-Path $sourcePath2) {
-        Copy-Item $sourcePath2 $destPath -ErrorAction SilentlyContinue
-    }
-}
+Stage-MultiArch x64
 
 # Build all multi-arch packages for arm64
 Write-Host "Building all multi-arch packages for arm64..." -ForegroundColor Cyan
 dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-arm64 -p:CosmosArch=arm64 --no-incremental
 
-# Stage arm64 builds
 Write-Host "Staging arm64 builds..." -ForegroundColor Cyan
-foreach ($proj in $MultiArchProjects) {
-    New-Item -ItemType Directory -Force -Path "artifacts/multiarch/$proj/arm64" | Out-Null
-    $sourcePath1 = "artifacts/bin/$proj/release_linux-arm64/$proj.dll"
-    $sourcePath2 = "artifacts/bin/$proj/release/$proj.dll"
-    $destPath = "artifacts/multiarch/$proj/arm64/"
-
-    if (Test-Path $sourcePath1) {
-        Copy-Item $sourcePath1 $destPath -ErrorAction SilentlyContinue
-    } elseif (Test-Path $sourcePath2) {
-        Copy-Item $sourcePath2 $destPath -ErrorAction SilentlyContinue
-    }
-}
+Stage-MultiArch arm64
 
 # No ref assembly needed - NuGet will select the correct RID-specific assembly
 Write-Host "Multi-arch staging complete (no ref assembly - NuGet selects by RID)" -ForegroundColor Cyan

@@ -235,7 +235,7 @@ namespace Cosmos.Kernel.Core.Runtime
         [RuntimeExport("RhCreateCrashDumpIfEnabled")]
         internal static void RhCreateCrashDumpIfEnabled(IntPtr exceptionRecord, IntPtr contextRecord) { }
 
-#if ARCH_ARM64
+#if ARCH_ARM64 && !NET11_0_OR_GREATER
         /// <summary>
         /// The copy of one reference field with its write barrier, as .NET 10 names it. The
         /// barrier is only in the .NET 10 WriteBarriers.s: the JIT of .NET 11 copies reference
@@ -244,11 +244,6 @@ namespace Cosmos.Kernel.Core.Runtime
         [RuntimeExport("RhpByRefAssignRef")]
         internal static unsafe void RhpByRefAssignRef(void** location, void* value)
         {
-            if (TargetRuntime.IsNet11)
-            {
-                return;
-            }
-
             RhpByRefAssignRefArm64(location, value);
         }
 

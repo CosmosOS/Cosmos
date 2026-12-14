@@ -40,6 +40,7 @@ internal unsafe class MetaTable
         GarbageCollector.HandleSetSecondary(handle, pSecondary);
     }
 
+#if NET11_0_OR_GREATER
     /// <summary>
     /// The allocator CoreLib calls to create an object of <paramref name="pEEType"/>
     /// (<c>RuntimeHelpers.GetUninitializedObject</c>, <c>Activator</c>): the
@@ -55,10 +56,10 @@ internal unsafe class MetaTable
 
         return (IntPtr)(delegate*<MethodTable*, void*>)&Memory.RhpNewFast;
     }
-
+#else
     /// <summary>
     /// The allocation or cast helper CoreLib of .NET 10 asks for a type, by
-    /// <paramref name="kind"/>; <see cref="RhGetNewObjectHelper"/> replaces it in .NET 11.
+    /// <paramref name="kind"/>; <c>RhGetNewObjectHelper</c> replaces it in .NET 11.
     /// </summary>
     [RuntimeExport("RhGetRuntimeHelperForType")]
     internal static unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, RuntimeHelperKind kind)
@@ -110,8 +111,10 @@ internal unsafe class MetaTable
                 return IntPtr.Zero;
         }
     }
+#endif
 }
 
+#if !NET11_0_OR_GREATER
 /// <summary>
 /// The helper <see cref="MetaTable.RhGetRuntimeHelperForType"/> returns, as CoreLib of .NET 10
 /// numbers them (<c>RuntimeConstants.cs</c>, gone in .NET 11).
@@ -123,3 +126,4 @@ internal enum RuntimeHelperKind
     CastClass,
     AllocateArray,
 }
+#endif

@@ -50,30 +50,27 @@ namespace Internal.Runtime
             length = 0;
 
             // The rows follow the header, in the layout of the compiler that built the module.
-            if (TargetRuntime.IsNet11)
+#if NET11_0_OR_GREATER
+            ModuleInfoRow* rows = (ModuleInfoRow*)(Header + 1);
+            for (int i = 0; i < Header->NumberOfSections; i++)
             {
-                ModuleInfoRow* rows = (ModuleInfoRow*)(Header + 1);
-                for (int i = 0; i < Header->NumberOfSections; i++)
+                if (rows[i].SectionId == sectionId)
                 {
-                    if (rows[i].SectionId == sectionId)
-                    {
-                        length = rows[i].Length;
-                        return rows[i].Start;
-                    }
+                    length = rows[i].Length;
+                    return rows[i].Start;
                 }
             }
-            else
+#else
+            ModuleInfoRowNet10* rows = (ModuleInfoRowNet10*)(Header + 1);
+            for (int i = 0; i < Header->NumberOfSections; i++)
             {
-                ModuleInfoRowNet10* rows = (ModuleInfoRowNet10*)(Header + 1);
-                for (int i = 0; i < Header->NumberOfSections; i++)
+                if (rows[i].SectionId == sectionId)
                 {
-                    if (rows[i].SectionId == sectionId)
-                    {
-                        length = (int)(rows[i].End - rows[i].Start);
-                        return rows[i].Start;
-                    }
+                    length = (int)(rows[i].End - rows[i].Start);
+                    return rows[i].Start;
                 }
             }
+#endif
 
             return IntPtr.Zero;
         }

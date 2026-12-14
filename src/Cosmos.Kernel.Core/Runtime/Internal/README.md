@@ -48,7 +48,7 @@ upstream as a reference, not as the source of truth.
 | --- | --- | --- |
 | `Runtime/ReadyToRunHeader.cs` | `tools/Common/Internal/Runtime/ModuleHeaders.cs` | Drops the `#if READYTORUN` arm of `ReadyToRunHeader`, and opens the header fields to the assembly (`private` to `internal`) so the boot path can read them. |
 | `Runtime/MethodTable.Runtime.cs` | `nativeaot/Runtime.Base/src/System/Runtime/MethodTable.Runtime.cs` | Classlib lookups go through Cosmos `ModuleHelpers` instead of `InternalCalls`. `GetClasslibException` is commented out and `WellKnownEETypes` dropped, both unported. Adds `ModuleInfoRow`, the managed copy of the section row `nativeaot/Runtime/TypeManager.h` declares, and `ModuleInfoRowNet10`, the row of .NET 10 (a start and an end where .NET 11 has a start and a length). |
-| `Runtime/TypeManagerHandle.cs` | `nativeaot/Common/src/Internal/Runtime/TypeManagerHandle.cs` | Keeps the handle wrapper and replaces upstream's two-field placeholder `TypeManager` with the full layout the native side publishes, plus `TypeManagerSlot` and the section lookups the module loader needs, which read the rows in the layout of the compiler that built the kernel (`TargetRuntime.IsNet11`). |
+| `Runtime/TypeManagerHandle.cs` | `nativeaot/Common/src/Internal/Runtime/TypeManagerHandle.cs` | Keeps the handle wrapper and replaces upstream's two-field placeholder `TypeManager` with the full layout the native side publishes, plus `TypeManagerSlot` and the section lookups the module loader needs, which read the rows in the layout of the compiler that built the kernel (`#if NET11_0_OR_GREATER`). |
 
 `MethodTable.Runtime.cs` and `TypeManagerHandle.cs` diverged far enough that
 they read as Cosmos files; they are listed here because their type names and

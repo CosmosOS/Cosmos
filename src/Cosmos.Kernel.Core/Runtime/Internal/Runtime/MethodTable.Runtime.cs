@@ -31,6 +31,7 @@ internal unsafe partial struct MethodTable
     }
 }
 
+#if NET11_0_OR_GREATER
 /// <summary>
 /// A section of a module, as the ILC of .NET 11 lists them after the module's
 /// header (the <c>ModuleInfoRow</c> of <c>TypeManager.h</c>).
@@ -42,7 +43,7 @@ internal unsafe struct ModuleInfoRow
     internal int Length;
     internal nint Start;
 };
-
+#else
 /// <summary>
 /// A section of a module, as the ILC of .NET 10 lists them: by its start and its end.
 /// </summary>
@@ -54,3 +55,4 @@ internal unsafe struct ModuleInfoRowNet10
     internal nint Start;
     internal nint End;
 };
+#endif

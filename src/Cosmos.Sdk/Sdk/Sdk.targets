@@ -17,22 +17,18 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);output-x64/**;output-arm64/**</DefaultItemExcludes>
   </PropertyGroup>
 
-  <!-- The .NET a kernel targets, net10.0 or net11.0. The kernel packages are
-       built once, for net10.0, and carry the runtime of both: the NativeAOT
-       compiler of the target framework decides which one the kernel implements,
-       since .NET 11 changed the interface dispatch cells, the rows of a module's
-       sections and the registers the ARM64 write barriers keep. The switch tells
-       Core (TargetRuntime.IsNet11) and ILC drops the code of the other version;
-       the native packages assemble the stubs of their Runtime/net<version>/
-       folder. ResolveCosmosRuntimePackVersion stops the build on any other
-       target framework. -->
+  <!-- The .NET a kernel targets, net10.0 or net11.0. The kernel packages carry
+       an assembly per target framework, and NuGet hands the kernel the one of
+       its own: the NativeAOT compiler of the target framework decides which
+       runtime the kernel implements, since .NET 11 changed the interface
+       dispatch cells, the rows of a module's sections and the registers the
+       ARM64 write barriers keep, and Core implements each under
+       #if NET11_0_OR_GREATER. The native packages assemble the stubs of their
+       Runtime/net<version>/ folder. ResolveCosmosRuntimePackVersion stops the
+       build on any other target framework. -->
   <PropertyGroup>
     <CosmosDotNetVersion>$(TargetFrameworkVersion.TrimStart('vV'))</CosmosDotNetVersion>
   </PropertyGroup>
-  <ItemGroup>
-    <RuntimeHostConfigurationOption Include="Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11" Value="false" Trim="true" Condition="'$(CosmosDotNetVersion)' == '10.0'" />
-    <RuntimeHostConfigurationOption Include="Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11" Value="true" Trim="true" Condition="'$(CosmosDotNetVersion)' == '11.0'" />
-  </ItemGroup>
 
   <!-- Feature hierarchy: cascade disabled states downward.
        Evaluated after the user's project properties, so user overrides are respected.

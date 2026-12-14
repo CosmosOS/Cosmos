@@ -1,6 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+// The dispatch cells of .NET 10: this file builds for net10.0 only.
+#if !NET11_0_OR_GREATER
 using System;
 using System.Runtime;
 using System.Runtime.InteropServices;
@@ -54,7 +56,7 @@ namespace Cosmos.Kernel.Core.Runtime
 
     /// <summary>
     /// The dispatch of a kernel compiled by the NativeAOT compiler of .NET 10, whose dispatch
-    /// cells carry the interface and the slot they call (<see cref="TargetRuntime"/>).
+    /// cells carry the interface and the slot they call.
     /// </summary>
     internal static unsafe partial class CachedInterfaceDispatch
     {
@@ -195,12 +197,6 @@ namespace Cosmos.Kernel.Core.Runtime
         [RuntimeExport("RhNewInterfaceDispatchCell")]
         internal static IntPtr RhNewInterfaceDispatchCell(MethodTable* pInterface, int slotNumber)
         {
-            // The stub this returns to is only in the .NET 10 InterfaceDispatch.s.
-            if (TargetRuntime.IsNet11)
-            {
-                return IntPtr.Zero;
-            }
-
             // Allocate two cells (8 bytes * 2 = 16 bytes on 32-bit, 16 bytes * 2 = 32 bytes on 64-bit),
             // through the heap's locked entry rather than the small heap directly.
             InterfaceDispatchCell* pCell = (InterfaceDispatchCell*)
@@ -226,3 +222,4 @@ namespace Cosmos.Kernel.Core.Runtime
         }
     }
 }
+#endif

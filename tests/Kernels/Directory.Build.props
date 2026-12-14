@@ -5,8 +5,10 @@
        the test runner passes (make test FRAMEWORK=net10.0, the engine's
        framework option). A TargetFramework given on the command line would
        not do: restore ignores it and keeps the project's own. A kernel's
-       csproj sets none; a library here (Drivers.Library) keeps its own. -->
-  <PropertyGroup>
+       csproj sets none. A library here (Drivers.Library) is compiled into a
+       kernel and builds for every framework a kernel can target, like the
+       libraries under src (CosmosKernelLibraryNames). -->
+  <PropertyGroup Condition="'$(TargetFrameworks)' == ''">
     <TargetFramework>$(CosmosTestFramework)</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
   </PropertyGroup>

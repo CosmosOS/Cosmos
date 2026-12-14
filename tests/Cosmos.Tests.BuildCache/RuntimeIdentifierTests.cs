@@ -103,6 +103,43 @@ public class RuntimeIdentifierTests : IClassFixture<BuildFixture>
         }
     }
 
+    // The multi-arch packages carry a build of each assembly per .NET a kernel
+    // can target, and a kernel takes the one of its own target framework.
+    [Theory]
+    [InlineData("net10.0")]
+    [InlineData("net11.0")]
+    public void EvaluateItems_KernelTargetFramework_TakesTheKernelAssembliesBuiltForIt(string targetFramework)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"cosmos-tfm-{Guid.NewGuid():N}");
+        string kernelDir = Path.Combine(root, "TfmKernel");
+
+        try
+        {
+            _fixture.PinRepositorySdk(root);
+            _fixture.CreateTemplateKernel(kernelDir, "TfmKernel");
+            string project = Path.Combine(kernelDir, "TfmKernel.csproj");
+            File.WriteAllText(project, File.ReadAllText(project).Replace(
+                "<TargetFramework>net11.0</TargetFramework>",
+                $"<TargetFramework>{targetFramework}</TargetFramework>",
+                StringComparison.Ordinal));
+            BuildResult restore = _fixture.Restore(kernelDir);
+            Assert.True(restore.Success, $"Restore failed:\n{restore.Output}");
+
+            IReadOnlyList<string> assemblies = _fixture.EvaluateItems(kernelDir, "CosmosMultiArchReference");
+
+            Assert.NotEmpty(assemblies);
+            Assert.All(assemblies, assembly => Assert.Contains($"/lib/{targetFramework}/", assembly));
+            Assert.All(assemblies, assembly => Assert.True(File.Exists(assembly), $"{assembly} is not in the package"));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
     // The architecture a build asks for decides the default, and a runtime
     // identifier a build names, as `cosmos build -a arm64` does, is kept.
     [Theory]

@@ -44,8 +44,9 @@
 //    28 implemented endpoints are intentionally NOT directly tested (notes below)
 //    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
 //
-// A kernel targets net10.0 or net11.0 and the exports serve both: a row marked
-// ".NET 10" or ".NET 11" is an export only that version's CoreLib or compiler calls.
+// A kernel targets net10.0 or net11.0. A row marked ".NET 10" or ".NET 11" is an
+// export only that version's CoreLib or compiler calls, and only Core's build for
+// that version has it (#if NET11_0_OR_GREATER); the counts above take both builds.
 //
 // ┌───────────────────────────────────────────────────┬─────┬────┬─────┬──────┬───────┬──────┬──────┐
 // │ Endpoint                                          │File │ In │ Out │ Impl │ Tests │ In%  │ Out% │

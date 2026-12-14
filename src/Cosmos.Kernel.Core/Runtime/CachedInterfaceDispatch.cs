@@ -13,13 +13,14 @@ using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Runtime
 {
+#if NET11_0_OR_GREATER
     /// <summary>
     /// The two words the compiler of .NET 11 reserves for an interface or generic
     /// virtual call site (upstream <c>System.Runtime.DispatchCell</c>), zero until
     /// the first call: the type of the object the site last resolved for and the
     /// target resolved. <c>RhpInterfaceDispatch</c> jumps to <see cref="Code"/>
     /// when the object has that type. The cell of .NET 10 is
-    /// <see cref="InterfaceDispatchCell"/>.
+    /// <c>InterfaceDispatchCell</c>, in the build for net10.0.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct DispatchCell
@@ -27,6 +28,7 @@ namespace Cosmos.Kernel.Core.Runtime
         public nint MethodTable;
         public nint Code;
     }
+#endif
 
     /// <summary>
     /// An entry of the cache of resolved interface calls, as InterfaceDispatch.s
@@ -57,6 +59,7 @@ namespace Cosmos.Kernel.Core.Runtime
         /// <summary>Whether the platform's stub has a cache, once asked.</summary>
         private static bool s_cacheKnown;
 
+#if NET11_0_OR_GREATER
         /// <summary>
         /// CoreLib's resolver of a dispatch cell (<c>Internal.Runtime.Dispatch.ResolveDispatch</c>,
         /// the classlib's <c>ResolveDispatch</c> function upstream): it finds the module whose
@@ -69,6 +72,7 @@ namespace Cosmos.Kernel.Core.Runtime
             [UnsafeAccessorType("Internal.Runtime.Dispatch, System.Private.CoreLib")] object? dispatch,
             object pObject,
             [UnsafeAccessorType("System.Runtime.DispatchCell*, System.Private.CoreLib")] void* pCell);
+#endif
 
         /// <summary>
         /// Resolves an interface call the dispatch stub found in neither the cell nor the cache
@@ -85,24 +89,21 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             MethodTable* pInstanceType = pObject.GetMethodTable();
-            if (TargetRuntime.IsNet11)
+#if NET11_0_OR_GREATER
+            IntPtr pTargetCode = ResolveDispatch(null, pObject, (void*)pCell);
+            if (pTargetCode != IntPtr.Zero)
             {
-                IntPtr pTargetCode = ResolveDispatch(null, pObject, (void*)pCell);
-                if (pTargetCode != IntPtr.Zero)
-                {
-                    UpdateDispatchCellCache(pCell, pInstanceType, pTargetCode);
-                    return pTargetCode;
-                }
+                UpdateDispatchCellCache(pCell, pInstanceType, pTargetCode);
+                return pTargetCode;
             }
-            else
+#else
+            IntPtr pTargetCode = ResolveNet10Cell(pObject, pCell);
+            if (pTargetCode != IntPtr.Zero)
             {
-                IntPtr pTargetCode = ResolveNet10Cell(pObject, pCell);
-                if (pTargetCode != IntPtr.Zero)
-                {
-                    Remember(pCell, pInstanceType, pTargetCode);
-                    return pTargetCode;
-                }
+                Remember(pCell, pInstanceType, pTargetCode);
+                return pTargetCode;
             }
+#endif
 
             Serial.WriteString("[CID] FAIL Cell=");
             Serial.WriteHex((ulong)pCell);
@@ -110,6 +111,7 @@ namespace Cosmos.Kernel.Core.Runtime
             throw new EntryPointNotFoundException("Could not find implementation for interface method");
         }
 
+#if NET11_0_OR_GREATER
         /// <summary>
         /// The target of a generic virtual method call, for the code the compiler of .NET 11 emits
         /// at the call site, which calls it with the object and the site's dispatch cell and then
@@ -126,6 +128,7 @@ namespace Cosmos.Kernel.Core.Runtime
             IntPtr pTargetCode = RhpSearchDispatchCellCache(pCell, pObject.GetMethodTable());
             return pTargetCode != IntPtr.Zero ? pTargetCode : RhpCidResolve(pObject, pCell);
         }
+#endif
 
         [RuntimeExport("RhpResolveInterfaceMethod")]
         internal static IntPtr RhpResolveInterfaceMethod(object pObject, IntPtr pCell)
@@ -151,6 +154,7 @@ namespace Cosmos.Kernel.Core.Runtime
             return pTargetCode;
         }
 
+#if NET11_0_OR_GREATER
         /// <summary>
         /// Upstream hands the runtime CoreLib's cache of resolved calls here (.NET 11), for its
         /// dispatch stub to probe. The stubs of Cosmos probe the cache of InterfaceDispatch.s instead, which
@@ -160,6 +164,7 @@ namespace Cosmos.Kernel.Core.Runtime
         internal static void RhpRegisterDispatchCache(ref byte cache)
         {
         }
+#endif
 
         [RuntimeExport("RhResolveDispatch")]
         internal static IntPtr RhResolveDispatch(object pObject, MethodTable* interfaceType, ushort slot)
@@ -199,16 +204,15 @@ namespace Cosmos.Kernel.Core.Runtime
         /// </summary>
         private static IntPtr RhpSearchDispatchCellCache(IntPtr pCell, MethodTable* pInstanceType)
         {
-            if (TargetRuntime.IsNet11)
+#if NET11_0_OR_GREATER
+            // The cell's target is written before its type (UpdateDispatchCellCache), so a
+            // matching type read first means the target is there.
+            DispatchCell* cell = (DispatchCell*)pCell;
+            if (Volatile.Read(ref cell->MethodTable) == (nint)pInstanceType)
             {
-                // The cell's target is written before its type (UpdateDispatchCellCache), so a
-                // matching type read first means the target is there.
-                DispatchCell* cell = (DispatchCell*)pCell;
-                if (Volatile.Read(ref cell->MethodTable) == (nint)pInstanceType)
-                {
-                    return cell->Code;
-                }
+                return cell->Code;
             }
+#endif
 
             DispatchCacheEntry* entry = EntryFor(pCell, pInstanceType);
             if (entry == null)
@@ -226,6 +230,7 @@ namespace Cosmos.Kernel.Core.Runtime
             return Volatile.Read(ref entry->Sequence) == sequence ? (IntPtr)target : IntPtr.Zero;
         }
 
+#if NET11_0_OR_GREATER
         /// <summary>
         /// Caches the target resolved for a call through <paramref name="pCell"/> on an object of
         /// type <paramref name="pInstanceType"/>: in the cell itself the first time, where the
@@ -249,6 +254,7 @@ namespace Cosmos.Kernel.Core.Runtime
                 Remember(pCell, pInstanceType, pTargetCode);
             }
         }
+#endif
 
         /// <summary>
         /// Caches the target resolved for a call through <paramref name="cell"/>
