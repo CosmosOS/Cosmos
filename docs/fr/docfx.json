@@ -25,7 +25,7 @@
     "output": "../_site/fr",
     "template": [ "default", "modern", "../templates/custom", "../templates/fr" ],
     "globalMetadata": {
-      "_appName": "Cosmos Gen 3",
+      "_appName": "Cosmos",
       "_appTitle": "Cosmos Gen 3",
       "_appLogoPath": "images/logo.png",
       "_appFaviconPath": "images/favicon.ico",
