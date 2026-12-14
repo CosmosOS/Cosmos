@@ -1,5 +1,5 @@
 ---
-source_hash: 1d59d4a8d9a002379e03f622500271a1d04dcdcd
+source_hash: c0bc8b929e65c91f5954e6750c06f64d258c4400
 ---
 <a id="kernel-startup"></a>
 
@@ -21,10 +21,8 @@ source_hash: 1d59d4a8d9a002379e03f622500271a1d04dcdcd
 
 - [启动链](startup-boot-chain.md)介绍机器从通电到调用你的内核的 `Start()` 的过程。
 - [托管内核如何启动](startup-managed-kernel.md)详细介绍这条链的第三个阶段，即 C# 运行时和 Cosmos 包启动的阶段。
-- [生成的入口点](startup-entry-point.md)详细介绍第四个阶段，即 SDK 为你编写、负责启动你的内核的 `Main()` 方法。
+- [生成的入口点](startup-entry-point.md) 详细介绍了第四个阶段，即 SDK 为您生成的 `Main()` 方法，该方法用于启动您的内核。
 - [托管内核的生命周期](startup-lifecycle.md)介绍你的内核的 `Start()` 所做的事情，从启用中断一直到调用你的 `BeforeRun()`、`Run()` 和 `AfterRun()`。
-
-如需在你的内核中让 CPU 停下等待、重启或关闭机器，请参阅[停止机器](stopping.md)。
 
 <a id="a-minimal-kernel"></a>
 
@@ -58,7 +56,8 @@ public class Kernel : Sys.Kernel
 - `Stop()`：可以在任何地方调用，用于在当前的 `Run()` 完成后退出循环。
 - `AfterRun()`：循环结束后可选的清理工作。
 
-`Run()` 中未捕获的异常会传播到循环之外，因此如果某条命令失败不应导致内核崩溃，请用 `try`/`catch` 包裹循环体。
+> [!WARNING]
+> `Run()` 中未捕获的异常会传播到循环之外，因此如果某条命令失败不应导致内核崩溃，请用 `try`/`catch` 包裹循环体。
 
 <a id="customizing-startup"></a>
 
@@ -75,9 +74,11 @@ protected override void OnBoot()
 }
 ```
 
-之后需要 `Console` 输出的无头（headless）内核要自己调用 `KernelConsole.Initialize()`：这是受支持层上唯一的途径，`Console.WriteLine` 不会自行启动控制台。这个调用是幂等的，因此无论 `base.OnBoot()` 是否已经运行，调用它都是安全的；当图形被编译排除、没有发布任何显示设备，或者显示设备没有任何模式时，它返回 `false`。
+> [!NOTE]
+> 一个无控制台内核若后续需要 `Console` 输出，需自行调用 `KernelConsole.Initialize()`：`Console.WriteLine` 并不会自动启动控制台。该调用具有幂等性，因此无论 `base.OnBoot()` 是否已执行，调用都是安全的；当图形功能被编译掉、未发布显示器，或显示器无模式时，该方法将返回 `false`。
 
-如果需要完全的控制，你可以重写 `Start()` 本身并接管生命周期：[`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) 中的默认实现很短，是一个很好的复制起点。
+> [!NOTE]
+> 如果需要完全的控制，你可以重写 `Start()` 本身并接管生命周期：[`Cosmos.Kernel.System/Kernel.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.System/Kernel.cs) 中的默认实现很短，是一个很好的复制起点。
 
 <a id="the-kernel-command-line"></a>
 
