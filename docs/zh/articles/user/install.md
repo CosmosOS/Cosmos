@@ -1,5 +1,5 @@
 ---
-source_hash: e72c0a5e5f548f8d2ca5d989ce1185b7ab36f883
+source_hash: b655b869f3902dbc1bdd25e82312aa5f3f1f6ee0
 ---
 <a id="installation-guide"></a>
 
@@ -17,7 +17,7 @@ source_hash: e72c0a5e5f548f8d2ca5d989ce1185b7ab36f883
 
 ## .NET 版本
 
-内核以 .NET 10 或 .NET 11 为目标：项目把 `<TargetFramework>` 设为 `net10.0` 或 `net11.0`，两者使用相同的 Cosmos 包。.NET 10 SDK 可以编译 `net10.0` 内核。.NET 11 SDK 两者都能编译，`net11.0` 内核需要它。
+内核以 .NET 10 或 .NET 11 为目标：项目把 `<TargetFramework>` 设为 `net10.0` 或 `net11.0`，两者使用相同的 Cosmos 包。每个包都含有分别为这两个版本编译的 Cosmos，构建时会选用与内核版本一致的那一份。.NET 10 SDK 可以编译 `net10.0` 内核。.NET 11 SDK 两者都能编译，`net11.0` 内核需要它。
 
 | 目的 | 做法 |
 |----|----|

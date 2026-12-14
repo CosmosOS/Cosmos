@@ -1,5 +1,5 @@
 ---
-source_hash: 30f5a4cc48d325f850feea5600325964c9b0fe05
+source_hash: a84afd21ddc3d3c981a033c25bf9a8aef93dc412
 ---
 <a id="dev-container-setup"></a>
 
@@ -32,6 +32,8 @@ Lancez le script depuis la racine du dépôt :
    - Packages HAL propres à chaque architecture (`Cosmos.Kernel.HAL.X64`, `Cosmos.Kernel.HAL.ARM64`)
    - Packages de noyau multi-architecture compilés à la fois pour `linux-x64` et `linux-arm64` (`Cosmos.Kernel.Core`, `Cosmos.Kernel.HAL`, `Cosmos.Kernel.System`, `Cosmos.Kernel.Plugs`, `Cosmos.Kernel`)
    - SDK et modèles (`Cosmos.Sdk`, `Cosmos.Build.Templates`)
+
+   Les bibliothèques compilées dans un noyau sont construites une fois pour `net10.0` et une fois pour `net11.0`, et leurs packages contiennent les deux.
 5. **Restaure** la solution principale (`cosmos.slnx`).
 6. **Installe les outils .NET globaux** : `ilc`, `Cosmos.Patcher` et `Cosmos.Tools`.
 

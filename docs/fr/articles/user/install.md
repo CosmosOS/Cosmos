@@ -1,5 +1,5 @@
 ---
-source_hash: e72c0a5e5f548f8d2ca5d989ce1185b7ab36f883
+source_hash: b655b869f3902dbc1bdd25e82312aa5f3f1f6ee0
 ---
 <a id="installation-guide"></a>
 
@@ -17,7 +17,7 @@ source_hash: e72c0a5e5f548f8d2ca5d989ce1185b7ab36f883
 
 ## Versions de .NET
 
-Un noyau cible .NET 10 ou .NET 11 : son projet donne à `<TargetFramework>` la valeur `net10.0` ou `net11.0`, et les packages Cosmos sont les mêmes pour les deux. Le SDK .NET 10 compile un noyau `net10.0`. Le SDK .NET 11 compile les deux, et un noyau `net11.0` en a besoin.
+Un noyau cible .NET 10 ou .NET 11 : son projet donne à `<TargetFramework>` la valeur `net10.0` ou `net11.0`, et les packages Cosmos sont les mêmes pour les deux. Chaque package contient Cosmos compilé pour les deux versions, et le build prend celle du noyau. Le SDK .NET 10 compile un noyau `net10.0`. Le SDK .NET 11 compile les deux, et un noyau `net11.0` en a besoin.
 
 | Pour | Faire |
 |----|----|

@@ -1,5 +1,5 @@
 ---
-source_hash: 30f5a4cc48d325f850feea5600325964c9b0fe05
+source_hash: a84afd21ddc3d3c981a033c25bf9a8aef93dc412
 ---
 <a id="dev-container-setup"></a>
 
@@ -32,6 +32,8 @@ source_hash: 30f5a4cc48d325f850feea5600325964c9b0fe05
    - 特定于架构的 HAL 包（`Cosmos.Kernel.HAL.X64`、`Cosmos.Kernel.HAL.ARM64`）
    - 同时为 `linux-x64` 和 `linux-arm64` 构建的多架构内核包（`Cosmos.Kernel.Core`、`Cosmos.Kernel.HAL`、`Cosmos.Kernel.System`、`Cosmos.Kernel.Plugs`、`Cosmos.Kernel`）
    - SDK 和模板（`Cosmos.Sdk`、`Cosmos.Build.Templates`）
+
+   编译进内核的库会分别为 `net10.0` 和 `net11.0` 各构建一次，它们的包同时包含这两份。
 5. **还原**主解决方案（`cosmos.slnx`）。
 6. **安装全局 .NET 工具**：`ilc`、`Cosmos.Patcher` 和 `Cosmos.Tools`。
 

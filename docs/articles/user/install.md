@@ -8,7 +8,7 @@
 
 ## .NET versions
 
-A kernel targets .NET 10 or .NET 11: its project sets `<TargetFramework>` to `net10.0` or `net11.0`, and the Cosmos packages are the same for both. The .NET 10 SDK builds a `net10.0` kernel. The .NET 11 SDK builds both, and a `net11.0` kernel needs it.
+A kernel targets .NET 10 or .NET 11: its project sets `<TargetFramework>` to `net10.0` or `net11.0`, and the Cosmos packages are the same for both. Each package holds Cosmos built for both versions, and the build takes the one that matches the kernel. The .NET 10 SDK builds a `net10.0` kernel. The .NET 11 SDK builds both, and a `net11.0` kernel needs it.
 
 | To | Do |
 |----|----|

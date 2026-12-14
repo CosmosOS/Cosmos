@@ -42,7 +42,7 @@ Dual-arch (x64/ARM64) with compile-time selection via `DefineConstants` and `Run
 - **HAL ARM64**: `src/Cosmos.Kernel.HAL.ARM64/` (platform code only: the machine description over ACPI, the device tree and the virt table, the line routing, the tick source, the firmware clock)
 - Multi-arch packages bundle both architectures; NuGet selects by RID at build time
 
-A kernel targets net10.0 or net11.0; the packages target net10.0 and serve both. Cosmos.Sdk sets the ILC feature switch `Cosmos.Kernel.Core.Runtime.TargetRuntime.IsNet11` from the kernel's target framework, Core branches on `TargetRuntime.IsNet11` where the NativeAOT runtime contract changed (interface dispatch cells, module section rows), and the native packages assemble `Runtime/net10.0/` or `Runtime/net11.0/` (dispatch stubs, write barriers).
+A kernel targets net10.0 or net11.0. The libraries compiled into a kernel (`CosmosKernelLibraryNames` in `Directory.Build.props`) build for both (`CosmosKernelTargetFrameworks`), the tools for net10.0, and each package carries both builds, so a kernel gets the one of its target framework. Code for one version only sits under `#if NET11_0_OR_GREATER`: in Core, where the NativeAOT runtime contract changed (interface dispatch cells, module section rows, the runtime exports each version calls). The native packages assemble `Runtime/net10.0/` or `Runtime/net11.0/` (dispatch stubs, write barriers).
 
 ## Feature switches
 

@@ -1,5 +1,5 @@
 ---
-source_hash: 58faad776dc2851c0a242283fccfa46542d02f05
+source_hash: e6a22e66308eb2617afb15782c428b2d391dc1c2
 ---
 <a id="coding-guidelines"></a>
 
@@ -948,7 +948,9 @@ null 包容运算符 `!` 是最后的手段，用于流分析无法看到的不�
 
 ## 13. 现代 C# / .NET 10 惯用法
 
-项目以 `<LangVersion>latest</LangVersion>` 和 .NET 10 为目标。请全面使用现代语言特性。
+项目以 `<LangVersion>latest</LangVersion>` 为目标。请全面使用现代语言特性。
+
+编译进内核的库同时为 .NET 10 和 .NET 11 构建（见 `Directory.Build.props` 中的 `CosmosKernelTargetFrameworks`），工具则为 .NET 10 构建。只属于一个版本的代码，例如 .NET 11 新增的 API，或 .NET 11 改变了的 NativeAOT 运行时契约的一部分，放在 `#if NET11_0_OR_GREATER` 之下。`make setup` 会编译这两份构建。
 
 <a id="modern-patterns"></a>
 
