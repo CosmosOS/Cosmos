@@ -237,6 +237,15 @@ internal static unsafe class InteropSysFilePlug
         return error == PalError.SUCCESS ? 0 : Fail(error);
     }
 
+    // The VFS keeps no permission a caller is checked against, so a path that
+    // exists can be read, written and run (Environment.GetFolderPath asks it).
+    [PlugMember]
+    public static int Access(string path, PalSys.AccessMode mode)
+    {
+        PalError error = FileDescriptorTable.StatPath(path, out _);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
+
     // The VFS has no symlinks, so LStat and Stat are the same operation.
 
     [PlugMember]

@@ -39,8 +39,8 @@
 //            100%  = every return value / out param / buffer state asserted against expected
 //
 // Summary:
-//   124 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   107 tests written in this file, covering 96 distinct endpoints (77%)
+//   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
+//   108 tests written in this file, covering 97 distinct endpoints (78%)
 //    28 implemented endpoints are intentionally NOT directly tested (notes below)
 //    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
 //
@@ -101,6 +101,7 @@
 // │ ceil                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
 // │ ceilf                                             │ Mth │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ modf                                              │ Mth │  2 │   1 │ real │   1   │  33  │ 100  │
+// │ modff                                             │ Mth │  2 │   1 │ real │   1   │ 100  │ 100  │
 // │ RhpDbl2Int                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ RhpDbl2Lng                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ sqrt                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
@@ -299,7 +300,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 107);
+        TR.Start("Runtime Tests", expectedTests: 108);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -403,6 +404,8 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("ceilf_Values", Test_ceilf_Values);
         // -- modf --
         TR.Run("modf_SplitsFractional", Test_modf_SplitsFractional);
+        // -- modff --
+        TR.Run("modff_SplitsFractional", Test_modff_SplitsFractional);
         // -- sqrt --
         TR.Run("sqrt_Values", Test_sqrt_Values);
         // -- RhpDbl2Int --
@@ -1141,6 +1144,23 @@ public unsafe class Kernel : Sys.Kernel
         double frac = RuntimeMath.ModF(3.75, &intPart);
         Assert.True(intPart == 3.0, "modf integer part");
         Assert.True(frac > 0.749 && frac < 0.751, "modf fractional part is about 0.75");
+    }
+
+    // -- modff --
+    private static void Test_modff_SplitsFractional()
+    {
+        float intPart = 0f;
+        float frac = RuntimeMath.ModFF(-2.75f, &intPart);
+        Assert.True(intPart == -2f, "modff integer part keeps the sign");
+        Assert.True(frac == -0.75f, "modff fractional part keeps the sign");
+        frac = RuntimeMath.ModFF(float.PositiveInfinity, &intPart);
+        Assert.True(float.IsPositiveInfinity(intPart) && frac == 0f, "modff of infinity is infinity and 0");
+        frac = RuntimeMath.ModFF(float.NaN, &intPart);
+        Assert.True(float.IsNaN(intPart) && float.IsNaN(frac), "modff of NaN is NaN twice");
+
+        // CoreLib reaches it through MathF.Truncate.
+        Assert.True(MathF.Truncate(2.5f) == 2f, "MathF.Truncate(2.5) == 2");
+        Assert.True(MathF.Truncate(-2.5f) == -2f, "MathF.Truncate(-2.5) == -2");
     }
 
     // -- sqrt --
