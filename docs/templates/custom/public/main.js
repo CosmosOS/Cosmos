@@ -1,3 +1,4 @@
+import { initMermaidLoops } from './mermaid-loops.js';
 import { initReader } from './reader.js';
 import { initTocGroups } from './toc.js';
 
@@ -297,6 +298,7 @@ export default {
         initVersionSelector();
         resetSelectsOnRestore();
         initTocGroups();
+        initMermaidLoops();
         // The audio files of every language sit under audio/, at the root of
         // the English site of the same version: where docs-audio.py puts them.
         initReader({
