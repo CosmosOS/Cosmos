@@ -18,6 +18,8 @@
     <Content Include="CPU\*.s" PackagePath="build\CPU" />
     <Content Include="CPU\Gic\*.s" PackagePath="build\CPU\Gic" />
     <Content Include="Runtime\*.s" PackagePath="build\Runtime" />
+    <Content Include="Runtime\net10.0\*.s" PackagePath="build\Runtime\net10.0" />
+    <Content Include="Runtime\net11.0\*.s" PackagePath="build\Runtime\net11.0" />
     <Content Include="Memory\*.s" PackagePath="build\Memory" />
     <Content Include="Devices\*.s" PackagePath="build\Devices" />
   </ItemGroup>

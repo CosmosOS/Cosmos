@@ -25,9 +25,6 @@ namespace Cosmos.Kernel.Core.Runtime
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_stackTraceString")]
         public static extern ref string? GetStackTraceString(Exception exception);
 
-        [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GetMethodNameFromStartAddressIfAvailable")]
-        private static extern string GetMethodNameFromStartAddressIfAvailable([UnsafeAccessorType("Internal.StackTraceMetadata.StackTraceMetadata, System.Private.StackTraceMetadata")] object obj, IntPtr methodStartAddress, out bool isStackTraceHidden);
-
         /// <summary>
         /// Try to get method name from its starting address
         /// </summary>
@@ -79,7 +76,13 @@ namespace Cosmos.Kernel.Core.Runtime
                         }
 
                         isStackTraceHidden = stackTraceData.IsHidden;
-                        return MethodNameFormatter.FormatMethodName(resolver.Reader, stackTraceData.OwningType, stackTraceData.Name, stackTraceData.Signature, stackTraceData.GenericArguments);
+
+                        // The formatter returns the parts of the name since .NET 11; joined in
+                        // the shape it returned before, Type.Method[Args](Params).
+                        (string owningType, string? genericArgs, string name, string signature) = MethodNameFormatter.FormatMethodName(resolver.Reader, stackTraceData.OwningType, stackTraceData.Name, stackTraceData.Signature, stackTraceData.GenericArguments);
+                        return genericArgs is null
+                            ? $"{owningType}.{name}({signature})"
+                            : $"{owningType}.{name}[{genericArgs}]({signature})";
                     }
                 }
             }

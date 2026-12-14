@@ -2,9 +2,21 @@
 
 ## Prerequisites
 
-- [.NET SDK 10.0](https://dotnet.microsoft.com/download) or later
+- The [.NET SDK](https://dotnet.microsoft.com/download) 10 or 11 (see [.NET versions](#net-versions))
 - An IDE with its Cosmos extension: [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) or [JetBrains Rider](https://www.jetbrains.com/rider/) (see [IDE Extensions](#ide-extensions))
 - [Homebrew](https://brew.sh/) on macOS
+
+## .NET versions
+
+A kernel targets .NET 10 or .NET 11: its project sets `<TargetFramework>` to `net10.0` or `net11.0`, and the Cosmos packages are the same for both. Each package holds Cosmos built for both versions, and the build takes the one that matches the kernel. The .NET 10 SDK builds a `net10.0` kernel. The .NET 11 SDK builds both, and a `net11.0` kernel needs it.
+
+| To | Do |
+|----|----|
+| Create a .NET 11 kernel | `cosmos new MyKernel` (or `dotnet new cosmos-kernel-csharp`), which targets `net11.0` |
+| Create a .NET 10 kernel | `cosmos new MyKernel -f net10.0` (or `dotnet new cosmos-kernel-csharp -f net10.0`) |
+| Switch an existing kernel | Change its `<TargetFramework>`, or pick the .NET version in the kernel properties of the IDE extension |
+
+A kernel created before Cosmos supported .NET 11 targets `net10.0` and builds as it did. Any other target framework stops the build with an error that names the two.
 
 ## Windows
 

@@ -1,5 +1,5 @@
 ---
-source_hash: 27da10e54747e6c32261d3dcf35a2f37c38aef2c
+source_hash: b655b869f3902dbc1bdd25e82312aa5f3f1f6ee0
 ---
 <a id="installation-guide"></a>
 
@@ -9,9 +9,23 @@ source_hash: 27da10e54747e6c32261d3dcf35a2f37c38aef2c
 
 ## Prérequis
 
-- [.NET SDK 10.0](https://dotnet.microsoft.com/download) ou une version ultérieure
+- Le [SDK .NET](https://dotnet.microsoft.com/download) 10 ou 11 (voir [Versions de .NET](#net-versions))
 - Un IDE avec son extension Cosmos : [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) ou [JetBrains Rider](https://www.jetbrains.com/rider/) (voir [Extensions pour IDE](#ide-extensions))
 - [Homebrew](https://brew.sh/) sous macOS
+
+<a id="net-versions"></a>
+
+## Versions de .NET
+
+Un noyau cible .NET 10 ou .NET 11 : son projet donne à `<TargetFramework>` la valeur `net10.0` ou `net11.0`, et les packages Cosmos sont les mêmes pour les deux. Chaque package contient Cosmos compilé pour les deux versions, et le build prend celle du noyau. Le SDK .NET 10 compile un noyau `net10.0`. Le SDK .NET 11 compile les deux, et un noyau `net11.0` en a besoin.
+
+| Pour | Faire |
+|----|----|
+| Créer un noyau .NET 11 | `cosmos new MyKernel` (ou `dotnet new cosmos-kernel-csharp`), qui cible `net11.0` |
+| Créer un noyau .NET 10 | `cosmos new MyKernel -f net10.0` (ou `dotnet new cosmos-kernel-csharp -f net10.0`) |
+| Changer la version d'un noyau existant | Modifier son `<TargetFramework>`, ou choisir la version de .NET dans les propriétés du noyau de l'extension de l'IDE |
+
+Un noyau créé avant que Cosmos ne prenne en charge .NET 11 cible `net10.0` et se compile comme avant. Tout autre framework cible arrête la compilation sur une erreur qui nomme les deux.
 
 ## Windows
 

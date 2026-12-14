@@ -34,7 +34,7 @@ on:
       - 'v*'
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
   # ── Build all NuGet packages ─────────────────────────────────────────────────
@@ -508,15 +508,15 @@ jobs:
 
             | Platform | File | Notes |
             |----------|------|-------|
-            | Windows | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows.exe` | Requires .NET 10 SDK, run installer |
-            | Windows on ARM | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows-arm64.exe` | Requires .NET 10 SDK and Windows 11, run installer |
-            | Linux / macOS | `dotnet tool install -g Cosmos.Tools && cosmos install` | Requires .NET 10 SDK |
+            | Windows | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows.exe` | Requires the .NET 10 or 11 SDK, run installer |
+            | Windows on ARM | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows-arm64.exe` | Requires the .NET 10 or 11 SDK and Windows 11, run installer |
+            | Linux / macOS | `dotnet tool install -g Cosmos.Tools && cosmos install` | Requires the .NET 10 or 11 SDK |
 
             Already installed? Run `cosmos update` to move to this release, or `dotnet tool update -g Cosmos.Tools && cosmos install` if your CLI predates the update command.
 
             ### Prerequisites
 
-            - [.NET 10 SDK](https://dot.net/download)
+            - [.NET 10 or 11 SDK](https://dot.net/download)
 
             ### Quick Start
 

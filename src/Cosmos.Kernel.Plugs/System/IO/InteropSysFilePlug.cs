@@ -27,9 +27,10 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 [Plug("Interop/Sys")]
 internal static unsafe class InteropSysFilePlug
 {
-    /// <summary>statfs magic reported for every descriptor — any value outside the
-    /// BCL's network-filesystem set (nfs/smb/cifs) keeps file locking enabled.</summary>
+#if !NET11_0_OR_GREATER
+    /// <summary>The statfs magic <see cref="GetFileSystemType"/> reports for every descriptor.</summary>
     private const uint MsdosSuperMagic = 0x4d44;
+#endif
 
     private static int Fail(PalError error)
     {
@@ -70,11 +71,28 @@ internal static unsafe class InteropSysFilePlug
         return error == PalError.SUCCESS ? bytesRead : Fail(error);
     }
 
+    /// <summary>
+    /// The read CoreLib's <c>RandomAccess</c> issues on a handle opened for asynchronous
+    /// I/O: no descriptor of the kernel blocks, so it is the plain read.
+    /// </summary>
+    [PlugMember]
+    public static int ReadFromNonblocking(SafeHandle fd, byte* buffer, int count)
+    {
+        return Read(fd, buffer, count);
+    }
+
     [PlugMember]
     public static int Write(SafeHandle fd, byte* buffer, int bufferSize)
     {
         PalError error = FileDescriptorTable.Write(DescriptorOf(fd), buffer, bufferSize, out int bytesWritten);
         return error == PalError.SUCCESS ? bytesWritten : Fail(error);
+    }
+
+    /// <summary>The write counterpart of <see cref="ReadFromNonblocking"/>.</summary>
+    [PlugMember]
+    public static int WriteToNonblocking(SafeHandle fd, byte* buffer, int bufferSize)
+    {
+        return Write(fd, buffer, bufferSize);
     }
 
     [PlugMember]
@@ -185,8 +203,23 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice) => 0;
 
+#if NET11_0_OR_GREATER
+    /// <summary>
+    /// Asked by <c>SafeFileHandle.Init</c> of .NET 11 before it locks a file it opens
+    /// without sharing: yes, as for any local filesystem, so it goes on to
+    /// <see cref="FLock(SafeFileHandle, PalSys.LockOperations)"/>, which succeeds.
+    /// </summary>
+    [PlugMember]
+    public static bool FileSystemSupportsLocking(SafeFileHandle fd, PalSys.LockOperations lockOperation, bool accessWrite) => true;
+#else
+    /// <summary>
+    /// The question <c>FileSystemSupportsLocking</c> replaces in .NET 11, as .NET 10 asks it:
+    /// the statfs magic of the descriptor's filesystem. MSDOS is outside the network
+    /// filesystems (nfs, smb, cifs) for which CoreLib skips the lock, so it locks.
+    /// </summary>
     [PlugMember]
     public static uint GetFileSystemType(SafeFileHandle fd) => MsdosSuperMagic;
+#endif
 
     // ---------------- path metadata ----------------
 

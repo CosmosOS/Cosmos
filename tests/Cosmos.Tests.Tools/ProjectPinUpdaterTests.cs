@@ -13,7 +13,7 @@ public class ProjectPinUpdaterTests
         <Project Sdk="Cosmos.Sdk/3.0.70">
 
           <PropertyGroup>
-            <TargetFramework>net10.0</TargetFramework>
+            <TargetFramework>net11.0</TargetFramework>
           </PropertyGroup>
 
           <ItemGroup>

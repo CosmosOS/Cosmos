@@ -7,6 +7,7 @@ using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.Core.Security;
 using Cosmos.Kernel.System;
 using Cosmos.Kernel.System.Diagnostics;
+using FutexTable = Cosmos.Kernel.Core.Scheduler.FutexTable;
 using Monitor = Cosmos.Kernel.Core.Scheduler.Monitor;
 using System.Runtime.InteropServices;
 #if ARCH_ARM64
@@ -145,6 +146,38 @@ public static class InteropSysPlug
     internal static unsafe void LogError(byte* buffer, int count)
     {
         Log.WriteString(Encoding.UTF8.GetString(buffer, count));
+    }
+
+    /// <summary>
+    /// Where the runtime's console writes (<c>Internal.Console.Write</c>, the
+    /// stdout sibling of <see cref="LogError"/>): the serial log too.
+    /// </summary>
+    [PlugMember("Log")]
+    internal static unsafe void LogOutput(byte* buffer, int count)
+    {
+        Log.WriteString(Encoding.UTF8.GetString(buffer, count));
+    }
+
+    /// <summary>
+    /// The futex CoreLib's thread blocker waits on under Linux (<c>LowLevelLock</c>,
+    /// the thread pool's semaphore), over the scheduler's monitors.
+    /// </summary>
+    [PlugMember]
+    internal static unsafe void LowLevelFutex_WaitOnAddress(int* address, int comparand)
+    {
+        FutexTable.Wait(address, comparand);
+    }
+
+    [PlugMember]
+    internal static unsafe bool LowLevelFutex_WaitOnAddressTimeout(int* address, int comparand, int timeoutMilliseconds)
+    {
+        return FutexTable.Wait(address, comparand, timeoutMilliseconds);
+    }
+
+    [PlugMember]
+    internal static unsafe void LowLevelFutex_WakeByAddressSingle(int* address)
+    {
+        FutexTable.Wake(address);
     }
 
     [PlugMember]

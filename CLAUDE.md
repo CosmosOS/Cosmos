@@ -4,7 +4,7 @@ Bare-metal C# kernel framework using NativeAOT. Ports the Cosmos plug system to 
 
 ## Setup
 
-Requires .NET SDK 10.0.100+ (see `global.json`). First time or after `src/` changes:
+Requires .NET SDK 11.0.100+ (see `global.json`). First time or after `src/` changes:
 
 ```bash
 ./.devcontainer/postCreateCommand.sh
@@ -23,6 +23,7 @@ make run                            # Build + run in QEMU (x64 uses KVM)
 make clean                          # Remove output-x64/, output-arm64/, artifacts/
 make test KERNEL=Memory             # Run a kernel test suite (HelloWorld, Memory, TypeCasting, Timer, Network, Runtime, Threading, Math, GarbageCollector, Graphic, Audio, Storage, Fat, File, Iso9660, ...)
 make test KERNEL=HelloWorld ARCH=arm64 TIMEOUT=90
+make test KERNEL=Runtime FRAMEWORK=net10.0   # Build the test kernel for .NET 10 (the test kernels target net11.0)
 ```
 
 Build pipeline: Source -> Patcher (IL method replacement via Mono.Cecil) -> ILC (AOT) -> GCC (linking) -> ISO (xorriso + Limine bootloader).
@@ -40,6 +41,8 @@ Dual-arch (x64/ARM64) with compile-time selection via `DefineConstants` and `Run
 - **HAL x64**: `src/Cosmos.Kernel.HAL.X64/` (platform code only: the machine description, the line routing, the tick source, the firmware clock)
 - **HAL ARM64**: `src/Cosmos.Kernel.HAL.ARM64/` (platform code only: the machine description over ACPI, the device tree and the virt table, the line routing, the tick source, the firmware clock)
 - Multi-arch packages bundle both architectures; NuGet selects by RID at build time
+
+A kernel targets net10.0 or net11.0. The libraries compiled into a kernel (`CosmosKernelLibraryNames` in `Directory.Build.props`) build for both (`CosmosKernelTargetFrameworks`), the tools for net10.0, and each package carries both builds, so a kernel gets the one of its target framework. Code for one version only sits under `#if NET11_0_OR_GREATER`: in Core, where the NativeAOT runtime contract changed (interface dispatch cells, module section rows, the runtime exports each version calls). The native packages assemble `Runtime/net10.0/` or `Runtime/net11.0/` (dispatch stubs, write barriers).
 
 ## Feature switches
 
@@ -63,7 +66,7 @@ Kernel features are toggled via MSBuild properties in kernel `.csproj` files (al
 - `examples/DevKernel/` - Development kernel (use for testing changes)
 - `examples/CSharpKernel/`, `examples/VisualBasicKernel/` - The simplest kernel, once in each language: prints a line at boot, then echoes back each line typed
 - `tests/Kernels/` - 20 kernel test suites and the Drivers suite's driver library
-- `dotnet/runtime/` - .NET runtime submodule (release/10.0 branch)
+- `dotnet/runtime/` - .NET runtime submodule (release/11.0 branch)
 - `artifacts/` - Build outputs, NuGet packages, Limine bootloader
 
 ## GitHub
