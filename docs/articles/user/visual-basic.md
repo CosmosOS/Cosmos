@@ -27,7 +27,7 @@ cosmos build
 cosmos run
 ```
 
-The Cosmos extensions for VS Code, Visual Studio and Rider ([IDE Extensions](install.md#ide-extensions)) ask for the language when they create a kernel.
+The Cosmos extensions for VS Code, Visual Studio and Rider ([IDE Extensions](install-ide-extensions.md)) ask for the language when they create a kernel.
 
 The folder holds what a C# kernel's folder holds, with `MyKernel.vbproj` and `Kernel.vb` in place of `MyKernel.csproj` and `Kernel.cs`. A property that another article of this guide sets in the `.csproj`, a feature switch for instance, goes in the `.vbproj` and is written the same way. This one leaves the network stack out of the kernel:
 

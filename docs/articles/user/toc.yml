@@ -1,5 +1,13 @@
 - name: Installation Guide
-  href: install.md
+  items:
+  - name: Introduction
+    href: install.md
+  - name: Windows
+    href: install-windows.md
+  - name: Linux and macOS
+    href: install-linux-macos.md
+  - name: IDE Extensions
+    href: install-ide-extensions.md
 - name: Kernel Startup
   href: startup.md
 - name: Kernel Startup - How the Managed Kernel Comes Up

@@ -1,5 +1,5 @@
 ---
-source_hash: c72d51aa7dc241de295bff490bee80e7c768e10d
+source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
 ---
 <a id="visual-basic-kernels"></a>
 
@@ -34,7 +34,7 @@ cosmos build
 cosmos run
 ```
 
-Les extensions Cosmos pour VS Code, Visual Studio et Rider ([Extensions pour IDE](install.md#ide-extensions)) demandent le langage quand elles créent un noyau.
+Les extensions Cosmos pour VS Code, Visual Studio et Rider ([Extensions pour IDE](install-ide-extensions.md)) demandent le langage quand elles créent un noyau.
 
 Le dossier contient ce que contient celui d'un noyau C#, avec `MyKernel.vbproj` et `Kernel.vb` à la place de `MyKernel.csproj` et `Kernel.cs`. Une propriété qu'un autre article de ce guide place dans le `.csproj`, un commutateur de fonctionnalité par exemple, va dans le `.vbproj` et s'écrit de la même façon. Celle-ci retire la pile réseau du noyau :
 
