@@ -9,7 +9,7 @@ Building a Cosmos kernel takes a few tools besides the .NET SDK: the Clang compi
 ## Prerequisites
 
 - [.NET SDK 10.0](https://dotnet.microsoft.com/download) or later
-- An IDE with its Cosmos extension: [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) or [JetBrains Rider](https://www.jetbrains.com/rider/)
+- An IDE is recommended: [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) or [JetBrains Rider](https://www.jetbrains.com/rider/)
 - [Homebrew](https://brew.sh/) on macOS
 
 ## Quick Start

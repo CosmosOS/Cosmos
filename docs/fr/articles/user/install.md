@@ -1,5 +1,5 @@
 ---
-source_hash: 8d24a8dc1b51735811d35da5fdb002922ea6bdce
+source_hash: dde266a07e6a8bc5a0c70400af32c8fc6831c623
 ---
 <a id="installation-guide"></a>
 
@@ -16,7 +16,7 @@ Pour compiler un noyau Cosmos, il faut quelques outils en plus du SDK .NET : le 
 ## Prérequis
 
 - [.NET SDK 10.0](https://dotnet.microsoft.com/download) ou une version ultérieure
-- Un IDE avec son extension Cosmos : [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) ou [JetBrains Rider](https://www.jetbrains.com/rider/)
+- Un IDE est recommandé : [Visual Studio Code](https://code.visualstudio.com/), [Visual Studio](https://visualstudio.microsoft.com/) ou [JetBrains Rider](https://www.jetbrains.com/rider/)
 - [Homebrew](https://brew.sh/) sous macOS
 
 <a id="quick-start"></a>
