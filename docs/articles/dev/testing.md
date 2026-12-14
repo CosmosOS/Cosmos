@@ -605,15 +605,14 @@ Assert.Fail("Custom error message");
 
 ## CI Integration
 
-The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration tests on both x64 and ARM64.
+The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration tests for .NET 11 and .NET 10, on x64 and ARM64: each suite builds its kernel four times, for `net11.0` and `net10.0` on each architecture.
 
 **Jobs:**
-- `helloworld-tests`: Matrix build for x64/arm64
+- `helloworld-tests`: Matrix build for net11.0/net10.0 and x64/arm64
 - `helloworld-results`: Renders the combined PR comment into a `pr-comment-helloworld` artifact
-- `memory-tests`: Matrix build for x64/arm64
+- `memory-tests`: Matrix build for net11.0/net10.0 and x64/arm64
 - `memory-results`: Renders the combined PR comment into a `pr-comment-memory` artifact
 - one such pair per suite, through `fat-tests`/`fat-results`, `file-tests`/`file-results` and `iso9660-tests`/`iso9660-results`
-- `helloworld-net10-tests`/`helloworld-net10-results` and a pair for TypeCasting, Network, Runtime, Threading, GarbageCollector and File: the same suites built for `net10.0`, which run the .NET 10 interface dispatch, write barriers and plugs
 - `test-summary`: Final status summary
 
 **Triggers:**
@@ -621,12 +620,14 @@ The CI workflow (`.github/workflows/kernel-tests.yml`) runs kernel integration t
 - Pull requests (any branch)
 - Manual dispatch with architecture selection
 
-**PR Comments:** Each test suite gets one comment with separate rows for x64 and arm64, showing test counts, duration, and links to artifacts. The `*-results` jobs only render the comment: a `pull_request` run for a pull request from a fork holds a read-only token and cannot post. `.github/workflows/kernel-test-comment.yml` runs on `workflow_run` once Kernel Tests or Kernel Coverage completes, in the base repository and with write access whatever the origin of the pull request, downloads the `pr-comment-*` artifacts and posts or updates the comments. It trusts the PR number in an artifact only when that pull request's head is the run's head commit, and GitHub runs it from the default branch, so a change to it takes effect after merge.
+**PR Comments:** Each test suite gets one comment with a column per target framework and architecture, showing test counts and links to artifacts. The `*-results` jobs only render the comment: a `pull_request` run for a pull request from a fork holds a read-only token and cannot post. `.github/workflows/kernel-test-comment.yml` runs on `workflow_run` once Kernel Tests or Kernel Coverage completes, in the base repository and with write access whatever the origin of the pull request, downloads the `pr-comment-*` artifacts and posts or updates the comments. It trusts the PR number in an artifact only when that pull request's head is the run's head commit, and GitHub runs it from the default branch, so a change to it takes effect after merge.
 
 **Artifacts (30-day retention):**
-- `test-results-{suite}-{arch}.xml`: JUnit XML results
-- `uart-log-{suite}-{arch}`: Full UART output
-- `{Suite}-Test-ISO-{arch}`: Bootable kernel ISO + ELF
+- `test-results-{suite}-{framework}-{arch}.xml`: JUnit XML results
+- `uart-log-{suite}-{framework}-{arch}`: Full UART output
+- `{Suite}-Test-ISO-{framework}-{arch}`: Bootable kernel ISO + ELF
+
+`kernel-test-run.yml` takes the target frameworks as a JSON list (`frameworks`, both by default). Kernel Coverage passes `["net11.0"]`: its report merges the methods each suite hit, and Core does not have the same methods in its two builds.
 
 ### Example CI Step
 

@@ -1,5 +1,5 @@
 ---
-source_hash: 599a5b7a8a056b68fc9969071a4ff853b68f1b0b
+source_hash: 2b48ef203c46ef1f51df603b22805b63da76fb61
 ---
 <a id="testing"></a>
 
@@ -684,15 +684,14 @@ Assert.Fail("Custom error message");
 
 ## Intégration CI
 
-Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'intégration du noyau sur x64 et sur ARM64.
+Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'intégration du noyau pour .NET 11 et .NET 10, sur x64 et sur ARM64 : chaque suite compile son noyau quatre fois, pour `net11.0` et `net10.0` sur chaque architecture.
 
 **Jobs :**
-- `helloworld-tests` : build matriciel pour x64/arm64
+- `helloworld-tests` : build matriciel pour net11.0/net10.0 et x64/arm64
 - `helloworld-results` : produit le commentaire de PR combiné dans un artefact `pr-comment-helloworld`
-- `memory-tests` : build matriciel pour x64/arm64
+- `memory-tests` : build matriciel pour net11.0/net10.0 et x64/arm64
 - `memory-results` : produit le commentaire de PR combiné dans un artefact `pr-comment-memory`
 - une paire de ce type par suite, jusqu'à `fat-tests`/`fat-results`, `file-tests`/`file-results` et `iso9660-tests`/`iso9660-results`
-- `helloworld-net10-tests`/`helloworld-net10-results` et une paire pour TypeCasting, Network, Runtime, Threading, GarbageCollector et File : les mêmes suites compilées pour `net10.0`, qui exécutent le dispatch d'interface, les barrières d'écriture et les plugs de .NET 10
 - `test-summary` : récapitulatif final de l'état
 
 **Déclencheurs :**
@@ -700,12 +699,14 @@ Le workflow de CI (`.github/workflows/kernel-tests.yml`) exécute les tests d'in
 - Pull requests (n'importe quelle branche)
 - Déclenchement manuel avec choix de l'architecture
 
-**Commentaires de PR :** chaque suite de tests reçoit un commentaire avec des lignes distinctes pour x64 et arm64, qui indique le nombre de tests, la durée et des liens vers les artefacts. Les jobs `*-results` ne font que produire le commentaire : une exécution `pull_request` pour une pull request issue d'un fork dispose d'un jeton en lecture seule et ne peut pas publier. `.github/workflows/kernel-test-comment.yml` s'exécute sur `workflow_run` une fois que Kernel Tests ou Kernel Coverage se termine, dans le dépôt de base et avec un accès en écriture quelle que soit l'origine de la pull request, télécharge les artefacts `pr-comment-*` et publie ou met à jour les commentaires. Il ne fait confiance au numéro de PR d'un artefact que lorsque la tête de cette pull request est le commit de tête de l'exécution, et GitHub l'exécute depuis la branche par défaut, si bien qu'une modification de ce fichier ne prend effet qu'après la fusion.
+**Commentaires de PR :** chaque suite de tests reçoit un commentaire avec une colonne par framework cible et par architecture, qui indique le nombre de tests et des liens vers les artefacts. Les jobs `*-results` ne font que produire le commentaire : une exécution `pull_request` pour une pull request issue d'un fork dispose d'un jeton en lecture seule et ne peut pas publier. `.github/workflows/kernel-test-comment.yml` s'exécute sur `workflow_run` une fois que Kernel Tests ou Kernel Coverage se termine, dans le dépôt de base et avec un accès en écriture quelle que soit l'origine de la pull request, télécharge les artefacts `pr-comment-*` et publie ou met à jour les commentaires. Il ne fait confiance au numéro de PR d'un artefact que lorsque la tête de cette pull request est le commit de tête de l'exécution, et GitHub l'exécute depuis la branche par défaut, si bien qu'une modification de ce fichier ne prend effet qu'après la fusion.
 
 **Artefacts (conservés 30 jours) :**
-- `test-results-{suite}-{arch}.xml` : résultats JUnit XML
-- `uart-log-{suite}-{arch}` : sortie UART complète
-- `{Suite}-Test-ISO-{arch}` : ISO de noyau démarrable + ELF
+- `test-results-{suite}-{framework}-{arch}.xml` : résultats JUnit XML
+- `uart-log-{suite}-{framework}-{arch}` : sortie UART complète
+- `{Suite}-Test-ISO-{framework}-{arch}` : ISO de noyau démarrable + ELF
+
+`kernel-test-run.yml` reçoit les frameworks cibles sous forme de liste JSON (`frameworks`, les deux par défaut). Kernel Coverage passe `["net11.0"]` : son rapport fusionne les méthodes atteintes par chaque suite, et Core n'a pas les mêmes méthodes dans ses deux builds.
 
 <a id="example-ci-step"></a>
 
