@@ -291,7 +291,7 @@ jobs:
         if: hashFiles('.github/scripts/docs-audio.py') != ''
         continue-on-error: true
         timeout-minutes: 90
-        run: python3 .github/scripts/docs-audio.py build --store "$RUNNER_TEMP/pages/audio"
+        run: python3 .github/scripts/docs-audio.py build --strict --store "$RUNNER_TEMP/pages/audio"
 
       # versions.json lists the frozen releases already on gh-pages plus this
       # one, newest first. The dropdown adds the dev entry (site root) itself.
