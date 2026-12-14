@@ -1,5 +1,5 @@
 ---
-source_hash: 273b52839c16da9ea06f10e9c1a28656a43856e2
+source_hash: 35245d5ae7e7bb9f1f37ae5a0ce9976bafeb9e8d
 ---
 <a id="overview"></a>
 
@@ -263,7 +263,7 @@ Stride 在每个钩子中的行为：
 | `OnThreadBlocked` | 保存 `Remain = Pass - GlobalPass`，从队列中移除，减去票数 |
 | `OnThreadExit` | 从队列中移除，减去票数，丢弃该线程的簿记信息 |
 | `OnTick` | 推进当前线程的 `Pass` 和该 CPU 的 `GlobalPass`；如果队首的 `Pass` 严格更低，或者时间片已用完，则重新调度 |
-| `OnThreadYield` | 如果 `Pass` 落后于 `GlobalPass`，就把它提升到 `GlobalPass`，然后重新插入 |
+| `OnThreadYield` | 如果 `Pass` 落后于 `GlobalPass`，就把它提升到 `GlobalPass`，然后重新插入；空闲线程则排到所有已入队线程之后 |
 | `PickNext` | 弹出队首（最小的 `Pass`）；队列为空时返回 null，由管理器运行空闲线程 |
 | `OnPickFailed` | 重新插入管理器未能切换过去的线程 |
 | `SelectCpu` | 遵守 `Pinned`；否则接受负载（`TotalTickets`）低于目前所找到的最佳负载 80% 的 CPU |
@@ -320,7 +320,7 @@ flowchart TD
 
 [`Mutex`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Mutex.cs) 是一个可重入的阻塞锁：一个所有者引用、一个递归深度和一个 FIFO 等待列表。发生争用的获取在第一次尝试失败时就按上述协议挂起；没有先自旋后挂起的阶段。在深度为零时释放会执行**直接移交**：仍在锁内时，它把队首的等待者出队，先让它成为所有者再将其设为就绪，因此正在运行的线程无法在等待者被唤醒的延迟期间插队，重新取得互斥锁。被唤醒的等待者能识别出这次移交（它拥有一个自己从未显式获取过的互斥锁），然后返回。
 
-两种特殊情况：空闲线程从不挂起（阻塞它只会让它作为空闲后备再次被选中），因此它以自旋方式获取，并在两次尝试之间启用中断。而在完全没有线程上下文时（调度器关闭或尚未就绪），`Acquire`/`Release` 不执行任何操作，`TryAcquire` 总是成功，因此早期启动代码可以经过受互斥锁保护的路径。
+两种特殊情况：空闲线程从不挂起（阻塞它只会让它作为空闲后备再次被选中），因此它以自旋方式获取，在两次尝试之间启用中断，并把 CPU 让给某个就绪线程（`SchedulerManager.YieldIdle`），因为持有互斥锁的可能正是那个线程。而在完全没有线程上下文时（调度器关闭或尚未就绪），`Acquire`/`Release` 不执行任何操作，`TryAcquire` 总是成功，因此早期启动代码可以经过受互斥锁保护的路径。
 
 <a id="conditionvariable-and-monitor"></a>
 
@@ -328,7 +328,7 @@ flowchart TD
 
 [`ConditionVariable`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/ConditionVariable.cs) 提供与互斥锁集成的等待/信号机制。`Wait(mutex)` 把自己插入队列、释放互斥锁并阻塞，全部在一个作用域内完成（规则 1；在作用域之外释放互斥锁正是 #357 这个 bug），然后在醒来时重新获取互斥锁。`WaitTimeout` 带着截止时间通过 `MarkSleeping` 挂起，并根据成员关系报告是收到信号还是超时（规则 3）。`Signal` 使 FIFO 队首就绪；`SignalAll` 使所有等待者就绪。
 
-与 `Mutex` 相同的特殊情况：空闲线程在这里同样从不挂起。它在同一个作用域内插入自己并释放互斥锁，然后在两次停机之间检查等待者列表，直到某个 `Signal` 把它移除或截止时间已过。它停机而不是自旋，这与互斥锁（按契约其持有时间很短）和中断事件（其信号可能来自一个之后不再有中断的 ISR）不同：条件变量的信号来自某个线程，而线程只在中断退出时运行，因此停机最迟会在下一个节拍结束，一个用 `Thread.Sleep` 控制其 `Run` 节奏的内核也不会在整个睡眠期间空耗 CPU。过去让它挂起时，它的票数被从 Stride 总数中扣除，却没有那次把票数还回来的唤醒（空闲后备会把它重新设为 `Running`），于是总数发生回绕，`GlobalPass` 冻结，之后创建的线程让主线程一直得不到 CPU；CoreLib 的 `Thread.Sleep` 和 `Thread.Join` 通过底层管程到达这条路径，因此内核主线程会不断碰到它。
+与 `Mutex` 相同的特殊情况：空闲线程在这里同样从不挂起。它在同一个作用域内插入自己并释放互斥锁，然后在两次停机之间检查等待者列表，直到某个 `Signal` 把它移除或截止时间已过。它停机而不是自旋，这与互斥锁（按契约其持有时间很短）和中断事件（其信号可能来自一个之后不再有中断的 ISR）不同：条件变量的信号来自某个线程，而线程只在中断退出时运行，因此停机最迟会在下一个节拍结束，一个用 `Thread.Sleep` 控制其 `Run` 节奏的内核也不会在整个睡眠期间空耗 CPU。每次停机之前，如果它所在的 CPU 上有就绪线程，它会先把 CPU 让给那个线程：`SchedulerManager.YieldIdle` 触发重新调度中断，Stride 则把空闲线程排到所有就绪线程之后。只有在没有线程就绪时，它才停机。它在等待期间一直留在运行队列中，因此过去策略每次轮到它，这一轮都耗在停机上，直到下一个节拍，于是一个在 `Run` 中等待（join）某个线程结束的内核，只给那个线程留下大约一半的 CPU。过去让它挂起时，它的票数被从 Stride 总数中扣除，却没有那次把票数还回来的唤醒（空闲后备会把它重新设为 `Running`），于是总数发生回绕，`GlobalPass` 冻结，之后创建的线程让主线程一直得不到 CPU；CoreLib 的 `Thread.Sleep` 和 `Thread.Join` 通过底层管程到达这条路径，因此内核主线程会不断碰到它。
 
 [`Monitor`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Monitor.cs) 把一个 `Mutex` 和一个 `ConditionVariable` 组合成经典的管程形式；它的 `Signal`/`SignalAll` 还会释放互斥锁，因此发出信号即退出管程。
 
@@ -338,7 +338,7 @@ flowchart TD
 
 信号是**计数式**的，而不是锁存式的：两个信号唤醒两个等待者，没有等待者时到达的信号会被累积起来，在之后的每次等待中各消耗一个（自动复位）。信号一侧在设计上就是中断安全的：它获取 IRQ 安全锁，增加计数，让一个等待者出队，然后调用 `ReadyThread`，整条路径上没有分配，也没有接口分派（等待者列表预先分配了四个位置，因此常见的等待也不会在中断处理程序所自旋等待的锁下分配内存）。这个 `ReadyThread` 会设置 `_needReschedule`，因此被唤醒的等待者就在同一次中断的退出路径上运行（见[从中断处理程序中唤醒](#waking-from-an-interrupt-handler)）。
 
-等待一侧遵循挂起协议，但有两处变化。不具备挂起能力的调用者（空闲线程，或在调度器就绪之前运行的代码）会轮询信号计数，在两次检查之间启用中断，并且刻意从不停机：如果发出信号的中断恰好在停机之前触发，可能再也不会有中断到来结束这次停机。另外，`Wait(maxIterations)` 以循环次数限制等待，它是针对丢失的设备中断的防卡死措施，而不是一个时钟。
+等待一侧遵循挂起协议，但有两处变化。不具备挂起能力的调用者（空闲线程，或在调度器就绪之前运行的代码）会轮询信号计数，在两次检查之间启用中断（空闲线程还会在两次检查之间把 CPU 让给某个就绪线程），并且刻意从不停机：如果发出信号的中断恰好在停机之前触发，可能再也不会有中断到来结束这次停机。另外，`Wait(maxIterations)` 以循环次数限制等待，它是针对丢失的设备中断的防卡死措施，而不是一个时钟。
 
 ---
 
@@ -435,7 +435,7 @@ flowchart TD
 
 ## 测试
 
-有两个内核测试套件覆盖本文内容。[`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) 运行 89 个测试（`make test KERNEL=Threading`）：
+有两个内核测试套件覆盖本文内容。[`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) 运行 90 个测试（`make test KERNEL=Threading`）：
 
 - 线程生命周期与并发（`Thread_Start_ExecutesDelegate`、`Thread_Multiple_CanRunConcurrently`），以及由两个线程同时创建线程时分配出的线程 id（`Thread_Ids_UniqueAcrossConcurrentStarts`）；
 - 多个线程同时进行的异常分派（`Thread_Throw_TwoThreadsUnhandled_BothJoin`、`Thread_Throw_ConcurrentCatchRethrow_OwnExceptions`）；
@@ -443,6 +443,7 @@ flowchart TD
 - 栈大小设定与 #433 的下限（`Thread_MaxStackSize_IsHonored`、`Thread_MaxStackSize_TinyRequestIsFloored`、`Thread_EnsureSufficientExecutionStack_Passes`）；
 - 线程静态变量（`Thread_ThreadStatics`）；
 - 互斥锁争用、移交与空闲线程记账（`Mutex_ThreeContenders_AllAcquire`、`Mutex_ReleaseHandsOffToParkedWaiter`、`Mutex_IdleThreadContention_KeepsTicketAccounting`）；
+- 空闲线程把 CPU 让给它所等待（join）的线程（`ConditionVariable_IdleThreadJoin_LendsTheCpu`）；
 - 自旋锁、管程和 `lock` 语句（`SpinLock_*`、`Monitor_*`、`Lock_Statement_*`）；
 - 中断事件（`InterruptEvent_TwoWaiters_BothWake`）；
 - 在这一切之上的 BCL 接口：委托、`Task`、`async`/`await`、`ThreadPool`。

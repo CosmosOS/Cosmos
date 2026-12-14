@@ -828,6 +828,44 @@ public static class SchedulerManager
     }
 
     /// <summary>
+    /// Gives the CPU to a thread that is ready on it, for the idle thread
+    /// between two checks of a wait: the idle thread is never parked (see
+    /// <see cref="ConditionVariable"/>), so it stays on the run queue while
+    /// it waits, and every turn the policy gives it was a turn of halting
+    /// until the next tick, out of the time of the threads that could run.
+    /// A kernel whose <c>Run</c> joins a thread, sleeps or waits on a monitor
+    /// lost up to half the CPU that way. The switch happens now, through the
+    /// reschedule interrupt, as <see cref="Park"/> does for the other threads,
+    /// and the policy queues the idle thread behind the ready ones
+    /// (<see cref="IScheduler.OnThreadYield"/>), so it checks its wait again
+    /// once they had their turn.
+    /// </summary>
+    /// <param name="idle">The calling idle thread.</param>
+    /// <returns>
+    /// True when the switch was asked for; false when no other thread is
+    /// ready, or the reschedule interrupt cannot be raised yet, and the
+    /// caller waits as before.
+    /// </returns>
+    internal static bool YieldIdle(SchedulerThread idle)
+    {
+        PerCpuState[]? states = s_cpuStates;
+        IScheduler? scheduler = s_currentScheduler;
+        if (states is null || scheduler is null || idle.CpuId >= s_cpuCount || !InternalCpu.InterruptsEnabled)
+        {
+            return false;
+        }
+
+        PerCpuState state = states[idle.CpuId];
+        if (scheduler.GetRunQueueCount(state) == 0)
+        {
+            return false;
+        }
+
+        Volatile.Write(ref state._needReschedule, true);
+        return InterruptManager.TryRaiseReschedule();
+    }
+
+    /// <summary>
     /// Stops the kernel for a thread that parked with interrupts masked, the
     /// freeze of #3387: a wait under an interrupt mask, or under a spinlock
     /// taken with <see cref="SpinLock.AcquireIrqSafe"/>, spun with the timer

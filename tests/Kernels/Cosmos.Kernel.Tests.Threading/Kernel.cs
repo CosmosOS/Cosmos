@@ -21,7 +21,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 89;
+    private const int ExpectedTestCount = 90;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -223,6 +223,7 @@ public class Kernel : Sys.Kernel
         TR.Run("ScheduleFromInterrupt_UnregisteredCpu_IsNoOp", TestScheduleFromInterruptIgnoresUnregisteredCpu);
         TR.Run("Mutex_IdleThreadContention_KeepsTicketAccounting", TestMutexIdleThreadContention);
         TR.Run("ConditionVariable_IdleThreadWait_KeepsTicketAccounting", TestConditionVariableIdleThreadWait);
+        TR.Run("ConditionVariable_IdleThreadJoin_LendsTheCpu", TestIdleThreadJoinLendsTheCpu);
         TR.Run("InterruptEvent_TwoWaiters_BothWake", TestInterruptEventTwoWaiters);
         TR.Run("Mutex_ThreeContenders_AllAcquire", TestMutexThreeContenders);
         TR.Run("Mutex_ReleaseHandsOffToParkedWaiter", TestMutexReleaseHandsOff);
@@ -819,6 +820,49 @@ public class Kernel : Sys.Kernel
         Assert.True(ticketsBefore == ticketsAfterSleep, "Thread.Sleep from the idle thread must not drift TotalTickets");
         Assert.True(ticketsBefore == ticketsAfterJoin, "Thread.Join from the idle thread must not drift TotalTickets");
         Assert.True(passAfterJoin > passBefore, "GlobalPass must keep advancing across idle-thread waits");
+    }
+
+    // ===== An idle-thread wait lends the CPU =====
+    // The main thread is the scheduler's idle thread, which a wait never parks:
+    // it stays on the run queue, and each turn the policy gave it was spent
+    // halting until the next tick, out of the time of the thread it waited
+    // for. A worker the main thread joined got about half the CPU; a PegasiOS
+    // page that loads on a thread of its own took 65 s instead of 46. The
+    // worker spins as long as the main thread did alone, and must count
+    // nearly as many turns of its loop.
+    private const int LendWindowMs = 400;
+    private static long s_lendSpins;
+
+    private static void TestIdleThreadJoinLendsTheCpu()
+    {
+        long alone = SpinFor(LendWindowMs);
+
+        SysThread worker = new(static () => s_lendSpins = SpinFor(LendWindowMs));
+        worker.Start();
+        worker.Join();
+        long beside = s_lendSpins;
+
+        Serial.WriteString("[IdleLend] spins alone=");
+        Serial.WriteNumber(alone);
+        Serial.WriteString(" while joined=");
+        Serial.WriteNumber(beside);
+        Serial.WriteString("\n");
+
+        Assert.True(beside * 4 >= alone * 3, "a thread the idle thread joins must get the CPU the idle thread waits on");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long SpinFor(int milliseconds)
+    {
+        long end = global::System.Diagnostics.Stopwatch.GetTimestamp()
+            + (milliseconds * global::System.Diagnostics.Stopwatch.Frequency / 1000);
+        long spins = 0;
+        while (global::System.Diagnostics.Stopwatch.GetTimestamp() < end)
+        {
+            spins++;
+        }
+
+        return spins;
     }
 
     // ===== Multi-waiter paths (List<Thread> scans on non-empty lists) =====

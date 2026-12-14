@@ -1,5 +1,5 @@
 ---
-source_hash: 273b52839c16da9ea06f10e9c1a28656a43856e2
+source_hash: 35245d5ae7e7bb9f1f37ae5a0ce9976bafeb9e8d
 ---
 <a id="overview"></a>
 
@@ -263,7 +263,7 @@ Ce que fait Stride dans chaque hook :
 | `OnThreadBlocked` | Sauvegarde `Remain = Pass - GlobalPass`, retire le thread de la file, soustrait ses tickets |
 | `OnThreadExit` | Retire le thread de la file, soustrait ses tickets, supprime la comptabilité du thread |
 | `OnTick` | Fait avancer le `Pass` du thread courant et le `GlobalPass` du CPU ; réordonnance si le `Pass` de la tête de file est strictement inférieur, ou si le quantum est écoulé |
-| `OnThreadYield` | Remonte `Pass` jusqu'à `GlobalPass` s'il a pris du retard, puis réinsère le thread |
+| `OnThreadYield` | Remonte `Pass` jusqu'à `GlobalPass` s'il a pris du retard, puis réinsère le thread ; le thread inactif passe derrière tous les threads en file |
 | `PickNext` | Retire la tête (plus petit `Pass`) ; null sur une file vide, et le gestionnaire exécute alors le thread inactif |
 | `OnPickFailed` | Réinsère un thread vers lequel le gestionnaire n'a pas pu basculer |
 | `SelectCpu` | Respecte `Pinned` ; sinon accepte un CPU dont la charge (`TotalTickets`) est inférieure à 80 % de la meilleure charge trouvée jusque-là |
@@ -320,7 +320,7 @@ flowchart TD
 
 [`Mutex`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Mutex.cs) est un verrou bloquant récursif : une référence au propriétaire, une profondeur de récursion et une liste d'attente FIFO. Une acquisition disputée se met en attente selon le protocole ci-dessus dès la première tentative échouée ; il n'y a pas de phase « tourner puis se mettre en attente ». Le relâchement à la profondeur zéro effectue un **transfert direct** : toujours sous le verrou, il retire de la file le thread en attente de tête et en fait le propriétaire avant de le rendre prêt, si bien qu'un thread en cours d'exécution ne peut pas s'interposer et reprendre le mutex pendant la latence de réveil du thread en attente. Le thread réveillé reconnaît le transfert (il possède le mutex qu'il n'a jamais acquis explicitement) et revient.
 
-Deux cas particuliers : le thread inactif ne se met jamais en attente (le bloquer ne ferait que le faire choisir à nouveau comme repli inactif), il acquiert donc le mutex en tournant, avec les interruptions activées entre les tentatives. Et en l'absence de tout contexte de thread (ordonnanceur désactivé ou pas encore prêt), `Acquire`/`Release` ne font rien et `TryAcquire` réussit, si bien que le code du tout début du démarrage peut passer par des chemins protégés par un mutex.
+Deux cas particuliers : le thread inactif ne se met jamais en attente (le bloquer ne ferait que le faire choisir à nouveau comme repli inactif), il acquiert donc le mutex en tournant, avec les interruptions activées entre les tentatives. Entre deux tentatives, il laisse le CPU à un thread prêt (`SchedulerManager.YieldIdle`), car c'est peut-être ce thread qui détient le mutex. Et en l'absence de tout contexte de thread (ordonnanceur désactivé ou pas encore prêt), `Acquire`/`Release` ne font rien et `TryAcquire` réussit, si bien que le code du tout début du démarrage peut passer par des chemins protégés par un mutex.
 
 <a id="conditionvariable-and-monitor"></a>
 
@@ -328,7 +328,7 @@ Deux cas particuliers : le thread inactif ne se met jamais en attente (le bloque
 
 [`ConditionVariable`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/ConditionVariable.cs) fournit l'attente et le signal, intégrés à un mutex. `Wait(mutex)` s'insère dans la file, relâche le mutex et se bloque, le tout dans une seule portée (règle 1 ; relâcher le mutex hors de la portée est le bug #357), puis réacquiert le mutex au réveil. `WaitTimeout` se met en attente par `MarkSleeping` avec l'échéance, et indique « signalé » ou « délai expiré » d'après l'appartenance (règle 3). `Signal` rend prêt le thread en tête de la file FIFO ; `SignalAll` les rend tous prêts.
 
-Même cas particulier que pour `Mutex` : le thread inactif ne se met pas non plus en attente ici. Il s'insère et relâche le mutex dans la même portée, puis vérifie la liste d'attente entre deux arrêts jusqu'à ce qu'un `Signal` l'en retire ou que l'échéance passe. Il s'arrête au lieu de tourner, contrairement au mutex (dont les détentions sont courtes par contrat) et à l'événement d'interruption (dont le signal peut venir d'une ISR qu'aucune interruption ne suit) : le signal d'une variable de condition vient d'un thread, qui ne s'exécute qu'à une sortie d'interruption, si bien que l'arrêt se termine au plus tard au tick suivant, et un noyau qui rythme son `Run` avec `Thread.Sleep` ne brûle pas le CPU pendant tout le sommeil. Le mettre en attente retirait ses tickets du total de Stride sans le réveil qui les lui rend (le repli inactif le remet en `Running`), si bien que le total débordait, que `GlobalPass` se figeait, et que les threads créés ensuite tenaient le thread principal à l'écart du CPU ; `Thread.Sleep` et `Thread.Join` de CoreLib atteignent ce chemin par le moniteur bas niveau, si bien que le thread principal du noyau y passe constamment.
+Même cas particulier que pour `Mutex` : le thread inactif ne se met pas non plus en attente ici. Il s'insère et relâche le mutex dans la même portée, puis vérifie la liste d'attente entre deux arrêts jusqu'à ce qu'un `Signal` l'en retire ou que l'échéance passe. Il s'arrête au lieu de tourner, contrairement au mutex (dont les détentions sont courtes par contrat) et à l'événement d'interruption (dont le signal peut venir d'une ISR qu'aucune interruption ne suit) : le signal d'une variable de condition vient d'un thread, qui ne s'exécute qu'à une sortie d'interruption, si bien que l'arrêt se termine au plus tard au tick suivant, et un noyau qui rythme son `Run` avec `Thread.Sleep` ne brûle pas le CPU pendant tout le sommeil. Avant chaque arrêt, si un thread est prêt sur son CPU, il lui laisse la place : `SchedulerManager.YieldIdle` déclenche l'interruption de replanification, et Stride place le thread inactif dans la file derrière tous les threads prêts. Il ne s'arrête que quand aucun thread n'est prêt. Comme il reste dans la file d'exécution pendant son attente, chaque tour que lui accordait la politique se passait auparavant à l'arrêt jusqu'au tick suivant. Un noyau dont le `Run` attendait la fin d'un thread ne laissait ainsi à ce thread qu'environ la moitié du CPU. Le mettre en attente retirait ses tickets du total de Stride sans le réveil qui les lui rend (le repli inactif le remet en `Running`), si bien que le total débordait, que `GlobalPass` se figeait, et que les threads créés ensuite tenaient le thread principal à l'écart du CPU ; `Thread.Sleep` et `Thread.Join` de CoreLib atteignent ce chemin par le moniteur bas niveau, si bien que le thread principal du noyau y passe constamment.
 
 [`Monitor`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Monitor.cs) compose un `Mutex` et une `ConditionVariable` selon la forme classique du moniteur ; ses `Signal`/`SignalAll` relâchent aussi le mutex, si bien que signaler fait sortir du moniteur.
 
@@ -338,7 +338,7 @@ Même cas particulier que pour `Mutex` : le thread inactif ne se met pas non plu
 
 Les signaux sont **comptés**, et non mémorisés comme un simple état levé : deux signaux réveillent deux threads en attente, et les signaux qui arrivent sans aucun thread en attente sont mis en réserve et consommés un par attente future (réinitialisation automatique). Le côté signal est sûr en contexte d'interruption par construction : il prend le verrou sûr vis-à-vis des IRQ, incrémente le compteur, retire un thread en attente de la file et appelle `ReadyThread`, sans allocation ni répartition par interface sur le chemin (la liste d'attente est pré-dimensionnée à quatre, si bien que les attentes ordinaires n'allouent pas non plus sous le verrou sur lequel tourne le gestionnaire d'interruption). Ce `ReadyThread` positionne `_needReschedule`, si bien que le thread réveillé s'exécute sur le chemin de sortie de cette même interruption (voir [Réveiller depuis un gestionnaire d'interruption](#waking-from-an-interrupt-handler)).
 
-Le côté attente suit le protocole de mise en attente, avec deux variantes. Les appelants qui ne peuvent pas se mettre en attente (le thread inactif, ou du code qui s'exécute avant que l'ordonnanceur soit prêt) scrutent le compteur de signaux avec les interruptions activées entre les vérifications, et ne s'arrêtent délibérément jamais : si l'interruption de signal se déclenchait juste avant un arrêt, aucune autre interruption ne viendrait peut-être jamais y mettre fin. Et `Wait(maxIterations)` borne l'attente par un nombre de tours de boucle, un garde-fou contre les interruptions de périphérique perdues plutôt qu'une horloge.
+Le côté attente suit le protocole de mise en attente, avec deux variantes. Les appelants qui ne peuvent pas se mettre en attente (le thread inactif, ou du code qui s'exécute avant que l'ordonnanceur soit prêt) scrutent le compteur de signaux avec les interruptions activées entre les vérifications, et le thread inactif laisse le CPU à un thread prêt entre deux d'entre elles. Ils ne s'arrêtent délibérément jamais : si l'interruption de signal se déclenchait juste avant un arrêt, aucune autre interruption ne viendrait peut-être jamais y mettre fin. Et `Wait(maxIterations)` borne l'attente par un nombre de tours de boucle, un garde-fou contre les interruptions de périphérique perdues plutôt qu'une horloge.
 
 ---
 
@@ -433,7 +433,7 @@ L'ordonnanceur est conditionné par `CosmosEnableScheduler` dans le `.csproj` du
 
 ## Tests
 
-Deux suites de tests de noyau couvrent cet article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) exécute 89 tests (`make test KERNEL=Threading`) :
+Deux suites de tests de noyau couvrent cet article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) exécute 90 tests (`make test KERNEL=Threading`) :
 
 - le cycle de vie des threads et la concurrence (`Thread_Start_ExecutesDelegate`, `Thread_Multiple_CanRunConcurrently`), et les identifiants de thread distribués depuis deux threads créateurs à la fois (`Thread_Ids_UniqueAcrossConcurrentStarts`),
 - la répartition des exceptions sur plusieurs threads à la fois (`Thread_Throw_TwoThreadsUnhandled_BothJoin`, `Thread_Throw_ConcurrentCatchRethrow_OwnExceptions`),
@@ -441,6 +441,7 @@ Deux suites de tests de noyau couvrent cet article. [`Cosmos.Kernel.Tests.Thread
 - le dimensionnement des piles et le plancher de #433 (`Thread_MaxStackSize_IsHonored`, `Thread_MaxStackSize_TinyRequestIsFloored`, `Thread_EnsureSufficientExecutionStack_Passes`),
 - les statiques de thread (`Thread_ThreadStatics`),
 - la contention sur les mutex, le transfert direct et la comptabilité du thread inactif (`Mutex_ThreeContenders_AllAcquire`, `Mutex_ReleaseHandsOffToParkedWaiter`, `Mutex_IdleThreadContention_KeepsTicketAccounting`),
+- le CPU que le thread inactif laisse à un thread dont il attend la fin (`ConditionVariable_IdleThreadJoin_LendsTheCpu`),
 - les spinlocks, les moniteurs et l'instruction `lock` (`SpinLock_*`, `Monitor_*`, `Lock_Statement_*`),
 - les événements d'interruption (`InterruptEvent_TwoWaiters_BothWake`),
 - la surface de la BCL au-dessus de tout cela : délégués, `Task`, `async`/`await`, `ThreadPool`.

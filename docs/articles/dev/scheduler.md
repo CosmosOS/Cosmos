@@ -230,7 +230,7 @@ What Stride does in each hook:
 | `OnThreadBlocked` | Save `Remain = Pass - GlobalPass`, remove from the queue, subtract tickets |
 | `OnThreadExit` | Remove from the queue, subtract tickets, drop the thread's bookkeeping |
 | `OnTick` | Advance the current thread's `Pass` and the CPU's `GlobalPass`; reschedule if the queue head's `Pass` is strictly lower, or the quantum elapsed |
-| `OnThreadYield` | Clamp `Pass` up to `GlobalPass` if it fell behind, then re-insert |
+| `OnThreadYield` | Clamp `Pass` up to `GlobalPass` if it fell behind, then re-insert; the idle thread goes behind every queued thread |
 | `PickNext` | Pop the head (lowest `Pass`); null on an empty queue, and the manager runs the idle thread |
 | `OnPickFailed` | Re-insert a thread the manager could not switch to |
 | `SelectCpu` | Honor `Pinned`; otherwise accept a CPU whose load (`TotalTickets`) is under 80% of the best load found so far |
@@ -281,13 +281,13 @@ flowchart TD
 
 [`Mutex`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Mutex.cs) is a recursive blocking lock: an owner reference, a recursion depth, and a FIFO wait list. A contended acquire parks by the protocol above on the first failed attempt; there is no spin-then-park stage. Release at depth zero performs a **direct hand-off**: still under the lock, it dequeues the head waiter and makes it the owner before readying it, so a running thread cannot barge in and retake the mutex during the waiter's wake-up latency. The woken waiter recognizes the hand-off (it owns the mutex it never explicitly acquired) and returns.
 
-Two special cases: the idle thread never parks (blocking it would just get it re-picked as the idle fallback), so it spin-acquires with interrupts enabled between attempts. And with no thread context at all (scheduler off or not yet ready), `Acquire`/`Release` are no-ops and `TryAcquire` succeeds, so early-boot code can run through mutex-protected paths.
+Two special cases: the idle thread never parks (blocking it would just get it re-picked as the idle fallback), so it spin-acquires with interrupts enabled between attempts, and gives the CPU to a ready thread between two of them (`SchedulerManager.YieldIdle`), since the holder may be that thread. And with no thread context at all (scheduler off or not yet ready), `Acquire`/`Release` are no-ops and `TryAcquire` succeeds, so early-boot code can run through mutex-protected paths.
 
 ### ConditionVariable and Monitor
 
 [`ConditionVariable`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/ConditionVariable.cs) is wait/signal with mutex integration. `Wait(mutex)` inserts itself, releases the mutex, and blocks, all in one scope (rule 1; releasing the mutex outside the scope is the #357 bug), then re-acquires the mutex on wake. `WaitTimeout` parks through `MarkSleeping` with the deadline, and reports signaled-vs-timeout by membership (rule 3). `Signal` readies the FIFO head; `SignalAll` readies everyone.
 
-The same special case as `Mutex`: the idle thread never parks here either. It inserts itself and releases the mutex in the one scope, then checks the waiter list between halts until a `Signal` removes it or the deadline passes. It halts rather than spins, unlike the mutex (whose holds are short by contract) and the interrupt event (whose signal may come from an ISR with no interrupt after it): a condition-variable signal comes from a thread, which only runs on an interrupt exit, so the halt ends on the next tick at the latest, and a kernel pacing its `Run` with `Thread.Sleep` does not burn the CPU for the whole sleep. Parking it took its tickets out of the Stride total without the wake that returns them (the idle fallback puts it back as `Running`), so the total wrapped, `GlobalPass` froze, and threads created afterwards kept the main thread off the CPU; CoreLib's `Thread.Sleep` and `Thread.Join` reach this path through the low-level monitor, so the main kernel thread hits it constantly.
+The same special case as `Mutex`: the idle thread never parks here either. It inserts itself and releases the mutex in the one scope, then checks the waiter list between halts until a `Signal` removes it or the deadline passes. It halts rather than spins, unlike the mutex (whose holds are short by contract) and the interrupt event (whose signal may come from an ISR with no interrupt after it): a condition-variable signal comes from a thread, which only runs on an interrupt exit, so the halt ends on the next tick at the latest, and a kernel pacing its `Run` with `Thread.Sleep` does not burn the CPU for the whole sleep. Before each halt it gives the CPU to a thread that is ready on its CPU, if there is one: `SchedulerManager.YieldIdle` raises the reschedule interrupt, and Stride queues the idle thread behind every ready thread. It halts only when none is ready. It stays on the run queue while it waits, so each turn the policy gave it used to be spent halting until the next tick, and a kernel whose `Run` joined a thread left that thread about half the CPU. Parking it took its tickets out of the Stride total without the wake that returns them (the idle fallback puts it back as `Running`), so the total wrapped, `GlobalPass` froze, and threads created afterwards kept the main thread off the CPU; CoreLib's `Thread.Sleep` and `Thread.Join` reach this path through the low-level monitor, so the main kernel thread hits it constantly.
 
 [`Monitor`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Monitor.cs) composes one `Mutex` and one `ConditionVariable` into the classic monitor shape; its `Signal`/`SignalAll` also release the mutex, so signaling exits the monitor.
 
@@ -297,7 +297,7 @@ The same special case as `Mutex`: the idle thread never parks here either. It in
 
 Signals are **counted**, not latched: two signals wake two waiters, and signals arriving with no waiter are banked and consumed one per future wait (auto-reset). The signal side is interrupt-safe by construction: it takes the IRQ-safe lock, bumps the count, dequeues one waiter, and calls `ReadyThread`, with no allocation and no interface dispatch on the path (the waiter list is pre-sized to four, so typical waits do not allocate under the lock the interrupt handler spins on either). The `ReadyThread` sets `_needReschedule`, so the woken waiter runs on this same interrupt's exit path (see [Waking from an interrupt handler](#waking-from-an-interrupt-handler)).
 
-The wait side follows the park protocol, with two twists. Callers without park capability (the idle thread, or code running before the scheduler is ready) poll the signal count with interrupts enabled between checks and deliberately never halt: if the signaling interrupt fired just before a halt, no further interrupt might ever arrive to end it. And `Wait(maxIterations)` bounds the wait by loop passes, a hang-breaker for lost device interrupts rather than a clock.
+The wait side follows the park protocol, with two twists. Callers without park capability (the idle thread, or code running before the scheduler is ready) poll the signal count with interrupts enabled between checks, the idle thread giving the CPU to a ready thread between two of them, and deliberately never halt: if the signaling interrupt fired just before a halt, no further interrupt might ever arrive to end it. And `Wait(maxIterations)` bounds the wait by loop passes, a hang-breaker for lost device interrupts rather than a clock.
 
 ---
 
@@ -382,7 +382,7 @@ The scheduler is gated by `CosmosEnableScheduler` in the kernel `.csproj`, surfa
 
 ## Tests
 
-Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) runs 89 tests (`make test KERNEL=Threading`):
+Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) runs 90 tests (`make test KERNEL=Threading`):
 
 - thread lifecycle and concurrency (`Thread_Start_ExecutesDelegate`, `Thread_Multiple_CanRunConcurrently`), and thread ids handed out from two creating threads at once (`Thread_Ids_UniqueAcrossConcurrentStarts`),
 - exception dispatch on several threads at once (`Thread_Throw_TwoThreadsUnhandled_BothJoin`, `Thread_Throw_ConcurrentCatchRethrow_OwnExceptions`),
@@ -390,6 +390,7 @@ Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](htt
 - stack sizing and the #433 floor (`Thread_MaxStackSize_IsHonored`, `Thread_MaxStackSize_TinyRequestIsFloored`, `Thread_EnsureSufficientExecutionStack_Passes`),
 - thread statics (`Thread_ThreadStatics`),
 - mutex contention, hand-off, and idle accounting (`Mutex_ThreeContenders_AllAcquire`, `Mutex_ReleaseHandsOffToParkedWaiter`, `Mutex_IdleThreadContention_KeepsTicketAccounting`),
+- the CPU the idle thread gives to a thread it joins (`ConditionVariable_IdleThreadJoin_LendsTheCpu`),
 - spinlocks, monitors and the `lock` statement (`SpinLock_*`, `Monitor_*`, `Lock_Statement_*`),
 - interrupt events (`InterruptEvent_TwoWaiters_BothWake`),
 - the BCL surface above it all: delegates, `Task`, `async`/`await`, `ThreadPool`.
