@@ -18,7 +18,10 @@ text, with the identifiers of its inline code split into words.
 An audio file is named after a hash of what it says and of the voice that says
 it. A block whose text changes therefore gets a new file, and a file is never
 played against a text it does not read. The files are kept in a store outside
-the site (docs/_audio, not versioned) and copied to docs/_site/audio/<lang>/.
+the site (docs/_audio, not versioned, or the folder given with --store) and
+copied to docs/_site/audio/<lang>/. CI gives as its store the audio/ folder
+already published on the Pages site, so that a deploy synthesizes only the
+blocks that changed (.github/workflows/build-docs.yml).
 A block the store has no audio for is left unstamped and reported. The player
 of the site (docs/templates/custom/public/reader.js) offers the blocks that
 carry a data-audio attribute and nothing else, so a page without any stays as
@@ -36,6 +39,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from html.parser import HTMLParser
 
@@ -68,6 +72,8 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 BREAK = "\x00"
 CODE_END = "\x01"
 STAMP = re.compile(r' data-audio="[0-9a-f]+"')
+# Synthesis stops after this many blocks failed in a row.
+GIVE_UP = 10
 
 # Units and numbers a voice reads badly as written: it says the abbreviation
 # of a binary size as a word, and that of a bit rate differently from one
@@ -133,8 +139,11 @@ def read(path):
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    # Through a temporary file: a run stopped while it stamps (a CI step that
+    # times out) leaves each page whole, stamped or not.
+    with open(path + ".part", "w", encoding="utf-8", newline="") as f:
         f.write(text)
+    os.replace(path + ".part", path)
 
 
 def spoken_units(text, lang):
@@ -323,7 +332,8 @@ def narrated_pages(lang):
 
 def synthesize(wanted, voice, store):
     """Write the audio of each text of wanted (file name -> text) to the store.
-    Returns the names that could not be synthesized, with the reason."""
+    Returns the names that could not be synthesized, with the reason, or with
+    None for the ones not tried after too many failures in a row."""
     command = shlex.split(os.environ.get("EDGE_TTS", "edge-tts"))
     if shutil.which(command[0]) is None:
         raise Unreadable(f"{command[0]} is not on the PATH: install it (uv tool install edge-tts) "
@@ -347,13 +357,32 @@ def synthesize(wanted, voice, store):
         reason = run.stderr.strip().splitlines()
         return name, reason[-1] if reason else f"exit code {run.returncode}"
 
+    # When the service refuses every block (an outdated edge-tts, the service
+    # down), retrying each of a thousand blocks would hold a CI job for hours:
+    # after GIVE_UP blocks failed in a row, the remaining ones are not tried.
+    lock = threading.Lock()
+    in_a_row = 0
+
+    # A failure is the name with its reason, or with None for a block that
+    # was not tried.
+    def tried(item):
+        nonlocal in_a_row
+        if in_a_row >= GIVE_UP:
+            return item[0], None
+        failure = one(item)
+        with lock:
+            in_a_row = in_a_row + 1 if failure else 0
+        return failure
+
     failures = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-        for count, failure in enumerate(pool.map(one, wanted.items()), 1):
+        for count, failure in enumerate(pool.map(tried, wanted.items()), 1):
             if failure:
                 failures[failure[0]] = failure[1]
             if count % 50 == 0:
                 print(f"  {count} / {len(wanted)}", flush=True)
+    if in_a_row >= GIVE_UP:
+        print(f"  gave up after {GIVE_UP} blocks failed in a row", flush=True)
     return failures
 
 
@@ -383,7 +412,11 @@ def build(args):
             print(f"{lang}: {len(missing)} block(s) to synthesize with {voice}", flush=True)
             failures = synthesize(missing, voice, store)
             for name, reason in failures.items():
-                print(f"  {name} ({missing[name][:60]}...): {reason}")
+                if reason:
+                    print(f"  {name} ({missing[name][:60]}...): {reason}")
+            untried = sum(1 for reason in failures.values() if reason is None)
+            if untried:
+                print(f"  {untried} block(s) not tried")
             synthesized = len(missing) - len(failures)
 
         # The store alone says which blocks have audio. A file an earlier run
