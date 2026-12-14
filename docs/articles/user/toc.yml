@@ -16,6 +16,12 @@
     href: startup-boot-chain.md
   - name: How the Managed Kernel Comes Up
     href: startup-managed-kernel.md
+  - name: The Generated Entry Point
+    href: startup-entry-point.md
+  - name: Managed Kernel Lifecycle
+    href: startup-lifecycle.md
+- name: Stopping the Machine
+  href: stopping.md
 - name: Visual Basic Kernels
   href: visual-basic.md
 - name: File System

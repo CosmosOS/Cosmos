@@ -1,5 +1,5 @@
 ---
-source_hash: 7e8e861723a520de431eed9b6d87f01ad3a8c09c
+source_hash: 1286563722a5ccf807f882266965513b1ce27e8e
 ---
 <a id="the-boot-chain"></a>
 
@@ -41,7 +41,7 @@ Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du
 - **Phase 1 : CPU.** [SIMD](https://fr.wikipedia.org/wiki/Single_instruction_multiple_data) est activé en premier (le code généré par NativeAOT utilise les registres XMM dès la toute première instruction) et le port série est initialisé, si bien que tout ce qui suit cette ligne est journalisé.
 - **Phase 2 : Plateforme.** Le code d'amorçage demande à Limine le [ACPI RSDP](https://wiki.osdev.org/RSDP) et l'adresse du [mappage direct en moitié haute](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map), puis effectue une analyse ACPI précoce : la [MADT](https://wiki.osdev.org/MADT) (où se trouvent les contrôleurs d'interruptions et les CPU) et la [MCFG](https://wiki.osdev.org/MCFG) (où se trouve l'espace de configuration [PCIe](https://wiki.osdev.org/PCI_Express)).
 - **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir [Comment le noyau managé démarre](startup-managed-kernel.md)).
-- **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau.
+- **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau (voir [Le point d'entrée généré](startup-entry-point.md)).
 
 :::column-end:::
 :::row-end:::

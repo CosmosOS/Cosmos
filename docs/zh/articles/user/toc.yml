@@ -1,4 +1,4 @@
-# source_hash: d47c69cdf5af07702e93e3dd836e2e9c69db05f8
+# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
 - name: 安装指南
   items:
   - name: 简介
@@ -17,6 +17,12 @@
     href: startup-boot-chain.md
   - name: 托管内核如何启动
     href: startup-managed-kernel.md
+  - name: 生成的入口点
+    href: startup-entry-point.md
+  - name: 托管内核的生命周期
+    href: startup-lifecycle.md
+- name: 停止机器
+  href: stopping.md
 - name: Visual Basic 内核
   href: visual-basic.md
 - name: 文件系统
