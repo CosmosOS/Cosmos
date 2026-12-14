@@ -22,13 +22,13 @@ using TR = Cosmos.TestRunner.Framework.TestRunner;
 /// top of the VFS: the BCL code runs unmodified and reaches the FAT driver
 /// through the Interop.Sys plugs in Cosmos.Kernel.Plugs. The compressed
 /// streams of System.IO.Compression run the same way, over the Interop.ZLib
-/// plug.
+/// and Interop.Brotli plugs.
 /// </summary>
 public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 46;
+    private const ushort ExpectedTestCount = 51;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -534,8 +534,9 @@ public class Kernel : Sys.Kernel
             // A .gz file of two members, as `cat a.gz b.gz` makes, read back
             // from the FAT volume: GZipStream starts the second member from
             // the bytes the inflater leaves after the first one's trailer.
-            // The reading code is the listing in filesystem.md's Compressed
-            // files section, word for word, after its using directive.
+            // The reading code is the gzip listing in filesystem.md's
+            // Compressed files section, word for word, after its using
+            // directive.
             File.WriteAllBytes("/mnt/members.gz", Convert.FromBase64String(CompressionFixtures.GZipTwoMembersBase64));
             using FileStream file = File.OpenRead("/mnt/members.gz");
             using GZipStream gzip = new(file, CompressionMode.Decompress);
@@ -580,6 +581,80 @@ public class Kernel : Sys.Kernel
             // Compression is not provided: the stream's constructor fails with
             // the BCL's IOException around the plug's PlatformNotSupportedException.
             Assert.True(CompressThrowsNotSupported(), "compressing must raise IOException wrapping PlatformNotSupportedException");
+        });
+
+        // The BCL's BrotliStream and BrotliDecoder, unmodified, over the
+        // Interop.Brotli plug; the data comes from the host's Brotli encoder.
+
+        byte[] prose = CompressionFixtures.Prose(CompressionFixtures.ProseWords);
+
+        TR.Run("Test_BrotliStream_File", () =>
+        {
+            // A .br file in font mode at quality 11, as in a WOFF2 font, read
+            // back from the FAT volume. The reading code is the Brotli listing in
+            // filesystem.md's Compressed files section, word for word, after
+            // its using directive.
+            File.WriteAllBytes("/mnt/prose.br", Convert.FromBase64String(CompressionFixtures.BrotliProseBase64));
+            using FileStream file = File.OpenRead("/mnt/prose.br");
+            using BrotliStream brotli = new(file, CompressionMode.Decompress);
+            using StreamReader reader = new(brotli);
+            string text = reader.ReadToEnd();
+            Assert.Equal(Encoding.ASCII.GetString(prose), text);
+        });
+
+        TR.Run("Test_BrotliStream_Decompress_SmallPieces", () =>
+        {
+            // The 568 bytes arrive 7 at a time and the output is read 100
+            // bytes at a time, across a flush, a metadata block and a 4 KiB
+            // window that wraps eleven times.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.BrotliTwoPartsBase64);
+            using BrotliStream stream = new(new TrickleStream(data, 7), CompressionMode.Decompress);
+            byte[] expected = new byte[firstPayload.Length + secondPayload.Length];
+            firstPayload.CopyTo(expected, 0);
+            secondPayload.CopyTo(expected, firstPayload.Length);
+            Assert.Equal(expected, ReadAll(stream, 100));
+        });
+
+        TR.Run("Test_BrotliDecoder_TryDecompress", () =>
+        {
+            // The one-shot path: the whole stream into a buffer of the exact
+            // size, then into one a byte short, which must fail.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.BrotliProseBase64);
+            byte[] output = new byte[prose.Length];
+            Assert.True(BrotliDecoder.TryDecompress(data, output, out int written), "decoding into an exact buffer");
+            Assert.Equal(prose.Length, written);
+            Assert.Equal(prose, output);
+            Assert.False(BrotliDecoder.TryDecompress(data, output.AsSpan(0, prose.Length - 1), out _),
+                "decoding into a buffer a byte short must fail");
+        });
+
+        TR.Run("Test_BrotliStream_InvalidData_Throws", () =>
+        {
+            // One bit flipped halfway through the stream, which the host's
+            // decoder rejects too: BrotliStream reports InvalidOperationException.
+            byte[] data = Convert.FromBase64String(CompressionFixtures.BrotliProseBase64);
+            data[CompressionFixtures.BrotliInvalidByte] ^= CompressionFixtures.BrotliInvalidMask;
+            BrotliStream stream = new(new MemoryStream(data), CompressionMode.Decompress);
+            Assert.True(ReadThrowsInvalidOperation(stream), "invalid Brotli data must raise InvalidOperationException");
+        });
+
+        TR.Run("Test_BrotliStream_Compress_NotSupported", () =>
+        {
+            // Compression is not provided: every way of creating an encoder
+            // raises the plug's PlatformNotSupportedException, a stream as
+            // soon as it is created. The size bound needs no encoder and
+            // still answers as on the host.
+            Assert.True(ThrowsNotSupported(() => new BrotliStream(new MemoryStream(), CompressionMode.Compress).Dispose()),
+                "a BrotliStream opened with CompressionMode.Compress must raise PlatformNotSupportedException");
+            Assert.True(ThrowsNotSupported(() => new BrotliStream(new MemoryStream(), CompressionLevel.Fastest).Dispose()),
+                "a BrotliStream opened with a CompressionLevel must raise PlatformNotSupportedException");
+            Assert.True(ThrowsNotSupported(() => new BrotliStream(new MemoryStream(), new BrotliCompressionOptions()).Dispose()),
+                "a BrotliStream opened with BrotliCompressionOptions must raise PlatformNotSupportedException");
+            Assert.True(ThrowsNotSupported(() => new BrotliEncoder(5, 22).Dispose()),
+                "new BrotliEncoder(quality, window) must raise PlatformNotSupportedException");
+            Assert.True(ThrowsNotSupported(() => BrotliEncoder.TryCompress(prose, new byte[prose.Length], out _)),
+                "BrotliEncoder.TryCompress must raise PlatformNotSupportedException");
+            Assert.Equal(1006, BrotliEncoder.GetMaxCompressedLength(1000));
         });
 
         TR.Finish();
@@ -656,6 +731,36 @@ public class Kernel : Sys.Kernel
         catch (Exception e)
         {
             return e is InvalidDataException;
+        }
+    }
+
+    private static bool ReadThrowsInvalidOperation(Stream stream)
+    {
+        try
+        {
+            using (stream)
+            {
+                stream.CopyTo(Stream.Null);
+            }
+
+            return false;
+        }
+        catch (Exception e)
+        {
+            return e is InvalidOperationException;
+        }
+    }
+
+    private static bool ThrowsNotSupported(Action action)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (Exception e)
+        {
+            return e is PlatformNotSupportedException;
         }
     }
 
