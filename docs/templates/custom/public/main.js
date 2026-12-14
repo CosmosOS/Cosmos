@@ -1,4 +1,5 @@
 import { initReader } from './reader.js';
+import { initTocGroups } from './toc.js';
 
 // Swap the diagram SVGs with their baked dark variants when the site theme is
 // dark. The SVGs also carry a prefers-color-scheme media query for renderers
@@ -295,6 +296,7 @@ export default {
         initLanguageSelector();
         initVersionSelector();
         resetSelectsOnRestore();
+        initTocGroups();
         // The audio files of every language sit under audio/, at the root of
         // the English site of the same version: where docs-audio.py puts them.
         initReader({
