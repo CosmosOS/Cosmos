@@ -1,5 +1,5 @@
 ---
-source_hash: 29f051fabb0f44d963ce0189c689475a0ceb8712
+source_hash: 60cb7affa6a0386426bf83a87e4c761889699713
 ---
 <a id="kernel-startup"></a>
 
@@ -39,24 +39,8 @@ Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du
 
 - **Phase 1 : CPU.** [SIMD](https://fr.wikipedia.org/wiki/Single_instruction_multiple_data) est activé en premier (le code généré par NativeAOT utilise les registres XMM dès la toute première instruction) et le port série est initialisé, si bien que tout ce qui suit cette ligne est journalisé.
 - **Phase 2 : Plateforme.** Le code d'amorçage demande à Limine le [ACPI RSDP](https://wiki.osdev.org/RSDP) et l'adresse du [mappage direct en moitié haute](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map), puis effectue une analyse ACPI précoce : la [MADT](https://wiki.osdev.org/MADT) (où se trouvent les contrôleurs d'interruptions et les CPU) et la [MCFG](https://wiki.osdev.org/MCFG) (où se trouve l'espace de configuration [PCIe](https://wiki.osdev.org/PCI_Express)).
-- **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir la section suivante).
+- **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir [Comment le noyau managé démarre](startup-managed-kernel.md)).
 - **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau.
-
-<a id="phase-3-how-the-managed-kernel-comes-up"></a>
-
-## Phase 3 : comment le noyau managé démarre
-
-Cosmos n'est pas une seule bibliothèque C# : il est découpé en plusieurs packages empilés en couches, du cœur du runtime (`Cosmos.Kernel.Core`) jusqu'aux services que votre noyau utilise (`Cosmos.Kernel.System`). Chaque couche ne dépend que de celles qui sont en dessous d'elle. La page [Organisation des projets du noyau](../dev/kernel-project-layout.md) présente ces packages et leurs dépendances.
-
-Chaque package Cosmos fournit un *initialiseur de bibliothèque* que le runtime Dotnet exécute avant la moindre ligne de votre code. Le SDK les ordonne en trois temps : le tas d'abord, puis les initialiseurs propres au runtime, puis les bibliothèques du noyau, chacune après les packages qu'elle référence.
-
-1. **Cosmos.Kernel.Core** : découpe le tas dans la carte mémoire de Limine, initialise le ramasse-miettes, puis enregistre le système de types (champs statiques, constructeurs statiques immédiats, initialiseurs de module). Rien n'alloue avant cette étape.
-2. **Les initialiseurs propres au runtime** (`System.Private.CoreLib` et ses compagnons) : l'`OutOfMemoryException` préallouée, l'exécuteur de constructeurs de classe, le chargeur de types et les callbacks de réflexion, les métadonnées de trace de pile. L'exécuteur de constructeurs de classe est créé ici : un champ statique dont le type a un constructeur statique paresseux peut donc être lu à partir de cette étape, et pas avant.
-3. **Cosmos.Kernel.HAL** : HAL de la plateforme ; le device tree transmis par le chargeur d'amorçage, s'il y en a un, est enregistré (`[Firmware] Device tree at 0x..., N bytes`, ou `[Firmware] No device tree` sur q35 et lors d'un démarrage ACPI de la machine virt) ; le contrôleur d'interruptions, le matériel de la plateforme (APIC/GIC, minuteurs), puis les nœuds de plateforme racines de la machine sont publiés dans le kit de pilotes juste après `InitializeHardware` (sur x64, le contrôleur clavier 8042, `platform:i8042@60`, puis l'hôte PCI, `platform:pci@cf8` ; sur ARM64, l'hôte ECAM issu de la MCFG ou du device tree et un nœud `platform:virtio_mmio@...` par emplacement occupé, issu du device tree ou de la fenêtre de la machine virt, selon ce que disent les commutateurs), où ils attendent l'étape des pilotes. Les contrôleurs 8042, AHCI, NVMe et les contrôleurs hôtes USB (xHCI, EHCI, OHCI) ne sont pas initialisés ici : leurs pilotes vivent dans le kit de pilotes et les lient pendant l'étape des pilotes. Enfin, dès que les graphismes sont activés, avec ou sans interruptions, le framebuffer transmis par Limine est enregistré (`[KERNEL]   - Recording the firmware framebuffer...`) pour que l'étape des pilotes le publie comme écran du firmware.
-4. **Cosmos.Kernel** : les gestionnaires d'exceptions du CPU et l'ordonnanceur (un thread inactif par CPU, préemption sur un quantum de 10 ms).
-5. **Cosmos.Kernel.System** : les gestionnaires de services `TimerManager`, `KeyboardManager`, `MouseManager`, `NetworkManager`, `DisplayManager`, `StorageManager`. `KeyboardManager`, `MouseManager`, `NetworkManager`, `DisplayManager` et `StorageManager` installent chacun ici leur consommateur du kit de pilotes, avant l'étape des pilotes, pour qu'un clavier, un pointeur, une interface, un écran ou un disque publié par un pilote du kit parvienne à son gestionnaire, tout comme l'écran du firmware que l'étape des pilotes publie en premier ; aucun périphérique réseau de plateforme n'est enregistré ici, et la première interface publiée par un pilote du kit devient l'interface principale. Aucun clavier ni aucune souris de plateforme n'est enregistré ici non plus : les périphériques PS/2 arrivent par les consommateurs pendant l'étape des pilotes, comme tout autre périphérique d'entrée. Les disques du gestionnaire de stockage arrivent tous par son consommateur pendant l'étape des pilotes.
-
-Chacune des étapes 3 à 5 est conditionnée par un commutateur de fonctionnalité (`CosmosEnableInterrupts`, `CosmosEnablePCI`, `CosmosEnableTimer`, `CosmosEnableKeyboard`, `CosmosEnableMouse`, `CosmosEnableNetwork`, `CosmosEnableStorage`, `CosmosEnableGraphics`, `CosmosEnableScheduler`, tous à `true` par défaut, et `CosmosEnableUsb`, activé par défaut dès que le commutateur du clavier, de la souris ou du stockage l'est). Mettez-en un à `false` dans votre `.csproj` : le sous-système correspondant est alors ignoré ici et exclu de la compilation du noyau.
 
 <a id="the-generated-entry-point"></a>
 
