@@ -1,8 +1,10 @@
-# source_hash: b180fc5564fb6fde1bc3bbe4ee829e66cbae0809
+# source_hash: ad3a1a7da6abde405fac5ee1880f90abc9920098
 - name: Guide d'installation
   href: install.md
 - name: Démarrage du noyau
   href: startup.md
+- name: Démarrage du noyau - Comment le noyau managé démarre
+  href: startup-managed-kernel.md
 - name: Noyaux en Visual Basic
   href: visual-basic.md
 - name: Système de fichiers
