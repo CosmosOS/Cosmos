@@ -299,11 +299,14 @@ export default {
         resetSelectsOnRestore();
         initTocGroups();
         initMermaidLoops();
-        // The audio files of every language sit under audio/, at the root of
-        // the English site of the same version: where docs-audio.py puts them.
+        // The audio files of every language sit under audio/, at the outer
+        // root of the site: the dev site and every frozen version share them.
+        // A file is named after a hash of the text it reads, so a version
+        // finds there the files of its own text, and release.yml does not
+        // copy them into each vX.Y.Z/ folder.
         initReader({
             lang: currentLanguage.lang,
-            audioRoot: new URL(`audio/${currentLanguage.folder || 'en'}/`, locate().englishRoot),
+            audioRoot: new URL(`audio/${currentLanguage.folder || 'en'}/`, locate().outerRoot),
         });
     }
 }

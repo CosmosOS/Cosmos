@@ -266,6 +266,33 @@ jobs:
             fi
           done
 
+      # The audio version, as build-docs.yml makes it: the store is the audio/
+      # folder already on the Pages site, which the dev site and every frozen
+      # version share (a file is named after a hash of the text it reads), so
+      # a release usually synthesizes nothing. A backfilled tag older than
+      # the script is published without audio.
+      - name: Fetch the published audio
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        run: |
+          pages="$RUNNER_TEMP/pages"
+          if git clone --quiet --depth 1 --filter=blob:none --sparse \
+               --branch "${{ steps.target.outputs.pages_branch }}" \
+               "https://github.com/${{ steps.target.outputs.pages_repository }}.git" "$pages"; then
+            git -C "$pages" sparse-checkout set audio
+          fi
+          mkdir -p "$pages/audio"
+          echo "$(find "$pages/audio" -name '*.mp3' | wc -l) audio file(s) published"
+
+      - name: Install edge-tts
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        run: pipx install edge-tts
+
+      - name: Narrate the user guides
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        continue-on-error: true
+        timeout-minutes: 90
+        run: python3 .github/scripts/docs-audio.py build --store "$RUNNER_TEMP/pages/audio"
+
       # versions.json lists the frozen releases already on gh-pages plus this
       # one, newest first. The dropdown adds the dev entry (site root) itself.
       - name: Compose versions.json
@@ -298,18 +325,26 @@ jobs:
 
       # Everything this release changes on the Pages site, assembled into one
       # tree: the frozen vX.Y.Z copy, the latest/ alias when this really is the
-      # newest release, and versions.json. It ships in a single deploy because
+      # newest release, versions.json, and the audio files at the root, in the
+      # audio/ folder every version reads (docs/templates/custom/public/main.js)
+      # instead of a copy per version. It ships in a single deploy because
       # peaceiris/actions-gh-pages starts an ssh-agent on a fixed socket path,
       # so a second deploy_key step in the same job dies on the socket the
       # first one left behind.
       - name: Assemble Pages payload
         run: |
           version="${{ steps.version.outputs.version }}"
+          if [[ -d docs/_site/audio ]]; then
+            mv docs/_site/audio /tmp/pages-out-audio
+          fi
           mkdir -p "/tmp/pages-out/$version"
           cp -r docs/_site/. "/tmp/pages-out/$version/"
           if [[ "${{ steps.version.outputs.is_latest }}" == "true" ]]; then
             mkdir -p /tmp/pages-out/latest
             cp -r docs/_site/. /tmp/pages-out/latest/
+          fi
+          if [[ -d /tmp/pages-out-audio ]]; then
+            mv /tmp/pages-out-audio /tmp/pages-out/audio
           fi
           cp /tmp/pages-root/versions.json /tmp/pages-out/versions.json
           find /tmp/pages-out -maxdepth 1 -mindepth 1 -printf '%f\n' | sort
