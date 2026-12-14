@@ -28,7 +28,7 @@ public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 51;
+    private const ushort ExpectedTestCount = 52;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -655,6 +655,28 @@ public class Kernel : Sys.Kernel
             Assert.True(ThrowsNotSupported(() => BrotliEncoder.TryCompress(prose, new byte[prose.Length], out _)),
                 "BrotliEncoder.TryCompress must raise PlatformNotSupportedException");
             Assert.Equal(1006, BrotliEncoder.GetMaxCompressedLength(1000));
+        });
+
+        // ---------- Environment.GetFolderPath ----------
+        // It checks a folder with access(2), which the Interop.Sys plug answers
+        // from the VFS: a folder that exists is given back, a missing one is an
+        // empty string unless it is asked for without the check, or created.
+        // Its fixed folders are under /usr/share: the test volume is mounted
+        // on /usr for the cell.
+
+        TR.Run("Test_GetFolderPath_ChecksAccess", () =>
+        {
+            const string Usr = "/usr";
+            Assert.Equal(string.Empty, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            Assert.Equal("/usr/share", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolderOption.DoNotVerify));
+            Assert.True(VfsManager.TryMount(DriverName, "", MountFlags.None, Usr, out VfsMount? _));
+            Directory.CreateDirectory("/usr/share");
+            Assert.Equal("/usr/share", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            Assert.Equal(string.Empty, Environment.GetFolderPath(Environment.SpecialFolder.CommonTemplates));
+            Assert.Equal("/usr/share/templates", Environment.GetFolderPath(Environment.SpecialFolder.CommonTemplates, Environment.SpecialFolderOption.Create));
+            Assert.True(Directory.Exists("/mnt/share/templates"), "the folder asked for is created on the volume");
+            Directory.Delete("/usr/share", true);
+            Assert.True(VfsManager.TryUnmount(Usr));
         });
 
         TR.Finish();
