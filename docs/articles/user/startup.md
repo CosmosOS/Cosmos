@@ -123,7 +123,9 @@ Every phase of the [boot chain](startup-boot-chain.md) logs to the serial port (
 [Kernel] Calling Run()...
 ```
 
-The two `sata0` lines appear when a disk is attached (`cosmos run --disk disk.img`): the kit's AHCI driver publishes it during the driver stage, and the storage manager registers it inside the publish, scanning its partitions, which is why the manager's line comes before the kit's. A USB stick (`cosmos run --disk disk.img,usb`) shows the xHCI driver's lines in their place: the device the root port scan found inside the probe, the controller line, then the stick's interface node offered to the mass storage driver and its disk registered inside that probe:
+The lines that start with `[Drivers]` come from the [driver kit](drivers.md), the part of Cosmos that matches each device of the machine with a driver. A line about a device starts with the device's name, such as `pci:0000:00:03.0` for the PCI device at that address, then says what happened to it: a driver bound it (`offer XhciDriver -> bound`), or a driver published what it found there, such as a disk or a display.
+
+For example, the two `sata0` lines appear only when a disk is attached (`cosmos run --disk disk.img`): the AHCI driver found the disk and published it, and the storage manager registered it. With the disk attached as a USB stick instead (`cosmos run --disk disk.img,usb`), the USB drivers log the same steps: the xHCI driver finds the stick, then the mass storage driver binds it and publishes its disk, `usb0`:
 
 ```
 [Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)
