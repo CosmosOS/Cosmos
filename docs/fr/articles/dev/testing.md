@@ -1,5 +1,5 @@
 ---
-source_hash: 77cc2c0d777155bb51c17270ba28b1b4eb2b6bdc
+source_hash: 400e93c43ba9a1858fb338558c6bd38c841705d8
 ---
 <a id="testing"></a>
 
@@ -53,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`, et le décodage DEFLATE, zlib et gzip de `ZLibInflater` et de son `Crc32`, vérifié avec le zlib de l'hôte). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
+- **Cosmos.Kernel.Tests.System** : exerce, dans le processus hôte, la logique de `Cosmos.Kernel.System` qui n'a besoin d'aucun matériel (le tampon de réception de `TcpConnection`, l'identité et le formatage d'`Address`, la lecture WAV de `WaveHeader`, `MemoryAudioStream` et `WaveAudioStream`, ce dernier sur un `IVfsFileHandle` en mémoire, l'onde carrée que `ToneAudioStream` génère pour `Console.Beep`, le décodage DEFLATE, zlib et gzip de `ZLibInflater` et de son `Crc32`, vérifié avec le zlib de l'hôte, et le décodage Brotli de `BrotliDecompressor`, sur des flux écrits par la bibliothèque Brotli de l'hôte, décodés en entier jusqu'à leur contenu d'origine puis comparés au décodeur de cette bibliothèque une fois tronqués ou endommagés, avec le dictionnaire statique vérifié contre la taille et le CRC-32 qu'indique la RFC 7932). Une fixture imbriquée par membre testé, avec une autorisation `InternalsVisibleTo` accordée par la bibliothèque.
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
