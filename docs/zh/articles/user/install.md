@@ -1,5 +1,5 @@
 ---
-source_hash: 8d24a8dc1b51735811d35da5fdb002922ea6bdce
+source_hash: dde266a07e6a8bc5a0c70400af32c8fc6831c623
 ---
 <a id="installation-guide"></a>
 
@@ -16,7 +16,7 @@ source_hash: 8d24a8dc1b51735811d35da5fdb002922ea6bdce
 ## 前提条件
 
 - [.NET SDK 10.0](https://dotnet.microsoft.com/download) 或更高版本
-- 一个装有 Cosmos 扩展的 IDE：[Visual Studio Code](https://code.visualstudio.com/)、[Visual Studio](https://visualstudio.microsoft.com/) 或 [JetBrains Rider](https://www.jetbrains.com/rider/)）
+- 建议使用集成开发环境（IDE）：[Visual Studio Code](https://code.visualstudio.com/)、[Visual Studio](https://visualstudio.microsoft.com/) 或 [JetBrains Rider](https://www.jetbrains.com/rider/)）
 - 在 macOS 上还需要 [Homebrew](https://brew.sh/)
 
 <a id="quick-start"></a>
