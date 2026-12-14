@@ -12,6 +12,8 @@
   items:
   - name: Introduction
     href: startup.md
+  - name: The Boot Chain
+    href: startup-boot-chain.md
   - name: How the Managed Kernel Comes Up
     href: startup-managed-kernel.md
 - name: Visual Basic Kernels

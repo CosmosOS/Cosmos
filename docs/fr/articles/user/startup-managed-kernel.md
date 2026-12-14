@@ -1,11 +1,11 @@
 ---
-source_hash: b2a75e6e44588de0b6e2e3ca99088a7fc1829ba8
+source_hash: 6585ee53b0f6734bcd8a1c62db7f2ca22e174b8e
 ---
 <a id="how-the-managed-kernel-comes-up"></a>
 
 # Comment le noyau managé démarre
 
-Cette page détaille la phase 3 de la [chaîne de démarrage](startup.md#the-boot-chain). Elle s'exécute une fois que le code d'amorçage en C, `kmain()`, a préparé le CPU et la plateforme, et avant l'appel du code de votre noyau.
+Cette page détaille la phase 3 de la [chaîne de démarrage](startup-boot-chain.md). Elle s'exécute une fois que le code d'amorçage en C, `kmain()`, a préparé le CPU et la plateforme, et avant l'appel du code de votre noyau.
 
 Cosmos n'est pas une seule bibliothèque C# : il est découpé en plusieurs packages empilés en couches, du cœur du runtime (`Cosmos.Kernel.Core`) jusqu'aux services que votre noyau utilise (`Cosmos.Kernel.System`). Chaque couche ne dépend que de celles qui sont en dessous d'elle. La page [Organisation des projets du noyau](../dev/kernel-project-layout.md) présente ces packages et leurs dépendances.
 

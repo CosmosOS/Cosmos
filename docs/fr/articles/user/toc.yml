@@ -1,4 +1,4 @@
-# source_hash: e6935232cad0168d71eb9d5abca0ab41b2e22f7b
+# source_hash: d47c69cdf5af07702e93e3dd836e2e9c69db05f8
 - name: Guide d'installation
   items:
   - name: Introduction
@@ -13,6 +13,8 @@
   items:
   - name: Introduction
     href: startup.md
+  - name: La chaîne de démarrage
+    href: startup-boot-chain.md
   - name: Comment le noyau managé démarre
     href: startup-managed-kernel.md
 - name: Noyaux en Visual Basic
