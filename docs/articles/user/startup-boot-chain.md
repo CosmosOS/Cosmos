@@ -2,6 +2,9 @@
 
 From power-on to the first line of your kernel, the machine goes through its firmware, the Limine bootloader, then `kmain()`, the kernel's bootstrap. `kmain()` is written in C and runs the first two phases itself, then it calls the C# code that NativeAOT compiled, which runs the last two:
 
+:::row:::
+:::column:::
+
 ```mermaid
 flowchart TD
     firmware["UEFI firmware"]
@@ -23,6 +26,9 @@ flowchart TD
     phase3 -->|"then kmain() calls Main(argc, argv)"| phase4
 ```
 
+:::column-end:::
+:::column:::
+
 When the power is turned on, the machine's firmware runs first: the UEFI, on a PC as on an ARM64 machine. The firmware locates the boot loader on the ISO and hands control over to it.
 
 The [Limine](https://limine-bootloader.org/) bootloader loads the kernel ELF produced by the build pipeline, and jumps to `kmain()`, a small C bootstrap compiled into every kernel. From there:
@@ -31,3 +37,6 @@ The [Limine](https://limine-bootloader.org/) bootloader loads the kernel ELF pro
 - **Phase 2: Platform.** The bootstrap asks Limine for the [ACPI RSDP](https://wiki.osdev.org/RSDP) and the [higher-half direct-map](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map) offset, then does an early ACPI parse: the [MADT](https://wiki.osdev.org/MADT) (where the interrupt controllers and CPUs are) and the [MCFG](https://wiki.osdev.org/MCFG) (where [PCIe](https://wiki.osdev.org/PCI_Express) configuration space lives).
 - **Phase 3: Managed runtime.** The NativeAOT startup path. This is where the C# world comes alive, one Dotnet package at a time (see [How the Managed Kernel Comes Up](startup-managed-kernel.md)).
 - **Phase 4: User Kernel.** The boot code calls the managed `Main()` function, which leads to the `Start()` function in your kernel.
+
+:::column-end:::
+:::row-end:::

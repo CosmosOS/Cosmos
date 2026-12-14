@@ -1,11 +1,14 @@
 ---
-source_hash: 7d70ac994b0662c0ab118500d5d8d5b005e3405b
+source_hash: 7e8e861723a520de431eed9b6d87f01ad3a8c09c
 ---
 <a id="the-boot-chain"></a>
 
 # La chaîne de démarrage
 
 De la mise sous tension à la première ligne de votre noyau, la machine passe par son firmware, le chargeur d'amorçage Limine, puis `kmain()`, le code d'amorçage du noyau. `kmain()` est écrit en C et exécute lui-même les deux premières phases, puis il appelle le code C# compilé par NativeAOT, qui exécute les deux dernières :
+
+:::row:::
+:::column:::
 
 ```mermaid
 flowchart TD
@@ -28,6 +31,9 @@ flowchart TD
     phase3 -->|"then kmain() calls Main(argc, argv)"| phase4
 ```
 
+:::column-end:::
+:::column:::
+
 À la mise sous tension, c'est le firmware de la machine qui s'exécute en premier : l'UEFI, sur un PC comme sur une machine ARM64. Le firmware trouve le chargeur d'amorçage sur l'ISO et lui passe la main.
 
 Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du noyau produit par le pipeline de build, puis saute vers `kmain()`, un petit code d'amorçage en C compilé dans chaque noyau. À partir de là :
@@ -36,3 +42,6 @@ Le chargeur d'amorçage [Limine](https://limine-bootloader.org/) charge l'ELF du
 - **Phase 2 : Plateforme.** Le code d'amorçage demande à Limine le [ACPI RSDP](https://wiki.osdev.org/RSDP) et l'adresse du [mappage direct en moitié haute](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map), puis effectue une analyse ACPI précoce : la [MADT](https://wiki.osdev.org/MADT) (où se trouvent les contrôleurs d'interruptions et les CPU) et la [MCFG](https://wiki.osdev.org/MCFG) (où se trouve l'espace de configuration [PCIe](https://wiki.osdev.org/PCI_Express)).
 - **Phase 3 : Runtime managé.** Le chemin de démarrage de NativeAOT. C'est là que le monde C# prend vie, un package Dotnet à la fois (voir [Comment le noyau managé démarre](startup-managed-kernel.md)).
 - **Phase 4 : Noyau utilisateur.** Le code d'amorçage appelle le `Main()` managé, qui aboutit au `Start()` de votre noyau.
+
+:::column-end:::
+:::row-end:::
