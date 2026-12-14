@@ -39,8 +39,8 @@ const currentLanguage = languages.find(l => l.lang === document.documentElement.
 // A translated page carries the English heading ids on empty anchors in front
 // of its headings (.github/scripts/docs-i18n.py stamps them), each in a
 // paragraph of its own once docfx renders it. Moving every id onto its heading
-// gives the page the ids of the English one: the "In this article" list and
-// the heading links the theme builds after start() then use them, a heading's
+// gives the page the ids of the English one: the heading links the theme
+// builds after start() then use them, a heading's
 // own translated id can no longer shadow the English id of another heading,
 // and the hash the language selector carries over always names a section the
 // other language has. The theme jumps to the hash again once it has run.

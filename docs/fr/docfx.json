@@ -30,6 +30,7 @@
       "_appLogoPath": "images/logo.png",
       "_appFaviconPath": "images/favicon.ico",
       "_enableSearch": true,
+      "_disableAffix": true,
       "_lang": "fr",
       "pdf": false
     }
