@@ -114,6 +114,16 @@ Get-ChildItem -Path "artifacts/package/release/Cosmos.Kernel.Drivers.*.nupkg" | 
 Get-ChildItem -Path "artifacts/package/release/Cosmos.Kernel.Debug.*.nupkg" | ForEach-Object { Write-Host $_.Name }
 Get-ChildItem -Path "artifacts/package/release/Cosmos.Kernel.Boot.*.nupkg" | ForEach-Object { Write-Host $_.Name }
 
+# Architecture-specific Core bridge packages (single-arch, host all LibraryImport
+# declarations consumed by HAL.X64/HAL.ARM64), packed on their own as the bash
+# script does: a project reference builds one target framework of a project,
+# which does not pack it, so building HAL.X64 no longer packs Core.X64 too.
+Write-Host "Building and packing architecture-specific Core bridge packages..." -ForegroundColor Cyan
+dotnet build src/Cosmos.Kernel.Core.X64/Cosmos.Kernel.Core.X64.csproj -c Release -p:GeneratePackageOnBuild=false
+dotnet pack src/Cosmos.Kernel.Core.X64/Cosmos.Kernel.Core.X64.csproj -c Release --no-build -o artifacts/package/release
+dotnet build src/Cosmos.Kernel.Core.ARM64/Cosmos.Kernel.Core.ARM64.csproj -c Release -p:GeneratePackageOnBuild=false
+dotnet pack src/Cosmos.Kernel.Core.ARM64/Cosmos.Kernel.Core.ARM64.csproj -c Release --no-build -o artifacts/package/release
+
 # Architecture-specific HAL packages (build first, then pack)
 Write-Host "Building and packing architecture-specific HAL packages..." -ForegroundColor Cyan
 dotnet build src/Cosmos.Kernel.HAL.X64/Cosmos.Kernel.HAL.X64.csproj -c Release -p:GeneratePackageOnBuild=false
