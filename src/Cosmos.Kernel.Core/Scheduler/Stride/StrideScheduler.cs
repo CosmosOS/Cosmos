@@ -231,7 +231,7 @@ internal class StrideScheduler : IScheduler
 
         // The idle thread goes behind every thread that is ready. It is only
         // charged for the ticks that land while it runs, and a wait gives its
-        // turn up before one does (SchedulerManager.YieldIdle): queued by its
+        // turn up before one does (SchedulerManager.YieldThread): queued by its
         // own pass, it would stay at the head and be picked again at once.
         // A Run that works rather than waits is charged each tick it runs,
         // so it still takes turns with the other threads.

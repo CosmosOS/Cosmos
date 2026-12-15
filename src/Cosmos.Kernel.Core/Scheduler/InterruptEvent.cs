@@ -109,7 +109,7 @@ internal class InterruptEvent
 
                 if (idle is not null)
                 {
-                    SchedulerManager.YieldIdle(idle);
+                    SchedulerManager.YieldThread(idle.CpuId);
                 }
             }
         }
@@ -220,7 +220,7 @@ internal class InterruptEvent
 
                 if (idle is not null)
                 {
-                    SchedulerManager.YieldIdle(idle);
+                    SchedulerManager.YieldThread(idle.CpuId);
                 }
             }
         }

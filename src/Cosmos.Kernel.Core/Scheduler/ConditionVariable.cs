@@ -202,7 +202,7 @@ internal class ConditionVariable : IDisposable
 
             // A thread that is ready runs now, and this one checks again after it: halting
             // would keep the CPU from it until the next tick.
-            if (SchedulerManager.YieldIdle(currentThread))
+            if (SchedulerManager.YieldThread(currentThread.CpuId))
             {
                 continue;
             }

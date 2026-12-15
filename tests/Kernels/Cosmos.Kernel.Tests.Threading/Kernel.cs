@@ -21,7 +21,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 90;
+    private const int ExpectedTestCount = 91;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -87,6 +87,8 @@ public class Kernel : Sys.Kernel
     private const int PingPongRounds = 20;
     /// <summary>Scheduler ticks one side of the ping-pong waits for its turn before it calls the exchange stalled.</summary>
     private const uint PingPongTurnTicks = 100;
+    /// <summary>Calls to Thread.Yield the main thread makes beside a spinning worker.</summary>
+    private const int YieldProbes = 20;
 
     /// <summary>Polling interval (ms) while waiting on scheduler-test flags (worker holding, parked, woke, ...).</summary>
     private const int FlagPollIntervalMs = 50;
@@ -229,6 +231,7 @@ public class Kernel : Sys.Kernel
         TR.Run("Mutex_ReleaseHandsOffToParkedWaiter", TestMutexReleaseHandsOff);
         TR.Run("Thread_Yield_PingPong_BothWaitersFinish", TestThreadYieldPingPong);
         TR.Run("Thread_Yield_InterruptsMasked_ReturnsFalse", TestThreadYieldInterruptsMasked);
+        TR.Run("Thread_Yield_RunsAReadyThreadAtOnce", TestThreadYieldRunsAReadyThreadAtOnce);
 
         // ThreadPool / Task / async-await tests (validate fix for #245, #246)
         TR.Run("ThreadPool_QueueUserWorkItem_ExecutesCallback", TestThreadPoolQueueUserWorkItem);
@@ -1091,9 +1094,9 @@ public class Kernel : Sys.Kernel
 
     /// <summary>
     /// Yields until the ping-pong turn reads <paramref name="turn"/>, for at
-    /// most <see cref="PingPongTurnTicks"/> scheduler ticks: a yield returns
-    /// before the switch it asks for, so only the tick count measures how
-    /// long the other side had.
+    /// most <see cref="PingPongTurnTicks"/> scheduler ticks: the policy
+    /// decides when the other side runs, so only the tick count measures how
+    /// long it had.
     /// </summary>
     private static bool YieldUntilTurn(int turn)
     {
@@ -1107,9 +1110,8 @@ public class Kernel : Sys.Kernel
     }
 
     /// <summary>
-    /// A yield asks for a switch and returns before it, so with interrupts
-    /// masked, where no interrupt exit comes to switch, it must still return,
-    /// reporting that no other thread ran.
+    /// With interrupts masked the reschedule interrupt cannot be taken, so a
+    /// yield must return at once, reporting that no other thread ran.
     /// </summary>
     private static void TestThreadYieldInterruptsMasked()
     {
@@ -1120,6 +1122,64 @@ public class Kernel : Sys.Kernel
         }
 
         Assert.False(switched, "Thread.Yield with interrupts masked must return without switching");
+    }
+
+    // ===== Thread.Yield runs a ready thread at once =====
+    // A yield used to set the reschedule request and return, and the thread
+    // that was ready ran at the next interrupt exit, the tick at the latest:
+    // a spin-then-block loop of CoreLib kept the CPU from the thread it waited
+    // for. The yield now raises the reschedule interrupt, so the ready thread
+    // runs before it returns. The main thread is the idle thread, which the
+    // policy queues behind every ready thread, so each of its yields must see
+    // the worker's counter move.
+    private static volatile int s_yieldSpins;
+    private static volatile bool s_yieldStop;
+
+    private static void TestThreadYieldRunsAReadyThreadAtOnce()
+    {
+        s_yieldSpins = 0;
+        s_yieldStop = false;
+
+        SysThread worker = new(YieldSpinner);
+        worker.Start();
+
+        uint since = SchedulerManager.TickCount;
+        while (s_yieldSpins == 0 && SchedulerManager.TickCount - since < PingPongTurnTicks)
+        {
+            SysThread.Yield();
+        }
+
+        int ran = 0;
+        for (int i = 0; i < YieldProbes; i++)
+        {
+            int before = s_yieldSpins;
+            SysThread.Yield();
+            if (s_yieldSpins != before)
+            {
+                ran++;
+            }
+        }
+
+        s_yieldStop = true;
+        worker.Join();
+
+        Serial.WriteString("[YieldAtOnce] worker ran during ");
+        Serial.WriteNumber((long)ran);
+        Serial.WriteString(" of ");
+        Serial.WriteNumber((long)YieldProbes);
+        Serial.WriteString(" yields\n");
+
+        Assert.True(ran * 4 >= YieldProbes * 3, "a thread that is ready must run before Thread.Yield returns");
+    }
+
+    private static void YieldSpinner()
+    {
+        // Spin until the main thread has made its yields: it sets the flag
+        // before it joins, whatever the yields gave.
+        while (!s_yieldStop)
+        {
+            s_yieldSpins++;
+        }
     }
 
     private static void TestMultipleThreads()

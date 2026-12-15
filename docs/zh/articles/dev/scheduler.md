@@ -1,11 +1,11 @@
 ---
-source_hash: 35245d5ae7e7bb9f1f37ae5a0ce9976bafeb9e8d
+source_hash: c5e5b86ae0209b98991eecb8a95d6271452fbd46
 ---
 <a id="overview"></a>
 
 ## 概述
 
-调度器有三个特点：[**抢占式**](sched-concepts/preemption.md)、[**可插拔**](../user/scheduler-plugging.md)，并且默认采用[**基于虚拟时间的公平份额**](sched-concepts/virtual-time-fair-share.md)调度。每次上下文切换都发生在中断上下文中：硬件节拍到来时，中断桩代码已经把当前线程的寄存器保存到它的栈上，调度器决定中断返回到哪一个已保存的栈。没有专门的调度器线程，目前也没有可用的主动切换：线程会一直运行，直到某次中断退出把它切换走（节拍，或者某个设备中断的处理程序唤醒了另一个线程），直到它在某个阻塞原语上挂起（park），或者直到它退出。每个带链接的术语在[术语表](scheduler-glossary.md)中都有一段简短的背景说明；“可插拔”则链接到操作指南。
+调度器有三个特点：[**抢占式**](sched-concepts/preemption.md)、[**可插拔**](../user/scheduler-plugging.md)，并且默认采用[**基于虚拟时间的公平份额**](sched-concepts/virtual-time-fair-share.md)调度。每次上下文切换都发生在中断上下文中：硬件节拍到来时，中断桩代码已经把当前线程的寄存器保存到它的栈上，调度器决定中断返回到哪一个已保存的栈。没有专门的调度器线程，中断之外也不会发生任何切换。线程会一直运行，直到某次中断退出把它切换走（节拍，或者某个设备中断的处理程序唤醒了另一个线程），直到它在某个阻塞原语上挂起（park）或把 CPU 让给一个已入队的线程，或者直到它退出。挂起和让出都会在线程自己的 CPU 上触发一个中断。每个带链接的术语在[术语表](scheduler-glossary.md)中都有一段简短的背景说明；“可插拔”则链接到操作指南。
 
 该设计将[策略与机制](sched-concepts/policy-and-mechanism.md)分离。机制是固定且共享的：线程登记表、生命周期转换、定时器节拍入口、保存和恢复寄存器的汇编代码，以及 GC 用来扫描线程的桥接层。策略，即决定*哪个*线程在*何时*运行的一切，是一个单独的接口 [`IScheduler`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/IScheduler.cs)，任何算法都可以实现它。默认实现是 [Stride](#the-stride-policy)，一种基于虚拟时间的公平份额调度器；[编写调度器](../user/scheduler-plugging.md)介绍了如何替换它。
 
@@ -126,7 +126,7 @@ stateDiagram-v2
 | `MarkSleeping` | 计算出 `WakeupTime` 之后设为 `Sleeping` | `OnThreadBlocked` | 不停机；由调用者自己挂起（见[挂起协议](#the-park-protocol)） |
 | `Sleep` | 通过 `MarkSleeping` | | 然后调用 `Park` |
 | `Park` | 无 | 无 | 设置 `_needReschedule` 并触发控制器的重新调度中断；线程再次运行后返回（见[挂起](#parking)） |
-| `YieldThread` | 无 | 无；它请求的切换会调用 `OnThreadYield` | 设置 `_needReschedule`，并在切换之前返回 |
+| `YieldThread` | 无 | 无；它请求的切换会调用 `OnThreadYield` | 策略的队列中有线程时，设置 `_needReschedule` 并触发重新调度中断，与 `Park` 相同，但不等待切换（见[让出 CPU](#yielding)） |
 | `ExitThread` | `Dead` | `OnThreadExit` | 运行退出回调，把 TLAB 交还给 GC，清除登记表槽 |
 
 有三个细节是有意为之的：
@@ -233,11 +233,17 @@ sequenceDiagram
 
 线程不能在中断被屏蔽时挂起。那样重新调度中断和节拍都会一直处于挂起状态，没有任何东西能把它从 CPU 上换下或唤醒它，CPU 会在定时器关闭的情况下一直空转，直到外部把机器停掉。因此 `Park` 会先检查中断标志，遇到这种情况就触发内核恐慌，并给出发起挂起的成员（`Mutex.Acquire`、`ConditionVariable.Wait`、`InterruptEvent.WaitCore` 等）：从屏蔽中断的代码段中，或在以 IRQ 安全方式持有的自旋锁之下，碰到一个会阻塞的锁时，内核会停下并指出位置，而不是一声不响地卡死（[#3387](https://github.com/CosmosOS/Cosmos/issues/3387)：网络协议栈的接收路径曾在屏蔽中断的情况下运行，卡在一个已被占用的 CoreLib 锁上）。
 
-<a id="what-there-is-not-a-voluntary-switch"></a>
+<a id="yielding"></a>
 
-### 不存在的东西：主动切换
+### 让出 CPU
 
-`SchedulerManager.Schedule` 和 `ContextSwitch.Switch` 存在于代码树中，但没有任何调用者，而且两者都无法完成同步切换：它们只是*暂存*一个目标栈指针，暂存的切换在中断退出时才被消费，而主动调用者并没有由中断保存的寄存器帧可供该退出路径恢复（`Schedule` 的辅助函数甚至不保存换出线程的栈指针）。唯一可用的主动让出入口，即 `Thread.Yield` 背后运行时的 `RhYield`，借用的是中断路径：`YieldThread` 设置 `_needReschedule`，使下一次硬件中断退出时即使时间片尚未用完也进行切换，然后立即返回。该切换先选出替代线程，之后再通过 `OnThreadYield` 把让出的线程重新入队，与抢占的做法完全相同，因此线程在仍在运行时永远不会位于队列中。调用者不等待切换，`Thread.Yield` 总是报告没有其他线程运行过：等待会让每次调用付出最多一个节拍的代价，而 CoreLib 在其“先自旋后阻塞”循环的每一轮都会调用一次 `Thread.Yield`（在单个 CPU 上，一个空闲的线程池工作线程在挂起前会自旋 70 次，`Thread.Start` 则会一直自旋，直到新线程报告已启动）。停机直到切换发生，会使这些循环持续 70 个节拍。真正的同步切换需要自己的保存路径（相当于 IRQ 桩代码的保存路径，但通过调用而非中断进入），而这条路径目前还不存在。
+调用 `Thread.Yield` 的线程，也借助挂起所用的同一个中断交出 CPU。`Thread.Yield` 到达运行时的 `RhYield`，后者调用 `SchedulerManager.YieldThread`。如果策略在该 CPU 上有已入队的线程（它的 `GetRunQueueCount` 不为 0），`YieldThread` 就设置 `_needReschedule` 并触发重新调度中断，与 `Park` 的做法相同，该中断退出时便进行切换。这次切换先选出替代线程，之后再通过 `OnThreadYield` 把让出的线程重新入队，与抢占的做法完全相同，因此线程在仍在运行时永远不会位于队列中。与 `Park` 不同，`YieldThread` 不等待切换。中断在触发之后几条指令内就会到达，通常早于调用返回；等策略把 CPU 交还给调用者时，它会从被换下的地方继续执行。在中断控制器能够触发该中断之前，`YieldThread` 只设置 `_needReschedule`，由下一次中断退出进行切换。如果没有线程入队，或者中断被屏蔽，它会立即返回，什么也不请求。Windows 上的 `SwitchToThread` 为 `Thread.Yield` 做的正是这件事：它同样只把 CPU 让给在调用者所在处理器上就绪的线程。
+
+有线程入队时立即切换、没有线程入队时立即返回，这两点都很重要，因为 CoreLib 在其“先自旋后阻塞”循环的每一轮都会调用一次 `Thread.Yield`：在单个 CPU 上，一个空闲的线程池工作线程在挂起前会自旋 70 次，`Thread.Start` 则会一直自旋，直到新线程报告已启动。如果让出时停机直到切换发生，这些循环会持续 70 个节拍。如果让出只设置 `_needReschedule`，循环所等待的线程会一直留在队列中，直到下一次中断退出，最迟到下一个节拍，而循环在此期间一直占着 CPU。现在，每一轮自旋都让策略立即在已入队的线程中作出选择，而没有线程入队的一轮自旋只花费一次调用的代价。
+
+`Thread.Yield` 仍然报告没有其他线程运行过（`RhYield` 返回 0），这与 NativeAOT 在 Linux 上的做法相同：在 Linux 上，`sched_yield` 不会说明是否发生了切换。这里同样没有任何东西记录这一点，而且策略可能把发起让出的线程留在 CPU 上。Stride 从不这样做，因为 `PickNext` 取走队首时，发起让出的线程还没有回到队列中。但如果 `PickNext` 返回当前线程，就像 [FIFO 示意实现](../user/scheduler-plugging.md#fifo-cooperative)那样，这个线程就会被留下。
+
+代码树中没有任何代码能从一次函数调用中直接切换，这就是交出 CPU 的线程（无论是阻塞还是让出）都要在自己的 CPU 上触发一个中断的原因。`SchedulerManager.Schedule` 和 `ContextSwitch.Switch` 虽然存在，但没有任何调用者，而且两者都无法完成同步切换：它们只是*暂存*一个目标栈指针，暂存的切换在中断退出时才被消费，而一次调用并没有由中断保存的寄存器帧可供该退出路径恢复（`Schedule` 的辅助函数甚至不保存换出线程的栈指针）。要从调用中直接切换，需要一条自己的保存路径，相当于 IRQ 桩代码的保存路径，只是通过调用而非中断进入。
 
 ---
 
@@ -320,7 +326,7 @@ flowchart TD
 
 [`Mutex`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Mutex.cs) 是一个可重入的阻塞锁：一个所有者引用、一个递归深度和一个 FIFO 等待列表。发生争用的获取在第一次尝试失败时就按上述协议挂起；没有先自旋后挂起的阶段。在深度为零时释放会执行**直接移交**：仍在锁内时，它把队首的等待者出队，先让它成为所有者再将其设为就绪，因此正在运行的线程无法在等待者被唤醒的延迟期间插队，重新取得互斥锁。被唤醒的等待者能识别出这次移交（它拥有一个自己从未显式获取过的互斥锁），然后返回。
 
-两种特殊情况：空闲线程从不挂起（阻塞它只会让它作为空闲后备再次被选中），因此它以自旋方式获取，在两次尝试之间启用中断，并把 CPU 让给某个就绪线程（`SchedulerManager.YieldIdle`），因为持有互斥锁的可能正是那个线程。而在完全没有线程上下文时（调度器关闭或尚未就绪），`Acquire`/`Release` 不执行任何操作，`TryAcquire` 总是成功，因此早期启动代码可以经过受互斥锁保护的路径。
+两种特殊情况：空闲线程从不挂起（阻塞它只会让它作为空闲后备再次被选中），因此它以自旋方式获取，在两次尝试之间启用中断。如果有就绪线程，它还会在两次尝试之间通过 `SchedulerManager.YieldThread`（[让出 CPU](#yielding)）把 CPU 让给那个线程，因为持有互斥锁的可能正是它。而在完全没有线程上下文时（调度器关闭或尚未就绪），`Acquire`/`Release` 不执行任何操作，`TryAcquire` 总是成功，因此早期启动代码可以经过受互斥锁保护的路径。
 
 <a id="conditionvariable-and-monitor"></a>
 
@@ -328,7 +334,7 @@ flowchart TD
 
 [`ConditionVariable`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/ConditionVariable.cs) 提供与互斥锁集成的等待/信号机制。`Wait(mutex)` 把自己插入队列、释放互斥锁并阻塞，全部在一个作用域内完成（规则 1；在作用域之外释放互斥锁正是 #357 这个 bug），然后在醒来时重新获取互斥锁。`WaitTimeout` 带着截止时间通过 `MarkSleeping` 挂起，并根据成员关系报告是收到信号还是超时（规则 3）。`Signal` 使 FIFO 队首就绪；`SignalAll` 使所有等待者就绪。
 
-与 `Mutex` 相同的特殊情况：空闲线程在这里同样从不挂起。它在同一个作用域内插入自己并释放互斥锁，然后在两次停机之间检查等待者列表，直到某个 `Signal` 把它移除或截止时间已过。它停机而不是自旋，这与互斥锁（按契约其持有时间很短）和中断事件（其信号可能来自一个之后不再有中断的 ISR）不同：条件变量的信号来自某个线程，而线程只在中断退出时运行，因此停机最迟会在下一个节拍结束，一个用 `Thread.Sleep` 控制其 `Run` 节奏的内核也不会在整个睡眠期间空耗 CPU。每次停机之前，如果它所在的 CPU 上有就绪线程，它会先把 CPU 让给那个线程：`SchedulerManager.YieldIdle` 触发重新调度中断，Stride 则把空闲线程排到所有就绪线程之后。只有在没有线程就绪时，它才停机。它在等待期间一直留在运行队列中，因此过去策略每次轮到它，这一轮都耗在停机上，直到下一个节拍，于是一个在 `Run` 中等待（join）某个线程结束的内核，只给那个线程留下大约一半的 CPU。过去让它挂起时，它的票数被从 Stride 总数中扣除，却没有那次把票数还回来的唤醒（空闲后备会把它重新设为 `Running`），于是总数发生回绕，`GlobalPass` 冻结，之后创建的线程让主线程一直得不到 CPU；CoreLib 的 `Thread.Sleep` 和 `Thread.Join` 通过底层管程到达这条路径，因此内核主线程会不断碰到它。
+与 `Mutex` 相同的特殊情况：空闲线程在这里同样从不挂起。它在同一个作用域内插入自己并释放互斥锁，然后在两次停机之间检查等待者列表，直到某个 `Signal` 把它移除或截止时间已过。它停机而不是自旋，这与互斥锁（按契约其持有时间很短）和中断事件（其信号可能来自一个之后不再有中断的 ISR）不同：条件变量的信号来自某个线程，而线程只在中断退出时运行，因此停机最迟会在下一个节拍结束，一个用 `Thread.Sleep` 控制其 `Run` 节奏的内核也不会在整个睡眠期间空耗 CPU。每次停机之前，如果它所在的 CPU 上有就绪线程，它会先把 CPU 让给那个线程：`SchedulerManager.YieldThread`（[让出 CPU](#yielding)）触发重新调度中断，Stride 则把空闲线程排到所有就绪线程之后。只有在没有线程就绪时，它才停机。它在等待期间一直留在运行队列中，因此过去策略每次轮到它，这一轮都耗在停机上，直到下一个节拍，于是一个在 `Run` 中等待（join）某个线程结束的内核，只给那个线程留下大约一半的 CPU。过去让它挂起时，它的票数被从 Stride 总数中扣除，却没有那次把票数还回来的唤醒（空闲后备会把它重新设为 `Running`），于是总数发生回绕，`GlobalPass` 冻结，之后创建的线程让主线程一直得不到 CPU；CoreLib 的 `Thread.Sleep` 和 `Thread.Join` 通过底层管程到达这条路径，因此内核主线程会不断碰到它。
 
 [`Monitor`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Monitor.cs) 把一个 `Mutex` 和一个 `ConditionVariable` 组合成经典的管程形式；它的 `Signal`/`SignalAll` 还会释放互斥锁，因此发出信号即退出管程。
 
@@ -397,7 +403,7 @@ flowchart TD
 | `RhGetThreadStaticStorage` | 指向当前线程 `[ThreadStatic]` 后备存储的引用（开关关闭时为一个静态主干） |
 | `RhGetDefaultStackSize` | `SchedulerThread.DefaultStackSize`，256 KiB |
 | `RhSetThreadExitCallback` | 保存 `ExitThread` 调用的回调；CoreLib 用它来清理托管线程 |
-| `RhYield` | 支撑 `Thread.Yield`：通过 `YieldThread` 请求在下一次中断退出时切换，并在切换之前返回 0；见[不存在的东西](#what-there-is-not-a-voluntary-switch) |
+| `RhYield` | 支撑 `Thread.Yield`：策略的队列中有线程时，通过 `YieldThread` 触发重新调度中断，让策略立即选出下一个线程，然后返回 0；见[让出 CPU](#yielding) |
 | `RhSpinWait` | 一个计数的空循环 |
 | `RhGetThreadEntryPointAddress`, `RhSetCurrentThreadName` | 桩实现：返回零，以及输出一条串口日志 |
 
@@ -422,7 +428,7 @@ flowchart TD
 ## 局限与演进
 
 - **单 CPU**（[CPU 亲和性与负载均衡](sched-concepts/cpu-affinity.md)）。`GetCurrentCpuId()` 返回 0，切换暂存变量是单一的全局变量，而且从来没有任何代码调用 `SelectCpu` 或 `Balance`。这些结构是按每 CPU 设计的（`PerCpuState` 正是为此存在），但 SMP 需要每 CPU 的暂存、真正的 CPU id 来源，以及一个进行负载均衡的调用点。
-- **没有主动切换**。阻塞的线程会在自己的 CPU 上触发重新调度中断，并在该中断退出时切换，但 `Thread.Yield` 只设置 `_needReschedule` 并等待下一次中断，在空闲系统上最多要等一个时间片。解决办法是一条与 IRQ 桩代码对称的同步保存路径。
+- **主动切换借用一个中断**。阻塞的线程，以及在策略的队列中有线程时让出的线程，会在自己的 CPU 上触发重新调度中断，并在该中断退出时切换（[让出 CPU](#yielding)）。因此，每一次这样的切换都要付出一次自中断的代价，还要付出 IRQ 桩代码完整保存寄存器（包括 SIMD 状态）的代价，与抢占相同。要从调用中直接切换，需要一条与 IRQ 桩代码对称的同步保存路径。
 - **登记表上限为 256 个线程，并且以失败放行的方式失效**。登记被丢弃，只留下一行日志，而线程仍在运行；此后 GC 永远不会扫描它的栈，这是释放后使用（use-after-free）问题的来源，而不是一种优雅的降级（issue [#444](https://github.com/valentinbreiz/nativeaot-patcher/issues/444)）。
 - **没有栈保护**。没有保护页，而且保存的上下文就位于线程自身栈帧溢出时会覆盖到的路径上。
 - **没有优先级继承**。`Mutex` 按 FIFO 唤醒并直接移交，这很公平，却会[反转优先级](sched-concepts/priority-inversion.md)：当一个高票数的线程在等待时，低票数的持有者不会得到提升。`SetPriority` 钩子是实现继承协议的原材料；目前没有任何策略实现它。
@@ -435,7 +441,7 @@ flowchart TD
 
 ## 测试
 
-有两个内核测试套件覆盖本文内容。[`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) 运行 90 个测试（`make test KERNEL=Threading`）：
+有两个内核测试套件覆盖本文内容。[`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) 运行 91 个测试（`make test KERNEL=Threading`）：
 
 - 线程生命周期与并发（`Thread_Start_ExecutesDelegate`、`Thread_Multiple_CanRunConcurrently`），以及由两个线程同时创建线程时分配出的线程 id（`Thread_Ids_UniqueAcrossConcurrentStarts`）；
 - 多个线程同时进行的异常分派（`Thread_Throw_TwoThreadsUnhandled_BothJoin`、`Thread_Throw_ConcurrentCatchRethrow_OwnExceptions`）；
@@ -444,6 +450,7 @@ flowchart TD
 - 线程静态变量（`Thread_ThreadStatics`）；
 - 互斥锁争用、移交与空闲线程记账（`Mutex_ThreeContenders_AllAcquire`、`Mutex_ReleaseHandsOffToParkedWaiter`、`Mutex_IdleThreadContention_KeepsTicketAccounting`）；
 - 空闲线程把 CPU 让给它所等待（join）的线程（`ConditionVariable_IdleThreadJoin_LendsTheCpu`）；
+- 主线程调用 20 次 `Thread.Yield`，已入队的线程至少在其中 15 次调用期间得到运行（`Thread_Yield_RunsAReadyThreadAtOnce`）；
 - 自旋锁、管程和 `lock` 语句（`SpinLock_*`、`Monitor_*`、`Lock_Statement_*`）；
 - 中断事件（`InterruptEvent_TwoWaiters_BothWake`）；
 - 在这一切之上的 BCL 接口：委托、`Task`、`async`/`await`、`ThreadPool`。
