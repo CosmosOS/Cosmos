@@ -75,9 +75,12 @@ internal class InterruptEvent
         // the retry loop and drifts the stride accounting (OnThreadBlocked
         // subtracts tickets that OnThreadReady never added for it). Treat an
         // idle-thread caller — the main kernel thread — like the no-context
-        // case and poll the latch instead.
+        // case and poll the latch instead, handing the CPU to any thread that
+        // is ready between two looks.
+        SchedulerThread? idle = null;
         if (currentThread is not null && currentThread.IsIdle)
         {
+            idle = currentThread;
             currentThread = null;
         }
         if (currentThread is null)
@@ -102,6 +105,11 @@ internal class InterruptEvent
                 if (maxIterations != 0 && ++iterations >= maxIterations)
                 {
                     return false;
+                }
+
+                if (idle is not null)
+                {
+                    SchedulerManager.YieldThread(idle.CpuId);
                 }
             }
         }
@@ -189,8 +197,10 @@ internal class InterruptEvent
             : null;
         // Same rule as WaitCore: the idle thread is the scheduler's fallback
         // and must never be put to sleep, so it polls like the no-context case.
+        SchedulerThread? idle = null;
         if (currentThread is not null && currentThread.IsIdle)
         {
+            idle = currentThread;
             currentThread = null;
         }
 
@@ -206,6 +216,11 @@ internal class InterruptEvent
                 if (Stopwatch.GetTimestamp() >= deadline)
                 {
                     return false;
+                }
+
+                if (idle is not null)
+                {
+                    SchedulerManager.YieldThread(idle.CpuId);
                 }
             }
         }

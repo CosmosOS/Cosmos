@@ -1,5 +1,5 @@
 ---
-source_hash: 2b48ef203c46ef1f51df603b22805b63da76fb61
+source_hash: dfdefc1f5bca2afca10142ca55be61866cc35dba
 ---
 <a id="testing"></a>
 
@@ -93,7 +93,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 | 套件 | 测试数 | 说明 |
 |-------|-------|-------------|
 | **HelloWorld** | 3 | 基本算术、布尔逻辑、整数比较 |
-| **Memory** | 74 | 装箱/拆箱、结构体相等性、内存分配、集合、内存复制、地址转换 |
+| **Memory** | 78 | 装箱/拆箱、结构体相等性、内存分配、集合、内存复制、地址转换、页分配器按种类统计的页数 |
 | **Drivers** | 每个单元格（cell）65 个 | 合成总线上的驱动工具包：清单、仲裁、发布、中断、延迟工作、拆除、子节点、到达显示设备管理器的显示设备、到达存储管理器并在被撤回时带走其挂载的块设备；在 x64 上，q35 默认网卡上的 PCI 主机和 E1000E 驱动程序；在 usb-kbd 单元格上，启动时插入的 usb-kbd 上的 xHCI 驱动程序和 USB 键盘驱动程序，该键盘先被套件自己的驱动程序拒绝，再通过 QMP 注入一个按键，然后被拔出并重新插入；在 usb-kbd-ehci、usb-kbd-ohci、usb-kbd-ehci-ohci 和 usb-kbd-ohci-hub 单元格上，同一键盘上的 EHCI 和 OHCI 驱动程序以及 USB 键盘驱动程序，键盘分别位于 usb-ehci 上、pci-ohci 上、把全速键盘交给其 pci-ohci 伴随控制器的 ICH9 EHCI 上，以及 pci-ohci 上的 usb-hub 之后；在 usb-mouse 单元格上，启动时插入的 usb-mouse 上的 USB 鼠标驱动程序，并通过 QMP 注入指针事件；在 x64 上，q35 内置控制器上的 8042 驱动程序以及 PS/2 键盘和鼠标驱动程序，并通过 QMP 注入一个按键和指针事件；在 virtio-blk-pci 和 virtio-blk-mmio 单元格上，单元格磁盘上的 virtio-blk 驱动程序；在 virtio-blk-pci 上，磁盘所在端口上的 PCI Express 根端口驱动程序，并将磁盘拔出后重新插入 |
 | **Pci** | 8 | 驱动工具包的 PCI 主机节点、其配置机制及其发布的功能节点，通过 `DriverDiagnostics`、主机的 `PciHostAccess` 和节点的 `PciAccess` 读取，并与对主机各总线的原始扫描结果比对 |
 | **Virtio** | 每个单元格 14 个 | 驱动工具包之上的 virtio 驱动程序，覆盖两种传输方式以及关闭 ACPI 的情况：已绑定的网络、输入和块节点，被消费的接口及其每个单元格的链路、MAC 地址和中断模式，已注册的磁盘，以及由其传输驱动程序绑定的 PCI 功能或 MMIO 插槽 |

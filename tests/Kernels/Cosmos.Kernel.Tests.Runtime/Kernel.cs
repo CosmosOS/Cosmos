@@ -1613,8 +1613,8 @@ public unsafe class Kernel : Sys.Kernel
     // -- RhYield --
     private static void Test_RhYield_InterruptsMasked_ReturnsZero()
     {
-        // RhYield returns before the switch it asks for, so it must return
-        // even with interrupts masked, where no interrupt exit comes.
+        // With interrupts masked the reschedule interrupt cannot be taken,
+        // so RhYield must return at once.
         int result;
         using (InternalCpu.DisableInterruptsScope())
         {
