@@ -135,9 +135,23 @@ internal static unsafe class InteropSysFilePlug
     }
 
     [PlugMember]
+    public static long ReadV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount)
+    {
+        PalError error = FileDescriptorTable.ReadV(DescriptorOf(fd), vectors, vectorCount, out long bytesRead);
+        return error == PalError.SUCCESS ? bytesRead : Fail(error);
+    }
+
+    [PlugMember]
     public static long PWriteV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount, long fileOffset)
     {
         PalError error = FileDescriptorTable.PWriteV(DescriptorOf(fd), vectors, vectorCount, fileOffset, out long bytesWritten);
+        return error == PalError.SUCCESS ? bytesWritten : Fail(error);
+    }
+
+    [PlugMember]
+    public static long WriteV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount)
+    {
+        PalError error = FileDescriptorTable.WriteV(DescriptorOf(fd), vectors, vectorCount, out long bytesWritten);
         return error == PalError.SUCCESS ? bytesWritten : Fail(error);
     }
 

@@ -329,6 +329,42 @@ internal static unsafe class FileDescriptorTable
         return PalError.SUCCESS;
     }
 
+    /// <summary>readv: <see cref="Read"/> into each vector in turn, stopping at
+    /// the first short read (end of file). An error after some bytes were read
+    /// reports those bytes, as POSIX does.</summary>
+    internal static PalError ReadV(int fd, PalSys.IOVector* vectors, int vectorCount, out long bytesRead)
+    {
+        bytesRead = 0;
+
+        if (vectorCount < 0 || (vectorCount > 0 && vectors == null))
+        {
+            return PalError.EINVAL;
+        }
+
+        for (int i = 0; i < vectorCount; i++)
+        {
+            ulong length = (ulong)vectors[i].Count;
+            if (length > int.MaxValue)
+            {
+                return bytesRead > 0 ? PalError.SUCCESS : PalError.EINVAL;
+            }
+
+            PalError error = Read(fd, vectors[i].Base, (int)length, out int read);
+            if (error != PalError.SUCCESS)
+            {
+                return bytesRead > 0 ? PalError.SUCCESS : error;
+            }
+
+            bytesRead += read;
+            if ((ulong)read < length)
+            {
+                break;
+            }
+        }
+
+        return PalError.SUCCESS;
+    }
+
     /// <summary>pwritev: <see cref="PWrite"/> from each vector in turn, stopping at
     /// the first short write. An error after some bytes were written reports
     /// those bytes, as POSIX does.</summary>
@@ -350,6 +386,42 @@ internal static unsafe class FileDescriptorTable
             }
 
             PalError error = PWrite(fd, vectors[i].Base, (int)length, offset + bytesWritten, out int written);
+            if (error != PalError.SUCCESS)
+            {
+                return bytesWritten > 0 ? PalError.SUCCESS : error;
+            }
+
+            bytesWritten += written;
+            if ((ulong)written < length)
+            {
+                break;
+            }
+        }
+
+        return PalError.SUCCESS;
+    }
+
+    /// <summary>writev: <see cref="Write"/> from each vector in turn, stopping at
+    /// the first short write. An error after some bytes were written reports
+    /// those bytes, as POSIX does.</summary>
+    internal static PalError WriteV(int fd, PalSys.IOVector* vectors, int vectorCount, out long bytesWritten)
+    {
+        bytesWritten = 0;
+
+        if (vectorCount < 0 || (vectorCount > 0 && vectors == null))
+        {
+            return PalError.EINVAL;
+        }
+
+        for (int i = 0; i < vectorCount; i++)
+        {
+            ulong length = (ulong)vectors[i].Count;
+            if (length > int.MaxValue)
+            {
+                return bytesWritten > 0 ? PalError.SUCCESS : PalError.EINVAL;
+            }
+
+            PalError error = Write(fd, vectors[i].Base, (int)length, out int written);
             if (error != PalError.SUCCESS)
             {
                 return bytesWritten > 0 ? PalError.SUCCESS : error;
