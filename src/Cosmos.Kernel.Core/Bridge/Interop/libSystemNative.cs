@@ -703,4 +703,17 @@ internal static unsafe partial class libSystemNative
         // Split mul/div: ticks * 1e9 overflows in ~147 s on a 62.5 MHz ARM64 timer.
         return (t / f) * 1_000_000_000UL + ((t % f) * 1_000_000_000UL) / f;
     }
+
+    // --------------- process and stream operations: none ---------------
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Kill")]
+    internal static int SystemNative_Kill(int pid, int signal) => -1;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPid")]
+    internal static int SystemNative_GetPid() => 1;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SysLog")]
+    internal static void SystemNative_SysLog(int priority, byte* message, byte* arg1)
+    {
+    }
 }
