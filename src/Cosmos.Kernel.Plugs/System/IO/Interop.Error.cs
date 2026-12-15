@@ -20,6 +20,7 @@ internal static partial class Interop
         EBUSY = 0x1000A,
         ECANCELED = 0x1000B,
         EEXIST = 0x10014,
+        EFAULT = 0x10015,
         EFBIG = 0x10016,
         EINTR = 0x1001B,
         EINVAL = 0x1001C,

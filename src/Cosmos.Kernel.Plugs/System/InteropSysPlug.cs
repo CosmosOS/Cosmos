@@ -29,6 +29,33 @@ public static class InteropSysPlug
     private static ulong s_randomState = 0x853c49e6748fea9bUL;
 
     /// <summary>
+    /// Supplies the raw <c>SystemNative_GetHostName</c> call used by CoreLib's
+    /// <c>Interop.Sys.GetHostName()</c>.
+    /// </summary>
+    [PlugMember]
+    public static unsafe int GetHostName(byte* name, int nameLength)
+    {
+        if (name == null)
+        {
+            return (int)PalError.EFAULT;
+        }
+
+        byte[] bytes = Encoding.UTF8.GetBytes(DnsConfig.HostName);
+        if (nameLength <= bytes.Length)
+        {
+            return (int)PalError.ENAMETOOLONG;
+        }
+
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            name[i] = bytes[i];
+        }
+
+        name[bytes.Length] = 0;
+        return 0;
+    }
+
+    /// <summary>
     /// Provides non-cryptographic random bytes for Random.Shared seeding.
     /// Uses a simple XorShift algorithm since we don't have OS randomness.
     /// </summary>
