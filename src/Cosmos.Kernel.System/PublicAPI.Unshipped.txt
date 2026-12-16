@@ -400,6 +400,16 @@ Cosmos.Kernel.System.Graphics.CosmSl.FunctionCallExpression.FunctionCallExpressi
 Cosmos.Kernel.System.Graphics.CosmSl.FunctionDeclNode.Body.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>!
 Cosmos.Kernel.System.Graphics.CosmSl.FunctionDeclNode.FunctionDeclNode() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.FunctionDeclNode.Parameters.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.ParameterNode!>!
+Cosmos.Kernel.System.Graphics.CosmSl.DiscardStatement
+Cosmos.Kernel.System.Graphics.CosmSl.DiscardStatement.DiscardStatement() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Condition.get -> Cosmos.Kernel.System.Graphics.CosmSl.ExpressionNode!
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Condition.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Else.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>?
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Else.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.IfStatement() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Then.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>!
+Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Then.set -> void
 Cosmos.Kernel.System.Graphics.CosmSl.LiteralExpression.LiteralExpression() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.MemberAccessExpression.MemberAccessExpression() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.ParameterNode.ParameterNode() -> void

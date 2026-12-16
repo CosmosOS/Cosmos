@@ -163,6 +163,18 @@ internal sealed class CosmSlParser
 
     private StatementNode ParseStatement()
     {
+        if (IsKeyword("if"))
+        {
+            return ParseIf();
+        }
+
+        if (IsKeyword("discard"))
+        {
+            Advance();
+            ExpectSymbol(";");
+            return new DiscardStatement();
+        }
+
         if (IsKeyword("return"))
         {
             Advance();
@@ -237,6 +249,75 @@ internal sealed class CosmSlParser
         ExpectSymbol(";");
         return assignment;
     }
+
+    /// <summary>
+    /// Parses an if/else chain over a comparison condition. An "else if"
+    /// nests as a new if statement, so chains need no dedicated node.
+    /// </summary>
+    private IfStatement ParseIf()
+    {
+        ExpectKeyword("if");
+        ExpectSymbol("(");
+        IfStatement statement = new()
+        {
+            Condition = ParseCondition(),
+        };
+        ExpectSymbol(")");
+
+        statement.Then = ParseBlock();
+
+        if (IsKeyword("else"))
+        {
+            Advance();
+            statement.Else = IsKeyword("if") ? [ParseIf()] : ParseBlock();
+        }
+
+        return statement;
+    }
+
+    /// <summary>
+    /// Parses a braced statement list, or a single unbraced statement, into
+    /// a block; one-line forms like "if (c) discard;" stay legal.
+    /// </summary>
+    private List<StatementNode> ParseBlock()
+    {
+        if (AcceptSymbol("{"))
+        {
+            List<StatementNode> statements = [];
+            while (!AcceptSymbol("}"))
+            {
+                statements.Add(ParseStatement());
+            }
+
+            return statements;
+        }
+
+        return [ParseStatement()];
+    }
+
+    /// <summary>
+    /// Parses comparisons over additive terms. Comparisons yield 1.0/0.0
+    /// per component, which the drivers branch on through their zero test.
+    /// </summary>
+    private ExpressionNode ParseCondition()
+    {
+        ExpressionNode left = ParseAdditive();
+        while (Current.Kind == CosmSlLexer.TokenKind.Symbol && IsComparison(Current.Text))
+        {
+            string op = Advance().Text;
+            left = new BinaryOpExpression
+            {
+                Operator = op,
+                Left = left,
+                Right = ParseAdditive(),
+            };
+        }
+
+        return left;
+    }
+
+    private static bool IsComparison(string op) =>
+        op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=";
 
     private ExpressionNode ParseAdditive()
     {

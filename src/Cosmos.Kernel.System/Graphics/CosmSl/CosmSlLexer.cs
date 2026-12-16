@@ -101,6 +101,17 @@ internal static class CosmSlLexer
             }
             else
             {
+                // Comparison operators lex as one symbol; a split '=' '='
+                // would be indistinguishable from an assignment in the
+                // parser.
+                if ((current == '=' || current == '!' || current == '<' || current == '>')
+                    && position + 1 < source.Length && source[position + 1] == '=')
+                {
+                    tokens.Add(new Token(TokenKind.Symbol, $"{current}=", 0f, line));
+                    position += 2;
+                    continue;
+                }
+
                 tokens.Add(new Token(TokenKind.Symbol, current.ToString(), 0f, line));
                 position++;
             }

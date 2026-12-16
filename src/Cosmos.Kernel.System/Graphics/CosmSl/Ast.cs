@@ -131,6 +131,31 @@ public class ReturnStatement : StatementNode
     public ExpressionNode? Expression { get; set; }
 }
 
+/// <summary>
+/// An <c>if</c> statement with an optional <c>else</c> branch. The condition
+/// is any expression; zero means false. Drivers lower the statement to their
+/// native branching form (TGSI IF/ELSE/ENDIF on the virgl path).
+/// </summary>
+public class IfStatement : StatementNode
+{
+    /// <summary>The condition guarding the branches; zero means false.</summary>
+    public ExpressionNode Condition { get; set; } = null!;
+
+    /// <summary>The statements executed when the condition holds.</summary>
+    public List<StatementNode> Then { get; set; } = [];
+
+    /// <summary>The statements of the else branch, or <see langword="null"/> when absent.</summary>
+    public List<StatementNode>? Else { get; set; }
+}
+
+/// <summary>
+/// Drops the current fragment from the pipeline. Only valid in a fragment
+/// shader; drivers emit their native discard (TGSI KILL on the virgl path).
+/// </summary>
+public class DiscardStatement : StatementNode
+{
+}
+
 /// <summary>Base class of every expression node.</summary>
 public abstract class ExpressionNode
 {

@@ -3,9 +3,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using Cosmos.Kernel.System.Graphics.CosmSl;
+using System.Text;
 
-namespace Cosmos.Kernel.Drivers.Virtio.Display.VirtioGpu;
+namespace Cosmos.Kernel.System.Graphics.CosmSl;
 
 /// <summary>Which pipeline stage a shader is compiled for.</summary>
 internal enum ShaderStage
@@ -75,6 +75,7 @@ internal static class TgsiEmitter
     private const uint OpcodeMax = 13;
     private const uint OpcodeSlt = 14;
     private const uint OpcodeSge = 15;
+    private const uint OpcodeMad = 16;
     private const uint OpcodeSub = 17;
     private const uint OpcodeLrp = 18;
     private const uint OpcodeSqrt = 20;
@@ -94,6 +95,15 @@ internal static class TgsiEmitter
     private const uint OpcodeTex = 43;
     private const uint OpcodeDiv = 58;
     private const uint OpcodeDp2 = 59;
+
+    // Flow control and fragment discard. KILL is the unconditional form
+    // (no operands), the conditional variant KILL_IF is not used; discards
+    // lower as IF over the condition with a KILL inside.
+    private const uint OpcodeKill = 33;
+    private const uint OpcodeRet = 34;
+    private const uint OpcodeIf = 62;
+    private const uint OpcodeElse = 64;
+    private const uint OpcodeEndIf = 65;
 
     // TGSI programs always end with an explicit END (opcode 98 in
     // virglrenderer's tgsi_opcode enum).
@@ -121,6 +131,7 @@ internal static class TgsiEmitter
         private readonly FunctionDeclNode _main;
 
         private int _tempCount;
+        private int _branchDepth;
         private readonly List<TgsiDecl> _decls = [];
         private readonly List<float[]> _immediates = [];
         private readonly Dictionary<float, int> _immediateLookup = [];
@@ -280,6 +291,20 @@ internal static class TgsiEmitter
 
                 case ReturnStatement ret:
                     EmitReturn(ret);
+                    // A return inside a branch has to leave main() here, or
+                    // the code after the branch overwrites the outputs.
+                    if (_branchDepth > 0)
+                    {
+                        _instructions.Add(new TgsiInst { Opcode = OpcodeRet });
+                    }
+                    break;
+
+                case IfStatement ifStatement:
+                    EmitIf(ifStatement);
+                    break;
+
+                case DiscardStatement:
+                    EmitDiscard();
                     break;
 
                 default:
@@ -366,6 +391,50 @@ internal static class TgsiEmitter
 
             Operand value = EmitExpression(statement.Expression);
             Emit1(OpcodeMov, OutputOperand(0, value.Components), Src(value));
+        }
+
+        private void EmitIf(IfStatement statement)
+        {
+            Operand condition = EmitExpression(statement.Condition);
+            if (condition.Kind != OperandKind.Vector)
+            {
+                throw new CosmSlException("An if condition must be a scalar or vector expression.", 0);
+            }
+
+            // TGSI IF branches on the x channel against zero, comparisons
+            // land there as 1.0/0.0.
+            Operand source = Src(condition) with { Swizzle = "x", Components = 1 };
+            _instructions.Add(new TgsiInst { Opcode = OpcodeIf, Sources = [source] });
+
+            _branchDepth++;
+            EmitBlock(statement.Then);
+
+            if (statement.Else is not null)
+            {
+                _instructions.Add(new TgsiInst { Opcode = OpcodeElse });
+                EmitBlock(statement.Else);
+            }
+
+            _branchDepth--;
+            _instructions.Add(new TgsiInst { Opcode = OpcodeEndIf });
+        }
+
+        private void EmitBlock(List<StatementNode> statements)
+        {
+            foreach (StatementNode statement in statements)
+            {
+                EmitStatement(statement);
+            }
+        }
+
+        private void EmitDiscard()
+        {
+            if (_stage != ShaderStage.Fragment)
+            {
+                throw new CosmSlException("discard is only valid in fragment shaders.", 0);
+            }
+
+            _instructions.Add(new TgsiInst { Opcode = OpcodeKill });
         }
 
         // --- Expressions ---
@@ -470,12 +539,31 @@ internal static class TgsiEmitter
                 return MultiplyMatrix(left, right);
             }
 
+            // Matrix product with the vector on the left: the vector acts as
+            // a row vector and the product lowers to a MAD chain over the
+            // rows (MultiplyVectorMatrix).
+            if (right.Kind == OperandKind.Matrix)
+            {
+                if (binary.Operator != "*" || left.Components != 4)
+                {
+                    throw new CosmSlException("A matrix only multiplies with a vec4 through '*'.", 0);
+                }
+
+                return MultiplyVectorMatrix(left, right);
+            }
+
             uint opcode = binary.Operator switch
             {
                 "+" => OpcodeAdd,
                 "-" => OpcodeSub,
                 "*" => OpcodeMul,
                 "/" => OpcodeDiv,
+                "<" => OpcodeSlt,
+                ">" => OpcodeSgt,
+                "<=" => OpcodeSle,
+                ">=" => OpcodeSge,
+                "==" => OpcodeSeq,
+                "!=" => OpcodeSne,
                 _ => throw new CosmSlException($"Unknown operator '{binary.Operator}'.", 0),
             };
 
@@ -505,6 +593,40 @@ internal static class TgsiEmitter
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Vector times matrix: the vector multiplies as a row vector, so
+        /// every constant row scales by one vector component and accumulates
+        /// into the result through MAD, one instruction per matrix row.
+        /// </summary>
+        private Operand MultiplyVectorMatrix(Operand vector, Operand matrix)
+        {
+            Operand result = NewTemp(4);
+            Emit2(OpcodeMul, result, Src(matrix), Src(Splat(vector, 0)));
+
+            for (int row = 1; row < 4; row++)
+            {
+                Operand rowRegister = matrix with
+                {
+                    Index = matrix.Index + row,
+                };
+
+                Emit3(OpcodeMad, result, Src(rowRegister), Src(Splat(vector, row)), Src(result));
+            }
+
+            return result;
+        }
+
+        /// <summary>Replicates one component of a vector across all four channels.</summary>
+        private static Operand Splat(Operand operand, int component)
+        {
+            char channel = operand.Swizzle[component];
+            return operand with
+            {
+                Swizzle = new string(channel, 4),
+                Components = 4,
+            };
         }
 
         private Operand EmitCall(FunctionCallExpression call)
@@ -583,6 +705,11 @@ internal static class TgsiEmitter
             if (left.Kind == OperandKind.Matrix)
             {
                 return MultiplyMatrix(left, right);
+            }
+
+            if (right.Kind == OperandKind.Matrix)
+            {
+                return MultiplyVectorMatrix(left, right);
             }
 
             (Operand a, Operand b) = AlignOperands(left, right);
@@ -779,6 +906,21 @@ internal static class TgsiEmitter
                 throw new CosmSlException("Assignment component counts do not match.", 0);
             }
 
+            // MOV reads by channel position, so the source components move
+            // under the channels the mask selects (v.yz = uv).
+            char[] swizzle = new char[4];
+            int next = 0;
+            for (int c = 0; c < 4; c++)
+            {
+                swizzle[c] = value.Swizzle[Math.Min(next, value.Swizzle.Length - 1)];
+                if ((mask & (1u << c)) != 0)
+                {
+                    next++;
+                }
+            }
+
+            value = value with { Swizzle = new string(swizzle) };
+
             Emit1(OpcodeMov, target with { WriteMask = mask }, Src(value));
         }
 
@@ -818,14 +960,24 @@ internal static class TgsiEmitter
             _ => 0xF,
         };
 
-        private static int ComponentCountOfMask(uint mask) => mask switch
+        private static int ComponentCountOfMask(uint mask)
         {
-            0x1 => 1,
-            0x3 => 2,
-            0x7 => 3,
-            0xF => 4,
-            _ => throw new CosmSlException("Write masks must cover whole components in order.", 0),
-        };
+            // Any channel subset is writable, not just the xyzw prefixes:
+            // "tint.a = 1.0" masks the w channel alone, and the scalar value
+            // replicates across whichever channels the mask selects.
+            int count = 0;
+            for (uint bits = mask; bits != 0; bits >>= 1)
+            {
+                count += (int)(bits & 1);
+            }
+
+            if (count == 0)
+            {
+                throw new CosmSlException("Write masks must select at least one component.", 0);
+            }
+
+            return count;
+        }
 
         private static Operand Component(Operand operand, int index)
         {
@@ -1090,7 +1242,7 @@ internal static class TgsiEmitter
 
         private string SerializeText()
         {
-            var text = new global::System.Text.StringBuilder();
+            var text = new StringBuilder();
             text.AppendLine(_stage == ShaderStage.Vertex ? "VERT" : "FRAG");
 
             foreach (TgsiDecl decl in _decls)
@@ -1153,17 +1305,28 @@ internal static class TgsiEmitter
                 text.Append(": ");
                 text.Append(OpcodeName(instruction));
 
-                // END and friends carry no operands at all.
+                // END and friends carry no operands at all. Every operand
+                // follows the mnemonic (or the previous operand) after one
+                // space, with commas between operands but none before the
+                // first, matching what the host text parser accepts.
+                bool firstOperand = true;
                 if (instruction.Dst.File != 0)
                 {
                     text.Append(' ');
                     AppendDst(text, instruction.Dst);
+                    firstOperand = false;
                 }
 
                 foreach (Operand source in instruction.Sources)
                 {
-                    text.Append(", ");
+                    if (!firstOperand)
+                    {
+                        text.Append(',');
+                    }
+
+                    text.Append(' ');
                     AppendSource(text, source);
+                    firstOperand = false;
                 }
                 if (instruction.IsTexture)
                 {
@@ -1187,6 +1350,7 @@ internal static class TgsiEmitter
                 OpcodeDp2 => "DP2",
                 OpcodeDp3 => "DP3",
                 OpcodeDp4 => "DP4",
+                OpcodeMad => "MAD",
                 OpcodeMin => "MIN",
                 OpcodeMax => "MAX",
                 OpcodeLrp => "LRP",
@@ -1196,6 +1360,11 @@ internal static class TgsiEmitter
                 OpcodeEx2 => "EX2",
                 OpcodeLg2 => "LG2",
                 OpcodeAbs => "ABS",
+                OpcodeKill => "KILL",
+                OpcodeRet => "RET",
+                OpcodeIf => "IF",
+                OpcodeElse => "ELSE",
+                OpcodeEndIf => "ENDIF",
                 OpcodeSeq => "SEQ",
                 OpcodeSgt => "SGT",
                 OpcodeSle => "SLE",
@@ -1214,7 +1383,7 @@ internal static class TgsiEmitter
             return instruction.Saturate ? $"{name}_SAT" : name;
         }
 
-        private static void AppendDst(global::System.Text.StringBuilder text, Operand dst)
+        private static void AppendDst(StringBuilder text, Operand dst)
         {
             text.Append(FileName(dst.File));
             text.Append('[');
@@ -1228,7 +1397,7 @@ internal static class TgsiEmitter
             }
         }
 
-        private static void AppendSource(global::System.Text.StringBuilder text, Operand source)
+        private static void AppendSource(StringBuilder text, Operand source)
         {
             text.Append(FileName(source.File));
             text.Append('[');
@@ -1257,7 +1426,7 @@ internal static class TgsiEmitter
             }
         }
 
-        private static void AppendMask(global::System.Text.StringBuilder text, uint mask)
+        private static void AppendMask(StringBuilder text, uint mask)
         {
             if ((mask & 0x1) != 0)
             {
