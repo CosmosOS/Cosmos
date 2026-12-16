@@ -608,22 +608,7 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ReadEvents")]
     internal static int SystemNative_ReadEvents(nint socket, void* onNetworkChange) => ErrorEnotsup;
 
-    // --------------- memory-mapped files and shared memory: none ---------------
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MMap")]
-    internal static nint SystemNative_MMap(nint address, ulong length, int protections, int flags, nint fd, long offset)
-    {
-        return -1; // MAP_FAILED
-    }
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MUnmap")]
-    internal static int SystemNative_MUnmap(nint address, ulong length) => -1;
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MSync")]
-    internal static int SystemNative_MSync(nint address, ulong length, int flags) => -1;
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MAdvise")]
-    internal static int SystemNative_MAdvise(nint address, ulong length, int advice) => -1;
+    // --------------- shared memory: none ---------------
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ShmOpen")]
     internal static nint SystemNative_ShmOpen(byte* name, int flags, int mode) => -1;

@@ -84,6 +84,36 @@ internal static partial class Interop
             POSIX_FADV_NOREUSE = 5,
         }
 
+        [Flags]
+        internal enum MemoryMappedProtections
+        {
+            PROT_NONE = 0x0,
+            PROT_READ = 0x1,
+            PROT_WRITE = 0x2,
+            PROT_EXEC = 0x4,
+        }
+
+        [Flags]
+        internal enum MemoryMappedFlags
+        {
+            MAP_SHARED = 0x01,
+            MAP_PRIVATE = 0x02,
+            MAP_ANONYMOUS = 0x10,
+        }
+
+        [Flags]
+        internal enum MemoryMappedSyncFlags
+        {
+            MS_ASYNC = 0x1,
+            MS_SYNC = 0x2,
+            MS_INVALIDATE = 0x10,
+        }
+
+        internal enum MemoryAdvice
+        {
+            MADV_DONTFORK = 1,
+        }
+
         internal enum NodeType
         {
             DT_UNKNOWN = 0,
