@@ -31,6 +31,8 @@ using Cosmos.Kernel.HAL.DriverKit.Engine;
 using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
 using Cosmos.Kernel.System.Diagnostics;
+using Cosmos.Kernel.System.FileSystem;
+using Cosmos.Kernel.System.FileSystem.Fat;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Storage;
@@ -49,8 +51,10 @@ namespace Cosmos.Kernel.Tests.Drivers;
 /// consumer, interrupt delivery in a synthetic dispatch, deferred work,
 /// periodic work, driver threads, teardown order and accounting, child
 /// nodes, a display published to the ring's display manager, and a block
-/// device published to the ring's storage manager. Every assertion reads
-/// <see cref="DriverDiagnostics"/>, the display manager, the storage manager or
+/// device published to the ring's storage manager, with the mounts a
+/// retracted disk takes along. Every assertion reads
+/// <see cref="DriverDiagnostics"/>, the display manager, the storage manager,
+/// the VFS mount table or
 /// the suite's own drivers and consumer, never the serial log. One node is published from
 /// the constructor, before the driver stage, to cover the boot path; the
 /// rest are published from the tests, which is the hot-plug path.
@@ -104,11 +108,17 @@ namespace Cosmos.Kernel.Tests.Drivers;
 /// </summary>
 public class Kernel : Sys.Kernel
 {
-    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 1 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
-    private const int ExpectedTestCount = 63;
+    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 3 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
+    private const int ExpectedTestCount = 65;
 
     /// <summary>Key of the node the constructor publishes, before the engine starts.</summary>
     private const string BootKey = "boot";
+
+    /// <summary>Name the block tests register the FAT driver under.</summary>
+    private const string BlockFileSystemName = "synthetic-fat";
+
+    /// <summary>Where the block tests mount the synthetic disk's partition.</summary>
+    private const string BlockMountPoint = "/synthetic";
 
     /// <summary>Firings the periodic test waits for.</summary>
     private const int PeriodicMinimumRuns = 3;
@@ -525,6 +535,8 @@ public class Kernel : Sys.Kernel
 
         // ==================== Block device ====================
         TR.Run("Publish_Block_ReachesStorageManager", TestPublishBlockReachesStorageManager);
+        TR.Run("Retract_Block_DetachesMountBeforeUnlisting", TestRetractBlockDetachesMountBeforeUnlisting);
+        TR.Run("Retract_Block_RefusesMountInProgress", TestRetractBlockRefusesMountInProgress);
 
         // ==================== Retract ====================
         TR.Run("Retract_DetachOrderAndAccounting", TestRetractDetachOrderAndAccounting);
@@ -1168,6 +1180,127 @@ public class Kernel : Sys.Kernel
         Assert.True(driver is not null && driver.ProbeCount == probesBefore + 1, "the block driver should have been probed once");
         Assert.True(driver is not null && driver.DetachCount == detachesBefore + 1, "the block driver should have been detached once");
         Assert.Equal(0, state.FlushCount, "nothing writes to the synthetic disk, so nothing flushes it");
+    }
+
+    // The storage manager detaches the mounts made on a disk before the
+    // disk leaves its lists: a reader that finds the disk gone must not
+    // find a filesystem still mounted from it. The manager's unregistered
+    // line carries the disk's name, so the probe on the name runs inside
+    // the teardown, on the kit worker, where a preempted worker once left
+    // the two tables apart for a test thread to see.
+    private static void TestRetractBlockDetachesMountBeforeUnlisting()
+    {
+        if (!TryPublishFormattedDisk(out DeviceNode node, out BlockState? state, out Partition? partition))
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+            return;
+        }
+
+        Assert.True(VfsManager.TryMount(BlockFileSystemName, partition, MountFlags.None, BlockMountPoint, out _), "mount of the synthetic disk's partition must succeed");
+
+        int unlistedReads = 0;
+        bool mountOutlived = false;
+        state.NameRead = () =>
+        {
+            if (!HoldsDevice(StorageManager.Devices, state))
+            {
+                unlistedReads++;
+                mountOutlived |= IsMounted(BlockMountPoint);
+            }
+        };
+
+        SyntheticBus.Retract(node);
+        SyntheticBus.WaitForQueuedJobs();
+        state.NameRead = null;
+
+        Assert.True(unlistedReads > 0, "the manager should read the disk's name once it left the list, or the probe saw nothing");
+        Assert.False(mountOutlived, "the mount outlived its disk");
+        Assert.False(IsMounted(BlockMountPoint), "the retracted disk's mount should be detached");
+        Assert.Equal(0, StorageManager.GetPartitions(state).Count, "the retracted disk's partition should be gone");
+    }
+
+    // A mount still being made when its disk goes must not outlive it
+    // either. The FAT driver reads the boot sector after the VFS found the
+    // partition registered and before it adds the mount: the probe on that
+    // read retracts the node and returns once the teardown is over, so the
+    // mount is finished against a disk the manager has dropped.
+    private static void TestRetractBlockRefusesMountInProgress()
+    {
+        if (!TryPublishFormattedDisk(out DeviceNode node, out BlockState? state, out Partition? partition))
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+            return;
+        }
+
+        bool retracted = false;
+        state.BlockRead = () =>
+        {
+            if (!retracted)
+            {
+                retracted = true;
+                SyntheticBus.Retract(node);
+                SyntheticBus.WaitForQueuedJobs();
+            }
+        };
+
+        bool mounted = VfsManager.TryMount(BlockFileSystemName, partition, MountFlags.None, BlockMountPoint, out _);
+        state.BlockRead = null;
+
+        Assert.True(retracted, "the mount should have read the disk, or the probe retracted nothing");
+        Assert.False(HoldsDevice(StorageManager.Devices, state), "the retracted disk should have left the manager's list");
+        Assert.False(mounted, "a mount finished after its disk left should be refused");
+        Assert.False(IsMounted(BlockMountPoint), "the mount outlived its disk");
+
+        // Nothing is left behind for the tests that follow, whatever failed.
+        if (IsMounted(BlockMountPoint))
+        {
+            _ = VfsManager.TryUnmount(BlockMountPoint);
+        }
+
+        if (!retracted)
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+        }
+    }
+
+    /// <summary>
+    /// Publishes the synthetic disk, formats it as one FAT volume with no
+    /// partition table and has the storage manager scan it again, so the
+    /// disk carries the one partition a mount needs.
+    /// </summary>
+    /// <param name="node">The published node, which the caller retracts.</param>
+    /// <param name="state">The disk, or null when the block driver did not bind it.</param>
+    /// <param name="partition">The disk's partition, or null when the scan did not find exactly one.</param>
+    /// <returns>True when the disk is registered with its one partition.</returns>
+    private static bool TryPublishFormattedDisk(out DeviceNode node, [NotNullWhen(true)] out BlockState? state, [NotNullWhen(true)] out Partition? partition)
+    {
+        partition = null;
+        node = SyntheticBus.Publish(BlockDriver.Key, []);
+        SyntheticBus.WaitForQueuedJobs();
+
+        state = node.Binding?.DriverState as BlockState;
+        Assert.NotNull(state, "the block driver should hold the node");
+        if (state is null)
+        {
+            return false;
+        }
+
+        Assert.True(new FatFileSystemType(state).TryFormat(string.Empty, null), "FAT format of the synthetic disk must succeed");
+        StorageManager.RescanPartitions(state);
+        _ = VfsManager.RegisterFileSystem(BlockFileSystemName, new FatFileSystemType());
+
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(state);
+        Assert.Equal(1, partitions.Count, "the formatted disk must carry exactly one whole-disk partition");
+        if (partitions.Count != 1)
+        {
+            return false;
+        }
+
+        partition = partitions[0];
+        return true;
     }
 
     // ==================== Retract ====================
@@ -3165,6 +3298,26 @@ public class Kernel : Sys.Kernel
         for (int i = 0; i < devices.Count; i++)
         {
             if (ReferenceEquals(devices[i], device))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the VFS holds a mount at <paramref name="mountPoint"/>. Walks
+    /// the table by index, so it allocates nothing: the name probe calls it
+    /// from inside the ring's teardown.
+    /// </summary>
+    /// <param name="mountPoint">The mount point looked for.</param>
+    private static bool IsMounted(string mountPoint)
+    {
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        for (int i = 0; i < mounts.Count; i++)
+        {
+            if (mounts[i].MountPoint == mountPoint)
             {
                 return true;
             }

@@ -1,5 +1,5 @@
 # Use the base image for .NET development
-FROM mcr.microsoft.com/devcontainers/dotnet:10.0-noble
+FROM mcr.microsoft.com/devcontainers/dotnet:11.0-resolute
 
 # Install clang, xorriso, and lld
 RUN apt-get update && apt-get install -y \
@@ -10,6 +10,6 @@ RUN apt-get update && apt-get install -y \
             gdb \
             gdb-multiarch \
             qemu-system-x86 \
-            qemu-system-aarch64 \
+            qemu-system-arm \
             qemu-utils \
             && apt-get clean

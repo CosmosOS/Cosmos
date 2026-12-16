@@ -3,48 +3,32 @@
 
 using System;
 using System.Runtime;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Cosmos.Kernel.Core.Bridge;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
-using Cosmos.Kernel.Core.Memory.Heap;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Runtime
 {
+#if NET11_0_OR_GREATER
     /// <summary>
-    /// Interface dispatch cell - used for cached interface method dispatch
+    /// The two words the compiler of .NET 11 reserves for an interface or generic
+    /// virtual call site (upstream <c>System.Runtime.DispatchCell</c>), zero until
+    /// the first call: the type of the object the site last resolved for and the
+    /// target resolved. <c>RhpInterfaceDispatch</c> jumps to <see cref="Code"/>
+    /// when the object has that type. The cell of .NET 10 is
+    /// <c>InterfaceDispatchCell</c>, in the build for net10.0.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
-    internal struct InterfaceDispatchCell
+    internal struct DispatchCell
     {
-        public nuint m_pStub;  // Pointer to dispatch stub function
-        public nuint m_pCache; // Cache pointer (interface type or cached MethodTable)
-
-        // Flags stored in low bits of m_pCache (from rhbinder.h)
-        public const int IDC_CachePointerMask = 0x3;
-        public const int IDC_CachePointerPointsAtCache = 0x0;
-        public const int IDC_CachePointerIsInterfacePointerOrMetadataToken = 0x1;
-        public const int IDC_CachePointerIsIndirectedInterfaceRelativePointer = 0x2;
-        public const int IDC_CachePointerIsInterfaceRelativePointer = 0x3;
-        // Small values with flags==0 are VTable byte offsets, not cache pointers (from rhbinder.h)
-        public const nuint IDC_MaxVTableOffsetPlusOne = 0x1000;
+        public nint MethodTable;
+        public nint Code;
     }
-
-    /// <summary>
-    /// Information about a dispatch cell
-    /// </summary>
-    [StructLayout(LayoutKind.Sequential)]
-    internal unsafe struct DispatchCellInfo
-    {
-        public DispatchCellType CellType;
-        public MethodTable* InterfaceType;
-        public ushort InterfaceSlot;
-        public byte HasCache;
-        public uint MetadataToken;
-        public uint VTableOffset;
-    }
+#endif
 
     /// <summary>
     /// An entry of the cache of resolved interface calls, as InterfaceDispatch.s
@@ -61,14 +45,7 @@ namespace Cosmos.Kernel.Core.Runtime
         public nuint Sequence;
     }
 
-    internal enum DispatchCellType : byte
-    {
-        InterfaceAndSlot = 0x0,
-        MetadataToken = 0x1,
-        VTableOffset = 0x2,
-    }
-
-    internal static unsafe class CachedInterfaceDispatch
+    internal static unsafe partial class CachedInterfaceDispatch
     {
         /// <summary>The cache's entries: 1 &lt;&lt; CacheBits, as InterfaceDispatch.s allocates them.</summary>
         private const int CacheBits = 12;
@@ -82,47 +59,76 @@ namespace Cosmos.Kernel.Core.Runtime
         /// <summary>Whether the platform's stub has a cache, once asked.</summary>
         private static bool s_cacheKnown;
 
+#if NET11_0_OR_GREATER
         /// <summary>
-        /// Main entry point for interface dispatch resolution.
-        /// Called from RhpInitialDynamicInterfaceDispatch to resolve interface method calls.
+        /// CoreLib's resolver of a dispatch cell (<c>Internal.Runtime.Dispatch.ResolveDispatch</c>,
+        /// the classlib's <c>ResolveDispatch</c> function upstream): it finds the module whose
+        /// interface or generic virtual cell region holds the cell and decodes the interface and
+        /// slot, or the generic method, from the module's cell info, and resolves a cell the type
+        /// loader made at runtime from the cell itself.
+        /// </summary>
+        [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveDispatch")]
+        private static extern IntPtr ResolveDispatch(
+            [UnsafeAccessorType("Internal.Runtime.Dispatch, System.Private.CoreLib")] object? dispatch,
+            object pObject,
+            [UnsafeAccessorType("System.Runtime.DispatchCell*, System.Private.CoreLib")] void* pCell);
+#endif
+
+        /// <summary>
+        /// Resolves an interface call the dispatch stub found in neither the cell nor the cache
+        /// (<c>RhpInterfaceDispatch</c> in .NET 11, <c>RhpInitialDynamicInterfaceDispatch</c> in
+        /// .NET 10), for the stub, which jumps to the target returned, and caches the target.
         /// </summary>
         [RuntimeExport("RhpCidResolve")]
-        internal static unsafe IntPtr RhpCidResolve(object pObject, IntPtr pCell)
+        internal static IntPtr RhpCidResolve(object pObject, IntPtr pCell)
         {
-            //Serial.WriteString("[CID] Start\n");
-
             if (pObject is null)
             {
                 Serial.WriteString("[CID] Null\n");
                 throw new NullReferenceException("Attempted to invoke interface method on null object");
             }
 
-            // Get cell info without calling any complex methods
-            RhpGetDispatchCellInfo(pCell, out DispatchCellInfo cellInfo);
-
-            /*
-            Serial.WriteString("[CID] Slot=");
-            Serial.WriteHex((ushort)cellInfo.InterfaceSlot);
-            Serial.WriteString("\n");
-            */
-
-            // Resolve the dispatch
-            IntPtr pTargetCode = RhResolveDispatchWorker(pObject, (void*)pCell, ref cellInfo);
-
+            MethodTable* pInstanceType = pObject.GetMethodTable();
+#if NET11_0_OR_GREATER
+            IntPtr pTargetCode = ResolveDispatch(null, pObject, (void*)pCell);
             if (pTargetCode != IntPtr.Zero)
             {
-                //Serial.WriteString("[CID] OK\n");
-                Remember(pCell, pObject.GetMethodTable(), pTargetCode);
+                UpdateDispatchCellCache(pCell, pInstanceType, pTargetCode);
                 return pTargetCode;
             }
+#else
+            IntPtr pTargetCode = ResolveNet10Cell(pObject, pCell);
+            if (pTargetCode != IntPtr.Zero)
+            {
+                Remember(pCell, pInstanceType, pTargetCode);
+                return pTargetCode;
+            }
+#endif
 
             Serial.WriteString("[CID] FAIL Cell=");
             Serial.WriteHex((ulong)pCell);
-            Serial.WriteString(" Slot=");
-            Serial.WriteHex(cellInfo.InterfaceSlot);
             Serial.WriteString("\n");
             throw new EntryPointNotFoundException("Could not find implementation for interface method");
         }
+
+#if NET11_0_OR_GREATER
+        /// <summary>
+        /// The target of a generic virtual method call, for the code the compiler of .NET 11 emits
+        /// at the call site, which calls it with the object and the site's dispatch cell and then
+        /// calls the target.
+        /// </summary>
+        [RuntimeExport("RhpDispatchResolve")]
+        internal static IntPtr RhpDispatchResolve(object pObject, IntPtr pCell)
+        {
+            if (pObject is null)
+            {
+                throw new NullReferenceException();
+            }
+
+            IntPtr pTargetCode = RhpSearchDispatchCellCache(pCell, pObject.GetMethodTable());
+            return pTargetCode != IntPtr.Zero ? pTargetCode : RhpCidResolve(pObject, pCell);
+        }
+#endif
 
         [RuntimeExport("RhpResolveInterfaceMethod")]
         internal static IntPtr RhpResolveInterfaceMethod(object pObject, IntPtr pCell)
@@ -148,15 +154,26 @@ namespace Cosmos.Kernel.Core.Runtime
             return pTargetCode;
         }
 
+#if NET11_0_OR_GREATER
+        /// <summary>
+        /// Upstream hands the runtime CoreLib's cache of resolved calls here (.NET 11), for its
+        /// dispatch stub to probe. The stubs of Cosmos probe the cache of InterfaceDispatch.s instead, which
+        /// <see cref="Remember"/> fills, so CoreLib's stays empty.
+        /// </summary>
+        [RuntimeExport("RhpRegisterDispatchCache")]
+        internal static void RhpRegisterDispatchCache(ref byte cache)
+        {
+        }
+#endif
+
         [RuntimeExport("RhResolveDispatch")]
         internal static IntPtr RhResolveDispatch(object pObject, MethodTable* interfaceType, ushort slot)
         {
-            DispatchCellInfo cellInfo = default;
-            cellInfo.CellType = DispatchCellType.InterfaceAndSlot;
-            cellInfo.InterfaceType = interfaceType;
-            cellInfo.InterfaceSlot = slot;
-
-            return RhResolveDispatchWorker(pObject, null, ref cellInfo);
+            return DispatchResolve.FindInterfaceMethodImplementationTarget(pObject.GetMethodTable(),
+                                                                          interfaceType,
+                                                                          slot,
+                                                                          flags: default,
+                                                                          ppGenericContext: null);
         }
 
         [RuntimeExport("RhResolveDispatchOnType")]
@@ -179,129 +196,24 @@ namespace Cosmos.Kernel.Core.Runtime
                                                                           ppGenericContext);
         }
 
-        private static unsafe IntPtr RhResolveDispatchWorker(object pObject, void* cell, ref DispatchCellInfo cellInfo)
-        {
-            // Type of object we're dispatching on.
-            MethodTable* pInstanceType = pObject.GetMethodTable();
-
-            if (cellInfo.CellType == DispatchCellType.InterfaceAndSlot)
-            {
-                IntPtr pTargetCode = DispatchResolve.FindInterfaceMethodImplementationTarget(pInstanceType,
-                                                                              cellInfo.InterfaceType,
-                                                                              cellInfo.InterfaceSlot,
-                                                                              flags: default,
-                                                                              ppGenericContext: null);
-                return pTargetCode;
-            }
-            else if (cellInfo.CellType == DispatchCellType.VTableOffset)
-            {
-                // Dereference VTable
-                return *(IntPtr*)(((byte*)pInstanceType) + cellInfo.VTableOffset);
-            }
-            else
-            {
-                // MetadataToken dispatch not supported in Cosmos
-                Serial.WriteString("[CID] BadCellType\n");
-                throw new NotSupportedException("Metadata token dispatch not supported");
-            }
-        }
-
-        /// <summary>
-        /// Get information about a dispatch cell
-        /// </summary>
-        private static unsafe void RhpGetDispatchCellInfo(IntPtr pCell, out DispatchCellInfo cellInfo)
-        {
-            cellInfo = default;
-
-            InterfaceDispatchCell* pDispatchCell = (InterfaceDispatchCell*)pCell;
-
-            // Extract the cache pointer and check flags
-            nuint cachePointer = pDispatchCell[0].m_pCache;
-
-            int flags = (int)(cachePointer & InterfaceDispatchCell.IDC_CachePointerMask);
-
-            // VTable offset fast-path (from rhbinder.h IDC_MaxVTableOffsetPlusOne):
-            // A small m_pCache value with flags==0 encodes a VTable byte offset directly,
-            // not a pointer to a cache structure.
-            if (cachePointer < InterfaceDispatchCell.IDC_MaxVTableOffsetPlusOne &&
-                flags == InterfaceDispatchCell.IDC_CachePointerPointsAtCache)
-            {
-                cellInfo.CellType = DispatchCellType.VTableOffset;
-                cellInfo.VTableOffset = (uint)cachePointer;
-                return;
-            }
-
-            // Find the slot number - walk forward to find terminating cell (m_pStub == 0)
-            InterfaceDispatchCell* currentCell = pDispatchCell;
-            while (currentCell->m_pStub != 0)
-            {
-                currentCell++;
-            }
-            nuint cachePointerValueFlags = currentCell->m_pCache;
-
-            // Extract cell type and slot from terminating cell
-            DispatchCellType cellType = (DispatchCellType)(cachePointerValueFlags >> 16);
-            ushort interfaceSlot = (ushort)(cachePointerValueFlags & 0xFFFF);
-
-            cellInfo.CellType = cellType;
-            cellInfo.InterfaceSlot = interfaceSlot;
-
-            if (flags == InterfaceDispatchCell.IDC_CachePointerIsInterfacePointerOrMetadataToken)
-            {
-                // Cell contains interface type pointer (direct)
-                cellInfo.InterfaceType = (MethodTable*)(cachePointer & ~(nuint)InterfaceDispatchCell.IDC_CachePointerMask);
-                cellInfo.HasCache = 0;
-            }
-            else if (flags == InterfaceDispatchCell.IDC_CachePointerPointsAtCache)
-            {
-                // Cell has been cached - contains MethodTable pointer (direct)
-                cellInfo.InterfaceType = (MethodTable*)(cachePointer & ~(nuint)InterfaceDispatchCell.IDC_CachePointerMask);
-                cellInfo.HasCache = 1;
-            }
-            else if (flags == InterfaceDispatchCell.IDC_CachePointerIsInterfaceRelativePointer ||
-                     flags == InterfaceDispatchCell.IDC_CachePointerIsIndirectedInterfaceRelativePointer)
-            {
-                // Calculate address of m_pCache field (8 bytes after cell start)
-                nuint cacheFieldAddress = (nuint)pCell + 8;
-
-                // Cast cachePointer to signed int32 BEFORE masking, then add to field address
-                int signedOffset = (int)cachePointer;
-                nuint interfacePointerValue = cacheFieldAddress + (nuint)(nint)signedOffset;
-
-                // NOW mask off the low bits
-                interfacePointerValue &= ~(nuint)InterfaceDispatchCell.IDC_CachePointerMask;
-
-                // Check which subcase: direct (0x3) or indirected (0x2)
-                MethodTable* actualInterfaceType;
-                if (flags == InterfaceDispatchCell.IDC_CachePointerIsInterfaceRelativePointer)
-                {
-                    // 0x3: The calculated address IS the MethodTable (direct)
-                    actualInterfaceType = (MethodTable*)interfacePointerValue;
-                }
-                else
-                {
-                    // 0x2: The calculated address points to the MethodTable (indirected)
-                    actualInterfaceType = *(MethodTable**)interfacePointerValue;
-                }
-
-                cellInfo.InterfaceType = actualInterfaceType;
-                cellInfo.HasCache = 0;
-            }
-            else
-            {
-                // Unknown format - should not happen
-                cellInfo.InterfaceType = (MethodTable*)(cachePointer & ~(nuint)InterfaceDispatchCell.IDC_CachePointerMask);
-                cellInfo.HasCache = 0;
-            }
-        }
-
         /// <summary>
         /// The target cached for a call through <paramref name="pCell"/> on an
-        /// object of type <paramref name="pInstanceType"/>, as the dispatch stub
-        /// looks it up; zero when none is.
+        /// object of type <paramref name="pInstanceType"/>: the cell's own when it
+        /// resolved for that type (.NET 11), else the cache's entry, as the dispatch
+        /// stub looks it up; zero when none is.
         /// </summary>
         private static IntPtr RhpSearchDispatchCellCache(IntPtr pCell, MethodTable* pInstanceType)
         {
+#if NET11_0_OR_GREATER
+            // The cell's target is written before its type (UpdateDispatchCellCache), so a
+            // matching type read first means the target is there.
+            DispatchCell* cell = (DispatchCell*)pCell;
+            if (Volatile.Read(ref cell->MethodTable) == (nint)pInstanceType)
+            {
+                return cell->Code;
+            }
+#endif
+
             DispatchCacheEntry* entry = EntryFor(pCell, pInstanceType);
             if (entry == null)
             {
@@ -318,6 +230,32 @@ namespace Cosmos.Kernel.Core.Runtime
             return Volatile.Read(ref entry->Sequence) == sequence ? (IntPtr)target : IntPtr.Zero;
         }
 
+#if NET11_0_OR_GREATER
+        /// <summary>
+        /// Caches the target resolved for a call through <paramref name="pCell"/> on an object of
+        /// type <paramref name="pInstanceType"/>: in the cell itself the first time, where the
+        /// stub compares the type and jumps, and in the cache of resolved calls once the cell holds
+        /// another type (the site is polymorphic).
+        /// </summary>
+        /// <remarks>
+        /// The cell's target is claimed with a compare-exchange from zero and its type written
+        /// after it, so a stub that reads the type sees the target written. A cell is never
+        /// reset: its type and target stay those of the first call.
+        /// </remarks>
+        private static void UpdateDispatchCellCache(IntPtr pCell, MethodTable* pInstanceType, IntPtr pTargetCode)
+        {
+            DispatchCell* cell = (DispatchCell*)pCell;
+            if (Interlocked.CompareExchange(ref cell->Code, pTargetCode, 0) == 0)
+            {
+                Volatile.Write(ref cell->MethodTable, (nint)pInstanceType);
+            }
+            else
+            {
+                Remember(pCell, pInstanceType, pTargetCode);
+            }
+        }
+#endif
+
         /// <summary>
         /// Caches the target resolved for a call through <paramref name="cell"/>
         /// on an object of type <paramref name="type"/>, in place of whatever
@@ -327,12 +265,17 @@ namespace Cosmos.Kernel.Core.Runtime
         /// </summary>
         /// <remarks>
         /// A cell's target only depends on the type: the dispatch cells of the
-        /// image, and the ones <see cref="RhNewInterfaceDispatchCell"/> makes for
-        /// the type loader, live as long as the kernel. The entry is written with
-        /// interrupts off, so that no thread reads it half-written (Cosmos runs
-        /// on one CPU), and its sequence changes: a stub that read part of it
-        /// before the thread writing it took the CPU sees the change, and
-        /// resolves the call.
+        /// image, and the ones the type loader makes for its generic
+        /// dictionaries, live as long as the kernel. The entry is a seqlock:
+        /// its sequence is odd while it is written, and a stub that read part of
+        /// it before or during a write sees the change and resolves the call.
+        /// The writer claims the entry by moving the sequence from even to odd
+        /// with a compare-exchange, so a second writer (another CPU resolving a
+        /// call that hashes to the same entry) backs off instead of interleaving
+        /// its stores with the first; the call it resolved is served from the
+        /// return value, and the next one resolves again. Interrupts stay off
+        /// meanwhile so a tick cannot leave the entry odd, unusable, for a
+        /// quantum.
         /// </remarks>
         private static void Remember(IntPtr cell, MethodTable* type, IntPtr target)
         {
@@ -343,12 +286,16 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             InternalCpu.InterruptScope scope = InternalCpu.DisableInterruptsScope();
-            nuint sequence = entry->Sequence;
-            Volatile.Write(ref entry->Sequence, sequence + 1);
-            entry->Cell = (nuint)cell;
-            entry->Type = type;
-            entry->Target = (nuint)target;
-            Volatile.Write(ref entry->Sequence, sequence + 2);
+            nuint sequence = Volatile.Read(ref entry->Sequence);
+            if ((sequence & 1) == 0 &&
+                Interlocked.CompareExchange(ref entry->Sequence, sequence + 1, sequence) == sequence)
+            {
+                entry->Cell = (nuint)cell;
+                entry->Type = type;
+                entry->Target = (nuint)target;
+                Volatile.Write(ref entry->Sequence, sequence + 2);
+            }
+
             scope.Dispose();
         }
 
@@ -368,38 +315,6 @@ namespace Cosmos.Kernel.Core.Runtime
 
             ulong hash = unchecked(((ulong)(nuint)cell ^ (ulong)type) * HashMultiplier) >> (64 - CacheBits);
             return s_cache + (nint)hash;
-        }
-
-        /// <summary>
-        /// Create a new interface dispatch cell. The type loader asks for one per interface call
-        /// in the generic dictionaries it builds at runtime (a shared generic method or type
-        /// instantiated over types the compiler did not see, as a generic virtual method can be);
-        /// shared code then calls through the cell's stub.
-        /// </summary>
-        [RuntimeExport("RhNewInterfaceDispatchCell")]
-        internal static IntPtr RhNewInterfaceDispatchCell(MethodTable* pInterface, int slotNumber)
-        {
-            // Allocate two cells (8 bytes * 2 = 16 bytes on 32-bit, 16 bytes * 2 = 32 bytes on 64-bit)
-            InterfaceDispatchCell* pCell = (InterfaceDispatchCell*)
-                SmallHeap.Alloc((uint)(sizeof(InterfaceDispatchCell) * 2));
-
-            if (pCell == null)
-            {
-                return IntPtr.Zero;
-            }
-
-            // Initialize the dispatch cell
-            // Cell[0].m_pStub is the stub a call through the cell jumps to: it resolves the target
-            // with RhpCidResolve. (A null stub sends the call to address 0.)
-            // Cell[0].m_pCache contains the interface type pointer with flag bit set
-            pCell[0].m_pStub = InterfaceDispatchNative.GetInitialDynamicInterfaceDispatch();
-            pCell[0].m_pCache = ((nuint)pInterface) | InterfaceDispatchCell.IDC_CachePointerIsInterfacePointerOrMetadataToken;
-
-            // Cell[1] contains slot number
-            pCell[1].m_pStub = 0;
-            pCell[1].m_pCache = (nuint)slotNumber;
-
-            return (IntPtr)pCell;
         }
     }
 }

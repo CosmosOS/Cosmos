@@ -3,8 +3,12 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <RootNamespace>Cosmos.Build.Analyzer.Patcher</RootNamespace>
     <OutputType>Library</OutputType>
-    <!-- Avoid ID conflicts with the package project. -->
+    <!-- Avoid ID conflicts with the package project. The id only names this project in the
+         restore graph: the assembly ships inside Cosmos.Build.Analyzer.Patcher and is never
+         packed on its own, because NuGet's HTTP cache keeps a package whose id starts with
+         an underscore in the file of the package named without it. -->
     <PackageId>_Cosmos.Build.Analyzer.Patcher</PackageId>
+    <IsPackable>false</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
   </PropertyGroup>
   <ItemGroup>

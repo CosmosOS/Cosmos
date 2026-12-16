@@ -1,0 +1,4 @@
+# Generated Brotli tables: one value per element, many per line, as
+# generate.py writes them.
+[*.cs]
+dotnet_diagnostic.IDE0055.severity = none

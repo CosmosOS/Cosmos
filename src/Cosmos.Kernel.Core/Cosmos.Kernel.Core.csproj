@@ -49,6 +49,9 @@
     <Compile Include="$(AotCommonPath)..\..\System.Private.StackTraceMetadata\src\Internal\StackTraceMetadata\MethodNameFormatter.cs">
       <Link>System.Private.StackTraceMetadata\Internal\StackTraceMetadata\MethodNameFormatter.cs</Link>
     </Compile>
+    <Compile Include="$(ToolCommonPath)..\..\..\libraries\Common\src\Internal\VersionResilientHashCode.cs">
+      <Link>Runtime\Internal\VersionResilientHashCode.cs</Link>
+    </Compile>
     <Compile Include="$(ToolCommonPath)Internal\Runtime\MetadataBlob.cs">
       <Link>Runtime\Internal\Runtime\MetadataBlob.cs</Link>
     </Compile>
@@ -128,6 +131,14 @@
     <!-- White-box CSPRNG suite: known-answer tests of the BLAKE2s and ChaCha20
          primitives, and which entropy source seeded KernelRandom. -->
     <InternalsVisibleTo Include="Cosmos.Kernel.Tests.Random" />
+    <!-- The power suite brings uACPI's namespace up without powering off
+         (AcpiPmNative.LoadNamespace): its Shutdown cell cannot tell ACPI S5
+         from the emulator port fallback. -->
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.Power" />
+    <!-- The ISO 9660 suite reads its fixture images, embedded in the test
+         kernel, through ResourceManager. -->
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.Iso9660" />
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.System" />
   </ItemGroup>
 
   <ItemGroup>

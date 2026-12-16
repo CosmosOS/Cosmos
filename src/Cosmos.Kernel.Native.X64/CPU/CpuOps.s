@@ -6,9 +6,11 @@
 .global _native_cpu_enable_interrupts
 .global _native_cpu_save_irq_and_disable
 .global _native_cpu_restore_irq
+.global _native_cpu_read_irq_flags
 .global _native_cpu_read_cr3
 .global _native_cpu_invlpg
 .global _native_cpu_rdmsr
+.global X86Base_CpuId
 .global RhCpuIdEx
 
 .text
@@ -41,6 +43,13 @@ _native_cpu_restore_irq:
     popfq
     ret
 
+// Read RFLAGS without changing it: the interrupt state, with no window closed.
+// Returns: RFLAGS in RAX.
+_native_cpu_read_irq_flags:
+    pushfq
+    pop     rax
+    ret
+
 // Read Time Stamp Counter
 // Returns: 64-bit TSC value in RAX
 _native_cpu_rdtsc:
@@ -69,10 +78,12 @@ _native_cpu_rdmsr:
     or      rax, rdx        // Combine into RAX (return value)
     ret
 
-// NativeAOT runtime helper backing System.Runtime.Intrinsics.X86.X86Base.CpuId.
-// void RhCpuIdEx(int* cpuInfo /*RDI*/, int functionId /*ESI*/, int subFunctionId /*EDX*/)
+// The helper behind System.Runtime.Intrinsics.X86.X86Base.CpuId: the QCall
+// X86Base_CpuId of .NET 11, RhCpuIdEx in .NET 10.
+// void X86Base_CpuId(int* cpuInfo /*RDI*/, int functionId /*ESI*/, int subFunctionId /*EDX*/)
 // Mirrors dotnet/runtime nativeaot amd64 MiscStubs; RBX is callee-saved and
 // clobbered by CPUID, so preserve it.
+X86Base_CpuId:
 RhCpuIdEx:
     push    rbx
     mov     r8, rdi         // cpuInfo out pointer (CPUID clobbers all four regs)

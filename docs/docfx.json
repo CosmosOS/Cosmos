@@ -20,7 +20,7 @@
       {
         "src": ".",
         "files": [ "**/*.md", "**/*.yml" ],
-        "exclude": [ "_site/**" ]
+        "exclude": [ "_site/**", "fr/**", "zh/**" ]
       }
     ],
     "resource": [
@@ -32,11 +32,13 @@
     "output": "_site",
     "template": [ "default", "modern", "templates/custom" ],
     "globalMetadata": {
-      "_appName": "Cosmos Gen 3",
+      "_appName": "Cosmos",
       "_appTitle": "Cosmos Gen 3",
       "_appLogoPath": "images/logo.png",
       "_appFaviconPath": "images/favicon.ico",
       "_enableSearch": true,
+      "_disableAffix": true,
+      "_lang": "en",
       "pdf": false
     }
   }

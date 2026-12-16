@@ -1,6 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
+using System.Drawing;
+using System.Text;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.HAL.Boot;
@@ -49,6 +51,14 @@ public abstract class ConsoleSession
     private int _closed;
 
     /// <summary>
+    /// What is left of the line <see cref="ReadChar"/> started on, its new
+    /// line included: handed out a character at a time until it is empty.
+    /// The session's, not the reader's, so a line entered on one session is
+    /// never handed to a thread reading another.
+    /// </summary>
+    private readonly StringBuilder _pendingLine = new();
+
+    /// <summary>
     /// The session's number, from 1: its slot in the session table, and the
     /// function key that shows it with Alt. Zero until the session is
     /// registered.
@@ -82,40 +92,86 @@ public abstract class ConsoleSession
     /// <summary>The grid the session draws into, shown while the session is active.</summary>
     internal KernelConsole Screen { get; }
 
-    /// <summary>The text colour a program set, or null while the colours are the defaults.</summary>
+    /// <summary>The text colour a program set, or null while the colours are the defaults. One of the sixteen console colours: the nearest one when the program set a colour outside them, which <see cref="ExplicitForegroundColor"/> holds.</summary>
     protected ConsoleColor? ExplicitForeground { get; private set; }
 
-    /// <summary>The background colour a program set, or null while the colours are the defaults.</summary>
+    /// <summary>The background colour a program set, or null while the colours are the defaults. One of the sixteen console colours: the nearest one when the program set a colour outside them, which <see cref="ExplicitBackgroundColor"/> holds.</summary>
     protected ConsoleColor? ExplicitBackground { get; private set; }
+
+    /// <summary>The exact text colour a program set, by value, or null while the colours are the defaults.</summary>
+    protected Color? ExplicitForegroundColor { get; private set; }
+
+    /// <summary>The exact background colour a program set, by value, or null while the colours are the defaults.</summary>
+    protected Color? ExplicitBackgroundColor { get; private set; }
 
     /// <summary>What a reader blocks on: signaled for every key queued, when the session closes, and by whatever else brings input, such as a remote session's connection.</summary>
     private protected InterruptEvent InputSignal { get; } = new();
 
-    /// <summary>The text colour; white until set.</summary>
+    /// <summary>The text colour as a console colour; white until set, and the nearest console colour once <see cref="ExactForegroundColor"/> was set to a colour outside the sixteen.</summary>
+    /// <exception cref="ArgumentException">The value set is not one of the sixteen console colours.</exception>
     internal ConsoleColor ForegroundColor
     {
         get => ExplicitForeground ?? ConsoleColor.White;
         set
         {
+            ThrowIfUndefined(value);
             using (InternalCpu.DisableInterruptsScope())
             {
                 Screen.SetForegroundColor(value);
                 ExplicitForeground = value;
+                ExplicitForegroundColor = Screen.ForegroundColor;
                 OnColorsChanged();
             }
         }
     }
 
-    /// <summary>The background colour; black until set.</summary>
+    /// <summary>The background colour as a console colour; black until set, and the nearest console colour once <see cref="ExactBackgroundColor"/> was set to a colour outside the sixteen.</summary>
+    /// <exception cref="ArgumentException">The value set is not one of the sixteen console colours.</exception>
     internal ConsoleColor BackgroundColor
     {
         get => ExplicitBackground ?? ConsoleColor.Black;
         set
         {
+            ThrowIfUndefined(value);
             using (InternalCpu.DisableInterruptsScope())
             {
                 Screen.SetBackgroundColor(value);
                 ExplicitBackground = value;
+                ExplicitBackgroundColor = Screen.BackgroundColor;
+                OnColorsChanged();
+            }
+        }
+    }
+
+    /// <summary>The exact text colour, by value. Setting it also sets <see cref="ForegroundColor"/> to the nearest console colour, in the one change <see cref="OnColorsChanged"/> reports.</summary>
+    internal Color ExactForegroundColor
+    {
+        get => Screen.ForegroundColor;
+        set
+        {
+            ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
+            using (InternalCpu.DisableInterruptsScope())
+            {
+                Screen.ForegroundColor = value;
+                ExplicitForeground = nearest;
+                ExplicitForegroundColor = Screen.ForegroundColor;
+                OnColorsChanged();
+            }
+        }
+    }
+
+    /// <summary>The exact background colour, by value. Setting it also sets <see cref="BackgroundColor"/> to the nearest console colour, in the one change <see cref="OnColorsChanged"/> reports.</summary>
+    internal Color ExactBackgroundColor
+    {
+        get => Screen.BackgroundColor;
+        set
+        {
+            ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
+            using (InternalCpu.DisableInterruptsScope())
+            {
+                Screen.BackgroundColor = value;
+                ExplicitBackground = nearest;
+                ExplicitBackgroundColor = Screen.BackgroundColor;
                 OnColorsChanged();
             }
         }
@@ -142,14 +198,20 @@ public abstract class ConsoleSession
     }
 
     /// <summary>
-    /// Whether a key is waiting. True as well once the session is closed, so
-    /// a loop that polls for a key goes on to read it and learns that the
-    /// input ended.
+    /// Whether a key is waiting: one queued, or the rest of a line
+    /// <see cref="ReadChar"/> started on. True as well once the session is
+    /// closed, so a loop that polls for a key goes on to read it and learns
+    /// that the input ended.
     /// </summary>
     internal bool KeyAvailable
     {
         get
         {
+            if (_pendingLine.Length > 0)
+            {
+                return true;
+            }
+
             PollInput();
             using (InternalCpu.DisableInterruptsScope())
             {
@@ -243,6 +305,8 @@ public abstract class ConsoleSession
             Screen.ResetColors();
             ExplicitForeground = null;
             ExplicitBackground = null;
+            ExplicitForegroundColor = null;
+            ExplicitBackgroundColor = null;
             OnColorsChanged();
         }
     }
@@ -351,7 +415,97 @@ public abstract class ConsoleSession
 
     /// <summary>Waits for the next key.</summary>
     /// <exception cref="EndOfStreamException">The session was closed.</exception>
-    internal KeyEvent ReadKey() => WaitForKey() ?? throw new EndOfStreamException($"The console session {Name} was closed.");
+    internal KeyEvent ReadKey() => ReadKey(out _);
+
+    /// <summary>
+    /// Waits for the next key. The rest of a line <see cref="ReadChar"/>
+    /// started on comes first, a character per key, as .NET's console reader
+    /// hands the keys of a line it read ahead to <c>ReadKey</c>.
+    /// </summary>
+    /// <param name="echoed">Whether the key was echoed already, by the line editor that read its line.</param>
+    /// <exception cref="EndOfStreamException">The session was closed.</exception>
+    internal KeyEvent ReadKey(out bool echoed)
+    {
+        if (_pendingLine.Length > 0)
+        {
+            char value = _pendingLine[0];
+            _pendingLine.Remove(0, 1);
+            echoed = true;
+            return value == '\n'
+                ? new KeyEvent('\0', Key.Enter, shift: false, alt: false, control: false, KeyEvent.KeyEventType.Make)
+                : new KeyEvent(value, Key.NoName, shift: false, alt: false, control: false, KeyEvent.KeyEventType.Make);
+        }
+
+        echoed = false;
+        return WaitForKey() ?? throw new EndOfStreamException($"The console session {Name} was closed.");
+    }
+
+    /// <summary>
+    /// Reads the next character the way .NET's console reader does: a whole
+    /// line is read through the line editor, echoed and editable until
+    /// Enter, then handed out one character at a time, the Enter that ended
+    /// it as <c>'\n'</c>. Waits for a line when none is pending. The thread
+    /// bound to the session calls this, through <see cref="Console.Read"/>.
+    /// </summary>
+    /// <returns>The character, or -1 once the session is closed.</returns>
+    internal int ReadChar()
+    {
+        if (!FillPendingLine())
+        {
+            return -1;
+        }
+
+        char value = _pendingLine[0];
+        _pendingLine.Remove(0, 1);
+        return value;
+    }
+
+    /// <summary>
+    /// Looks at the next character without taking it, waiting for a line
+    /// when none is pending, as .NET's console reader does.
+    /// </summary>
+    /// <returns>The character, or -1 once the session is closed.</returns>
+    internal int PeekChar()
+    {
+        return FillPendingLine() ? _pendingLine[0] : -1;
+    }
+
+    /// <summary>
+    /// Reads a line: the rest of the one <see cref="ReadChar"/> started on,
+    /// or the next one entered through the line editor.
+    /// </summary>
+    /// <returns>The line without its terminator, or null once the session is closed.</returns>
+    internal string? ReadLine()
+    {
+        if (_pendingLine.Length > 0)
+        {
+            string rest = _pendingLine.ToString(0, _pendingLine.Length - 1);
+            _pendingLine.Clear();
+            return rest;
+        }
+
+        return LineEditor.ReadLine(this);
+    }
+
+    /// <summary>Makes sure a character is pending, reading the next line when none is.</summary>
+    /// <returns>False once the session is closed.</returns>
+    private bool FillPendingLine()
+    {
+        if (_pendingLine.Length > 0)
+        {
+            return true;
+        }
+
+        string? line = LineEditor.ReadLine(this);
+        if (line is null)
+        {
+            return false;
+        }
+
+        _pendingLine.Append(line);
+        _pendingLine.Append('\n');
+        return true;
+    }
 
     /// <summary>
     /// Resizes the screen, keeping the cells that fit: a remote session
@@ -400,7 +554,7 @@ public abstract class ConsoleSession
     {
     }
 
-    /// <summary>The colours changed; <see cref="ExplicitForeground"/> and <see cref="ExplicitBackground"/> hold them. Runs with interrupts masked.</summary>
+    /// <summary>The colours changed; <see cref="ExplicitForeground"/> and <see cref="ExplicitBackground"/> hold them as console colours, <see cref="ExplicitForegroundColor"/> and <see cref="ExplicitBackgroundColor"/> exactly. Runs with interrupts masked.</summary>
     protected virtual void OnColorsChanged()
     {
     }
@@ -422,6 +576,15 @@ public abstract class ConsoleSession
 
         KernelConsole console = KernelConsole.Default;
         return new KernelConsole(console.Canvas, console.Font, cols, rows);
+    }
+
+    /// <summary>Rejects a value outside the sixteen console colours, as .NET's console does.</summary>
+    private static void ThrowIfUndefined(ConsoleColor value)
+    {
+        if (((int)value & ~0xF) != 0)
+        {
+            throw new ArgumentException("The ConsoleColor enum value was not defined on that enum. Please use a defined color from the enum.", nameof(value));
+        }
     }
 
     /// <summary>Writes one character. The caller masks interrupts.</summary>
@@ -460,7 +623,7 @@ public abstract class ConsoleSession
             ? SchedulerManager.CurrentCpuState?.CurrentThread
             : null;
 
-        if (current is null || (current.Flags & SchedulerThreadFlags.IdleThread) != 0)
+        if (current is null || current.IsIdle)
         {
             PlatformHAL.CpuOps?.Halt();
         }

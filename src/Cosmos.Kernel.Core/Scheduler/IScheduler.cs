@@ -99,7 +99,11 @@ public interface IScheduler
     /// expiry, so it arrives both from thread context with interrupts masked
     /// and from interrupt context, either the timer tick waking a sleeper or
     /// a device ISR signalling a waiter. It is the hook most likely to fire
-    /// twice for one thread, so guard against inserting it twice.
+    /// twice for one thread, so guard against inserting it twice. The manager
+    /// calls it before it marks the thread Ready, so
+    /// <see cref="SchedulerThread.State"/> still tells a wake (Blocked or
+    /// Sleeping) from a first start (Created) and from the Ready threads a
+    /// policy swap hands over.
     /// </summary>
     /// <param name="cpuState">CPU the thread is queued on.</param>
     /// <param name="thread">Thread becoming runnable.</param>
@@ -240,9 +244,11 @@ public interface IScheduler
     // ========== Diagnostics ==========
 
     /// <summary>
-    /// Report how many threads are waiting in the run structure. Read-only
-    /// introspection for the <c>SchedulerDiagnostics</c> facade, called from thread
-    /// context with no guard, so guard it yourself with
+    /// Report how many threads are waiting in the run structure, without
+    /// changing it. <c>Thread.Yield</c> switches only when it is not 0, so a
+    /// count that stays 0 while threads are queued turns every yield into a
+    /// plain return; the <c>SchedulerDiagnostics</c> facade reads it too. Both
+    /// call it from thread context with no guard, so guard it yourself with
     /// <see cref="SchedulerManager.MaskInterrupts"/> if a concurrent tick
     /// could be mutating the structure underneath it. Masking inside the hook
     /// makes one call atomic and no more: a caller that counts and then reads

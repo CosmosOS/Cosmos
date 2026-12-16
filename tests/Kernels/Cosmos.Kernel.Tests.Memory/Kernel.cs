@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.TestRunner.Framework;
 using Sys = Cosmos.Kernel.System;
@@ -12,7 +13,7 @@ namespace Cosmos.Kernel.Tests.Memory;
 public unsafe class Kernel : Sys.Kernel
 {
     /// <summary>Number of test cases registered with the TestRunner in BeforeRun.</summary>
-    private const int ExpectedTestCount = 71;
+    private const int ExpectedTestCount = 78;
 
     /// <summary>Expected argv length: argv[0] ("cosmos") plus the 3 args passed by limine.conf.</summary>
     private const int ExpectedArgvLength = 4;
@@ -62,6 +63,15 @@ public unsafe class Kernel : Sys.Kernel
     /// <summary>Large SIMD test length with an 8-byte unaligned tail.</summary>
     private const int CopyLength264Bytes = 264;
 
+    /// <summary>MemCmp test length: one 8-byte block plus a 5-byte tail.</summary>
+    private const int CompareLength13Bytes = 13;
+
+    /// <summary>Index of the byte the MemCmp tail test changes: the last one, past every whole 4- and 8-byte word.</summary>
+    private const int CompareTailIndex = 12;
+
+    /// <summary>Index of the first differing byte in the MemCmp sign test, inside the 8-byte block.</summary>
+    private const int CompareFirstDiffIndex = 2;
+
     /// <summary>Mask that truncates an index to a byte value when building fill patterns.</summary>
     private const int ByteValueMask = 0xFF;
 
@@ -105,6 +115,12 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("Boxing_Enum", TestBoxingEnum);
         TR.Run("Boxing_ValueTuple", TestBoxingValueTuple);
         TR.Run("Boxing_NullInterface", TestBoxingNullInterface);
+
+        // Struct equality: ValueType.Equals/GetHashCode, byte-wise or field by
+        // field through the ILC-injected __GetFieldHelper and RhBoxAny (#3362)
+        TR.Run("StructEquals_BitwiseFields", TestStructEqualsBitwiseFields);
+        TR.Run("StructEquals_RecordStructReferenceField", TestRecordStructEqualsReferenceField);
+        TR.Run("StructEquals_ReferenceField", TestStructEqualsReferenceField);
 
         // Memory Allocation Tests
         TR.Run("Memory_CharArray", TestCharArrayAllocation);
@@ -162,6 +178,9 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("MemCopy_0Bytes", TestMemCopy0Bytes);
         TR.Run("MemCopy_1Byte", TestMemCopy1Byte);
         TR.Run("MemMove_Overlap_DestBeforeSrc", TestMemMoveOverlapDestBeforeSrc);
+        TR.Run("MemCmp_EqualBuffers", TestMemCmpEqualBuffers);
+        TR.Run("MemCmp_DifferenceInTail", TestMemCmpDifferenceInTail);
+        TR.Run("MemCmp_SignFollowsFirstUnsignedByte", TestMemCmpSignFollowsFirstUnsignedByte);
 
         // Per-thread allocation accounting (TLAB)
         TR.Run("Memory_ThreadAllocBytesPositive", TestThreadAllocBytesPositive);
@@ -185,6 +204,9 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("V2P_HhdmAlias_Translates", TestV2PHhdmAliasTranslates);
         TR.Run("V2P_PhysicalValue_PassesThrough", TestV2PPhysicalPassesThrough);
         TR.Run("V2P_KernelImageAddress_Rejected", TestV2PKernelImageRejected);
+
+        // The per-type page counts the live-debug snapshot reads from the timer tick.
+        TR.Run("PageAllocator_PageCounts_MatchTheRat", TestPageCountsMatchTheRat);
 
         TR.Finish();
     }
@@ -307,6 +329,68 @@ public unsafe class Kernel : Sys.Kernel
         IComparable comparable = null;
         object boxed = comparable;
         Assert.True(boxed == null, "Boxing: null interface is null object");
+    }
+
+    // ==================== Struct Equality Tests ====================
+    // ValueType.Equals compares a struct without GC references byte by byte.
+    // A struct with a reference field gets an ILC-injected __GetFieldHelper
+    // override and is compared field by field: CoreLib boxes each field
+    // through RhBoxAny, which for a reference-typed field must return the
+    // reference stored in the field, not the field's address (CosmosOS/Cosmos#3362).
+
+    private static void TestStructEqualsBitwiseFields()
+    {
+        TestPoint a = new TestPoint { X = 10, Y = 20 };
+        TestPoint same = new TestPoint { X = 10, Y = 20 };
+        TestPoint other = new TestPoint { X = 10, Y = 21 };
+
+        Assert.True(a.Equals(same), "StructEquals: bitwise struct equals the same values");
+        Assert.False(a.Equals(other), "StructEquals: bitwise struct differs on one field");
+        Assert.False(a.Equals(null), "StructEquals: bitwise struct never equals null");
+        Assert.True(a.GetHashCode() == same.GetHashCode(), "StructEquals: bitwise struct hash codes agree");
+        Assert.True(EqualityComparer<TestPoint>.Default.Equals(a, same), "StructEquals: EqualityComparer<T>.Default on a bitwise struct");
+    }
+
+    private static void TestRecordStructEqualsReferenceField()
+    {
+        // A record struct implements IEquatable<T> itself and compares its
+        // fields through EqualityComparer<TField>.Default, never through
+        // ValueType.Equals: it works whatever RhBoxAny does.
+        TestTaggedRecord a = new TestTaggedRecord(20, new string('t', 3));
+        TestTaggedRecord same = new TestTaggedRecord(20, "ttt");
+        TestTaggedRecord otherTag = new TestTaggedRecord(20, "other");
+
+        Assert.True(a.Equals(same), "StructEquals: record struct equals the same values");
+        Assert.True(a == same, "StructEquals: record struct == on the same values");
+        Assert.True(a != otherTag, "StructEquals: record struct != on another tag");
+        Assert.True(a.Equals((object)same), "StructEquals: record struct Equals(object)");
+        Assert.False(a.Equals(default(TestTaggedRecord)), "StructEquals: record struct vs default");
+        Assert.True(EqualityComparer<TestTaggedRecord>.Default.Equals(a, same), "StructEquals: EqualityComparer<T>.Default on a record struct");
+        Assert.True(a.GetHashCode() == same.GetHashCode(), "StructEquals: record struct hash codes agree");
+    }
+
+    private static void TestStructEqualsReferenceField()
+    {
+        // The issue's shape: a plain struct with an int and a string, compared
+        // with the inherited ValueType.Equals. The string of `same` is built at
+        // run time so the two fields hold distinct objects with equal contents.
+        TestTaggedValue a = new TestTaggedValue { Value = 20, Tag = "ttt" };
+        TestTaggedValue same = new TestTaggedValue { Value = 20, Tag = new string('t', 3) };
+        TestTaggedValue otherTag = new TestTaggedValue { Value = 20, Tag = "other" };
+        TestTaggedValue otherValue = new TestTaggedValue { Value = 21, Tag = "ttt" };
+        TestTaggedValue untagged = new TestTaggedValue { Value = 20, Tag = null };
+
+        Assert.True(a.Equals(same), "StructEquals: reference field struct equals the same values");
+        Assert.False(a.Equals(otherTag), "StructEquals: reference field struct differs on the string");
+        Assert.False(a.Equals(otherValue), "StructEquals: reference field struct differs on the int");
+        Assert.False(a.Equals(untagged), "StructEquals: reference field struct vs a null field");
+        Assert.False(untagged.Equals(a), "StructEquals: null field vs a reference field struct");
+        Assert.True(untagged.Equals(new TestTaggedValue { Value = 20 }), "StructEquals: two null fields are equal");
+        Assert.False(a.Equals(default(TestTaggedValue)), "StructEquals: reference field struct vs default");
+        Assert.True(Equals(a, same), "StructEquals: object.Equals(a, b) on a reference field struct");
+        Assert.False(EqualityComparer<TestTaggedValue>.Default.Equals(a, default), "StructEquals: EqualityComparer<T>.Default vs default");
+        Assert.True(EqualityComparer<TestTaggedValue>.Default.Equals(a, same), "StructEquals: EqualityComparer<T>.Default on the same values");
+        Assert.True(a.GetHashCode() == same.GetHashCode(), "StructEquals: reference field struct hash codes agree");
     }
 
     // ==================== Memory Allocation Tests ====================
@@ -1065,6 +1149,50 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(passed, "MemMove: overlapping regions (dest < src)");
     }
 
+    private static void FillComparePair(byte* a, byte* b)
+    {
+        for (int i = 0; i < CompareLength13Bytes; i++)
+        {
+            a[i] = (byte)(i + 1);
+            b[i] = (byte)(i + 1);
+        }
+    }
+
+    private static void TestMemCmpEqualBuffers()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) == 0, "MemCmp: equal buffers compare to 0");
+        Assert.True(MemoryOp.MemCmp(a, b, 0) == 0, "MemCmp: 0 bytes compare to 0");
+    }
+
+    private static void TestMemCmpDifferenceInTail()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+        b[CompareTailIndex]++;
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) < 0, "MemCmp: a difference past the last 8-byte block counts");
+        Assert.True(MemoryOp.MemCmp(a, b, CompareTailIndex) == 0, "MemCmp: bytes past count are ignored");
+    }
+
+    private static void TestMemCmpSignFollowsFirstUnsignedByte()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+
+        // The first difference decides, even when a later byte differs the other way
+        // (a numeric compare of little-endian words would let the later byte win).
+        a[CompareFirstDiffIndex] = 0x80;
+        b[CompareFirstDiffIndex] = 0x01;
+        a[CompareFirstDiffIndex + 1] = 0x00;
+        b[CompareFirstDiffIndex + 1] = 0xFF;
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) > 0, "MemCmp: 0x80 sorts after 0x01 (unsigned bytes)");
+        Assert.True(MemoryOp.MemCmp(b, a, CompareLength13Bytes) < 0, "MemCmp: swapping the operands flips the sign");
+    }
+
     // ==================== Array.Copy Tests ====================
 
     private static void TestArrayCopyIntArray()
@@ -1253,6 +1381,75 @@ public unsafe class Kernel : Sys.Kernel
             return true;
         }
     }
+
+    /// <summary>Pages of the run <see cref="TestPageCountsMatchTheRat"/> allocates.</summary>
+    private const ulong CountedRunPages = 3;
+
+    // GetPageCountsByType reads counts that AllocPages and Free keep, since the
+    // live-debug snapshot calls it from the timer tick: it scanned the RAT, one
+    // byte per page of RAM every 100 ms, and took a sixth of the CPU of a
+    // PegasiOS page load under emulation. The counts must stay what a scan of
+    // the RAT finds, across a single page, a run and the frees of both.
+    private static unsafe void TestPageCountsMatchTheRat()
+    {
+        void* page = PageAllocator.AllocPages(PageType.Unmanaged, 1);
+        void* run = PageAllocator.AllocPages(PageType.HeapLarge, CountedRunPages);
+        Assert.True(page != null && run != null, "page allocations must succeed");
+
+        bool whileHeld = PageCountsMatchTheRat();
+        PageAllocator.Free(run);
+        PageAllocator.Free(page);
+        bool afterFree = PageCountsMatchTheRat();
+
+        Assert.True(whileHeld, "the page counts must match the RAT while a page and a run are held");
+        Assert.True(afterFree, "the page counts must match the RAT once they are freed");
+    }
+
+    // Counts and scan are read with interrupts masked, so no page is allocated
+    // in between, and the scan's tallies live on the stack for the same reason.
+    private static unsafe bool PageCountsMatchTheRat()
+    {
+        ulong* scanned = stackalloc ulong[256];
+        for (int i = 0; i < 256; i++)
+        {
+            scanned[i] = 0;
+        }
+
+        ulong empty, gcHeap, heapSmall, heapMedium, heapLarge, unmanaged, pageDirectory, pageAllocator, smt, extension, unknown;
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            PageAllocator.GetPageCountsByType(out empty, out gcHeap, out heapSmall, out heapMedium, out heapLarge,
+                out unmanaged, out pageDirectory, out pageAllocator, out smt, out extension, out unknown);
+
+            byte* rat = (byte*)PageAllocator.RatAddress;
+            for (ulong i = 0; i < PageAllocator.TotalPageCount; i++)
+            {
+                scanned[rat[i]]++;
+            }
+        }
+
+        ulong known = 0;
+        PageType[] types = [PageType.Empty, PageType.GCHeap, PageType.HeapSmall, PageType.HeapMedium, PageType.HeapLarge,
+            PageType.Unmanaged, PageType.PageDirectory, PageType.PageAllocator, PageType.SMT, PageType.Extension];
+        foreach (PageType type in types)
+        {
+            known += scanned[(byte)type];
+        }
+
+        Console.WriteLine($"[PageCounts] counted empty={empty} unmanaged={unmanaged} heapLarge={heapLarge} extension={extension}, scanned {scanned[(byte)PageType.Empty]} {scanned[(byte)PageType.Unmanaged]} {scanned[(byte)PageType.HeapLarge]} {scanned[(byte)PageType.Extension]}");
+
+        return empty == scanned[(byte)PageType.Empty]
+            && gcHeap == scanned[(byte)PageType.GCHeap]
+            && heapSmall == scanned[(byte)PageType.HeapSmall]
+            && heapMedium == scanned[(byte)PageType.HeapMedium]
+            && heapLarge == scanned[(byte)PageType.HeapLarge]
+            && unmanaged == scanned[(byte)PageType.Unmanaged]
+            && pageDirectory == scanned[(byte)PageType.PageDirectory]
+            && pageAllocator == scanned[(byte)PageType.PageAllocator]
+            && smt == scanned[(byte)PageType.SMT]
+            && extension == scanned[(byte)PageType.Extension]
+            && unknown == PageAllocator.TotalPageCount - known;
+    }
 }
 
 internal enum TestEnum
@@ -1268,3 +1465,13 @@ internal struct TestPoint
     public int X;
     public int Y;
 }
+
+// Struct with a reference field: ValueType.Equals compares it field by field
+internal struct TestTaggedValue
+{
+    public int Value;
+    public string? Tag;
+}
+
+// Record struct with a reference field: the compiler generates its own Equals
+internal readonly record struct TestTaggedRecord(int Value, string Tag);
