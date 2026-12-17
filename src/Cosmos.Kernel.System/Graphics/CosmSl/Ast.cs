@@ -98,6 +98,8 @@ public abstract class StatementNode
 
 /// <summary>
 /// Declares a local variable, optionally with an initializer expression.
+/// A nonzero <see cref="ArraySize"/> declares a local array instead, which
+/// is then only usable through element access (<c>arr[2]</c>, <c>arr[i]</c>).
 /// </summary>
 public class VariableDeclarationStatement : StatementNode
 {
@@ -106,6 +108,9 @@ public class VariableDeclarationStatement : StatementNode
 
     /// <summary>The local variable name.</summary>
     public string VariableName { get; set; } = string.Empty;
+
+    /// <summary>The element count for a local array, or 0 for a plain variable.</summary>
+    public int ArraySize { get; set; }
 
     /// <summary>The initializer, or <see langword="null"/> when the variable starts undefined.</summary>
     public ExpressionNode? Initializer { get; set; }
@@ -156,6 +161,49 @@ public class DiscardStatement : StatementNode
 {
 }
 
+/// <summary>
+/// A <c>for</c> loop over an initializer, a condition and a step statement.
+/// The condition is re-tested every iteration; drivers lower the statement
+/// to their native loop form (TGSI BGNLOOP/ENDLOOP on the virgl path).
+/// </summary>
+public class ForStatement : StatementNode
+{
+    /// <summary>The statement run once before the loop (a declaration or an assignment).</summary>
+    public StatementNode? Initializer { get; set; }
+
+    /// <summary>The condition tested before every iteration; zero ends the loop.</summary>
+    public ExpressionNode? Condition { get; set; }
+
+    /// <summary>The statement run after every iteration (usually an assignment).</summary>
+    public StatementNode? Step { get; set; }
+
+    /// <summary>The statements forming the loop body.</summary>
+    public List<StatementNode> Body { get; set; } = [];
+}
+
+/// <summary>
+/// A <c>while</c> loop over a condition. The condition is re-tested every
+/// iteration; zero ends the loop.
+/// </summary>
+public class WhileStatement : StatementNode
+{
+    /// <summary>The condition tested before every iteration; zero ends the loop.</summary>
+    public ExpressionNode Condition { get; set; } = null!;
+
+    /// <summary>The statements forming the loop body.</summary>
+    public List<StatementNode> Body { get; set; } = [];
+}
+
+/// <summary>Leaves the innermost enclosing loop.</summary>
+public class BreakStatement : StatementNode
+{
+}
+
+/// <summary>Jumps to the next iteration of the innermost enclosing loop.</summary>
+public class ContinueStatement : StatementNode
+{
+}
+
 /// <summary>Base class of every expression node.</summary>
 public abstract class ExpressionNode
 {
@@ -199,6 +247,16 @@ public class BinaryOpExpression : ExpressionNode
 
     /// <summary>The right operand.</summary>
     public ExpressionNode Right { get; set; } = null!;
+}
+
+/// <summary>An element access on a local array: <c>weights[2]</c> or <c>weights[i]</c>.</summary>
+public class ArrayIndexExpression : ExpressionNode
+{
+    /// <summary>The expression indexing into, rooted at the array variable.</summary>
+    public ExpressionNode ObjectRef { get; set; } = null!;
+
+    /// <summary>The element index; a compile time constant or a runtime value.</summary>
+    public ExpressionNode Index { get; set; } = null!;
 }
 
 /// <summary>

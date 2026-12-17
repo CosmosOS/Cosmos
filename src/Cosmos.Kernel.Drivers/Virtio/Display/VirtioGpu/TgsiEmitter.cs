@@ -57,6 +57,7 @@ internal static class TgsiEmitter
     private const uint FileOutput = 3;
     private const uint FileTemporary = 4;
     private const uint FileSampler = 5;
+    private const uint FileAddress = 6;
     private const uint FileImmediate = 7;
 
     private const uint SemanticPosition = 0;
@@ -105,9 +106,18 @@ internal static class TgsiEmitter
     private const uint OpcodeElse = 64;
     private const uint OpcodeEndIf = 65;
 
-    // TGSI programs always end with an explicit END (opcode 98 in
+    // Loops and dynamic indexing: a for/while body sits between BGNLOOP and
+    // ENDLOOP, break lowers to BRK, continue to CONT, and ARL floors a float
+    // index into the address register for array element access.
+    private const uint OpcodeArl = 0;
+    private const uint OpcodeBrk = 61;
+    private const uint OpcodeCont = 79;
+    private const uint OpcodeBeginLoop = 82;
+    private const uint OpcodeEndLoop = 84;
+
+    // TGSI programs always end with an explicit END (opcode 101 in
     // virglrenderer's tgsi_opcode enum).
-    private const uint OpcodeEnd = 98;
+    private const uint OpcodeEnd = 101;
 
     private const uint Texture2D = 2;
 
@@ -144,6 +154,16 @@ internal static class TgsiEmitter
         private int _constantSlots;
         private int _samplerCount;
 
+        // Loop bookkeeping: break/continue are only valid inside a body, and
+        // a continue in a for body has to run the step before it jumps.
+        private readonly Stack<StatementNode?> _loopSteps = [];
+
+        // Local arrays: consecutive temporary runs declared as TGSI arrays,
+        // plus the address register when a runtime index shows up.
+        private readonly List<(int first, int last, int id)> _arrayRanges = [];
+        private int _arrayIdCounter;
+        private bool _usesAddress;
+
         public Emitter(ShaderProgramNode ast, ShaderStage stage)
         {
             _ast = ast;
@@ -175,12 +195,43 @@ internal static class TgsiEmitter
 
             _instructions.Add(new TgsiInst { Opcode = OpcodeEnd });
 
-            if (_tempCount > 0)
+            DeclareTemporaries();
+
+            if (_usesAddress)
             {
-                _decls.Add(TgsiDecl.Range(FileTemporary, 0, _tempCount - 1));
+                _decls.Add(TgsiDecl.Simple(FileAddress, 0));
             }
 
             return new TgsiShader(SerializeText(), SerializeTokens());
+        }
+
+        /// <summary>
+        /// Declares the temporary file: array element runs as their own
+        /// ARRAY-tagged ranges, the plain temporaries between them as runs.
+        /// </summary>
+        private void DeclareTemporaries()
+        {
+            if (_tempCount == 0)
+            {
+                return;
+            }
+
+            int cursor = 0;
+            foreach ((int first, int last, int id) in _arrayRanges)
+            {
+                if (cursor < first)
+                {
+                    _decls.Add(TgsiDecl.Range(FileTemporary, cursor, first - 1));
+                }
+
+                _decls.Add(TgsiDecl.Array(FileTemporary, first, last, id));
+                cursor = last + 1;
+            }
+
+            if (cursor < _tempCount)
+            {
+                _decls.Add(TgsiDecl.Range(FileTemporary, cursor, _tempCount - 1));
+            }
         }
 
         // --- Declarations ---
@@ -192,6 +243,27 @@ internal static class TgsiEmitter
                 if (uniform.Type == "sampler2D")
                 {
                     _uniforms[uniform.Name] = UniformInfo.Sampler(_samplerCount++);
+                    continue;
+                }
+
+                // A struct uniform lays its fields out as one constant
+                // register each, in declaration order.
+                StructDeclNode? structure = FindStruct(uniform.Type);
+                if (structure is not null)
+                {
+                    VarInfo variable = VarInfo.UniformStruct(uniform.Type);
+                    foreach (FieldNode field in structure.Fields)
+                    {
+                        if (field.Type != "float" && field.Type != "vec2" && field.Type != "vec3" && field.Type != "vec4")
+                        {
+                            throw new CosmSlException($"Uniform struct fields must be float through vec4, not '{field.Type}'.", 0);
+                        }
+
+                        variable.AddField(field.Name, field.Type, _constantSlots);
+                        _constantSlots++;
+                    }
+
+                    _uniforms[uniform.Name] = UniformInfo.StructUniform(variable);
                     continue;
                 }
 
@@ -216,8 +288,12 @@ internal static class TgsiEmitter
 
         private void DeclareMainInputs()
         {
-            // One input register slot per struct field, in declaration order;
-            // the vertex element setup on the engine side matches this order.
+            // One input register slot per struct field, in declaration order
+            // across every parameter; the vertex element setup on the engine
+            // side matches this order, so a second input struct continues
+            // where the first one stopped.
+            int inputSlot = 0;
+            HashSet<(uint, int)> usedSemantics = [];
             foreach (ParameterNode parameter in _main.Parameters)
             {
                 StructDeclNode? structure = FindStruct(parameter.Type)
@@ -233,14 +309,22 @@ internal static class TgsiEmitter
                         // bind positionally to the vertex elements and the
                         // TGSI text grammar rejects semantics on them.
                         (uint semantic, int index) = ResolveSemantic(field.Semantic);
-                        _decls.Add(TgsiDecl.WithSemantic(FileInput, variable.FieldCount, semantic, index));
+                        // Two inputs on one semantic would read the same
+                        // varying, so a repeat takes the next free index.
+                        while (!usedSemantics.Add((semantic, index)))
+                        {
+                            index++;
+                        }
+
+                        _decls.Add(TgsiDecl.WithSemantic(FileInput, inputSlot, semantic, index));
                     }
                     else
                     {
-                        _decls.Add(TgsiDecl.Simple(FileInput, variable.FieldCount));
+                        _decls.Add(TgsiDecl.Simple(FileInput, inputSlot));
                     }
 
-                    variable.AddField(field.Name, field.Type);
+                    variable.AddField(field.Name, field.Type, inputSlot);
+                    inputSlot++;
                 }
 
                 _variables[parameter.Name] = variable;
@@ -303,6 +387,22 @@ internal static class TgsiEmitter
                     EmitIf(ifStatement);
                     break;
 
+                case ForStatement forStatement:
+                    EmitFor(forStatement);
+                    break;
+
+                case WhileStatement whileStatement:
+                    EmitWhile(whileStatement);
+                    break;
+
+                case BreakStatement:
+                    EmitBreak();
+                    break;
+
+                case ContinueStatement:
+                    EmitContinue();
+                    break;
+
                 case DiscardStatement:
                     EmitDiscard();
                     break;
@@ -314,7 +414,7 @@ internal static class TgsiEmitter
 
         private void EmitDeclaration(VariableDeclarationStatement statement)
         {
-            VarInfo variable = DeclareLocal(statement.Type, statement.VariableName);
+            VarInfo variable = DeclareLocal(statement.Type, statement.VariableName, statement.ArraySize);
 
             if (statement.Initializer is null)
             {
@@ -332,9 +432,10 @@ internal static class TgsiEmitter
 
         private void EmitAssignment(AssignmentStatement statement)
         {
-            // Only plain locals and struct members are writable; deeper chains
-            // (o.a.b = ...) have no representation in a vec4 register file.
-            Operand target;
+            // Whole struct and array targets are rejected before the value
+            // evaluates, and the value itself evaluates before an array
+            // element target resolves: its own array reads would overwrite
+            // the address register the element write needs.
             if (statement.Target is VariableRefExpression variableRef)
             {
                 VarInfo variable = Lookup(variableRef.VariableName);
@@ -343,7 +444,25 @@ internal static class TgsiEmitter
                     throw new CosmSlException("Whole-struct assignment is not supported; assign members.", 0);
                 }
 
-                target = variable.Single();
+                if (variable.IsArray)
+                {
+                    throw new CosmSlException("Whole-array assignment is not supported; assign elements.", 0);
+                }
+            }
+
+            Operand value = EmitExpression(statement.Value);
+
+            // Only plain locals, struct members and array elements are
+            // writable; deeper chains (o.a.b = ...) have no representation in
+            // a vec4 register file.
+            Operand target;
+            if (statement.Target is VariableRefExpression)
+            {
+                target = Lookup(((VariableRefExpression)statement.Target).VariableName).Single();
+            }
+            else if (statement.Target is ArrayIndexExpression arrayTarget)
+            {
+                target = ArrayElementTarget(ResolveArray(arrayTarget.ObjectRef), arrayTarget.Index);
             }
             else if (statement.Target is MemberAccessExpression member)
             {
@@ -354,7 +473,6 @@ internal static class TgsiEmitter
                 throw new CosmSlException("Unsupported assignment target.", 0);
             }
 
-            Operand value = EmitExpression(statement.Value);
             Copy(target, value);
         }
 
@@ -437,6 +555,230 @@ internal static class TgsiEmitter
             _instructions.Add(new TgsiInst { Opcode = OpcodeKill });
         }
 
+        private void EmitWhile(WhileStatement statement)
+        {
+            EmitLoop(statement.Condition, statement.Body, null);
+        }
+
+        private void EmitFor(ForStatement statement)
+        {
+            if (statement.Initializer is not null)
+            {
+                EmitStatement(statement.Initializer);
+            }
+
+            EmitLoop(statement.Condition, statement.Body, statement.Step);
+        }
+
+        private void EmitLoop(ExpressionNode? condition, List<StatementNode> body, StatementNode? step)
+        {
+            _loopSteps.Push(step);
+            _branchDepth++;
+            _instructions.Add(new TgsiInst { Opcode = OpcodeBeginLoop });
+            EmitLoopHeader(condition);
+            EmitBlock(body);
+
+            if (step is not null)
+            {
+                EmitStatement(step);
+            }
+
+            EmitLoopFooter(condition);
+            _instructions.Add(new TgsiInst { Opcode = OpcodeEndLoop });
+            _branchDepth--;
+            _loopSteps.Pop();
+        }
+
+        private void EmitBreak()
+        {
+            if (_loopSteps.Count == 0)
+            {
+                throw new CosmSlException("break is only valid inside a loop body.", 0);
+            }
+
+            _instructions.Add(new TgsiInst { Opcode = OpcodeBrk });
+        }
+
+        private void EmitContinue()
+        {
+            if (_loopSteps.Count == 0)
+            {
+                throw new CosmSlException("continue is only valid inside a loop body.", 0);
+            }
+
+            // CONT jumps to the top of the loop, past the step at its end.
+            StatementNode? step = _loopSteps.Peek();
+            if (step is not null)
+            {
+                EmitStatement(step);
+            }
+
+            _instructions.Add(new TgsiInst { Opcode = OpcodeCont });
+        }
+
+        /// <summary>
+        /// Opens the shared loop shape: the condition guards the rest of the
+        /// body through IF, and the footer breaks out when it went false. A
+        /// missing for condition skips the guard and loops forever.
+        /// </summary>
+        private void EmitLoopHeader(ExpressionNode? condition)
+        {
+            if (condition is null)
+            {
+                return;
+            }
+
+            Operand operand = EmitExpression(condition);
+            if (operand.Kind != OperandKind.Vector)
+            {
+                throw new CosmSlException("A loop condition must be a scalar or vector expression.", 0);
+            }
+
+            // TGSI IF branches on the x channel against zero, comparisons
+            // land there as 1.0/0.0.
+            Operand source = Src(operand) with { Swizzle = "x", Components = 1 };
+            _instructions.Add(new TgsiInst { Opcode = OpcodeIf, Sources = [source] });
+        }
+
+        private void EmitLoopFooter(ExpressionNode? condition)
+        {
+            if (condition is null)
+            {
+                return;
+            }
+
+            _instructions.Add(new TgsiInst { Opcode = OpcodeElse });
+            _instructions.Add(new TgsiInst { Opcode = OpcodeBrk });
+            _instructions.Add(new TgsiInst { Opcode = OpcodeEndIf });
+        }
+
+        // --- Arrays ---
+
+        /// <summary>
+        /// Resolves one element of a local array for a read. A whole-number
+        /// literal reads the temporary directly; anything else floors the
+        /// index into the address register and copies the element out right
+        /// away, because the address register is a single slot and a later
+        /// array read in the same expression would repoint it.
+        /// </summary>
+        private Operand ArrayElementRead(VarInfo array, ExpressionNode indexExpression)
+        {
+            Operand element = ArrayElementLocation(array, indexExpression);
+            if (!element.Indirect)
+            {
+                return element;
+            }
+
+            Operand copy = NewTemp(element.Components);
+            Emit1(OpcodeMov, copy, Src(element));
+            return copy;
+        }
+
+        /// <summary>Resolves one element of a local array as a write target;
+        /// the caller emits the writing instruction immediately after.</summary>
+        private Operand ArrayElementTarget(VarInfo array, ExpressionNode indexExpression)
+        {
+            return ArrayElementLocation(array, indexExpression);
+        }
+
+        /// <summary>
+        /// The shared element lookup. An indirect operand keeps the array
+        /// base as its index and names the array, which is how the host finds it.
+        /// </summary>
+        private Operand ArrayElementLocation(VarInfo array, ExpressionNode indexExpression)
+        {
+            if (!array.IsArray)
+            {
+                throw new CosmSlException("Only local arrays can be indexed.", 0);
+            }
+
+            if (indexExpression is LiteralExpression literal && literal.Value == MathF.Floor(literal.Value)
+                && literal.Value >= 0f && literal.Value < array.ArrayCount)
+            {
+                return ArrayElementAt(array, (int)literal.Value);
+            }
+
+            Operand index = EmitExpression(indexExpression);
+            if (index.Components != 1)
+            {
+                index = index with { Swizzle = "x", Components = 1 };
+            }
+
+            _usesAddress = true;
+            Emit1(OpcodeArl, AddressRegister(), Src(index));
+            return ArrayElementAt(array, 0, indirect: true);
+        }
+
+        /// <summary>Looks up the array variable behind an element access.</summary>
+        private VarInfo ResolveArray(ExpressionNode expression)
+        {
+            if (expression is not VariableRefExpression reference)
+            {
+                throw new CosmSlException("Only a plain array variable can be indexed.", 0);
+            }
+
+            VarInfo array = Lookup(reference.VariableName);
+            if (!array.IsArray)
+            {
+                throw new CosmSlException($"'{reference.VariableName}' is not an array.", 0);
+            }
+
+            return array;
+        }
+
+        private static Operand AddressRegister()
+        {
+            return new Operand
+            {
+                Kind = OperandKind.Vector,
+                File = FileAddress,
+                Index = 0,
+                DimIndex = -1,
+                Swizzle = "x",
+                Components = 1,
+                WriteMask = MaskFromComponents(1),
+            };
+        }
+
+        /// <summary>One element register of a local array, optionally through
+        /// the address register for runtime indices.</summary>
+        private static Operand ArrayElementAt(VarInfo array, int element, bool indirect = false)
+        {
+            int components = ComponentCountFor(array.Type);
+            Operand elementOp = new()
+            {
+                Kind = OperandKind.Vector,
+                File = FileTemporary,
+                Index = array.ArrayBase + element,
+                DimIndex = -1,
+                Swizzle = SwizzleFull(components),
+                Components = components,
+                WriteMask = MaskFromComponents(components),
+            };
+
+            if (indirect)
+            {
+                elementOp = elementOp with
+                {
+                    Indirect = true,
+                    IndirectFile = (int)FileAddress,
+                    IndirectIndex = 0,
+                    IndirectSwizzle = "x",
+                    ArrayId = array.ArrayId,
+                };
+            }
+
+            return elementOp;
+        }
+
+        private static int ComponentCountFor(string type) => type switch
+        {
+            "float" => 1,
+            "vec2" => 2,
+            "vec3" => 3,
+            _ => 4,
+        };
+
         // --- Expressions ---
 
         private Operand EmitExpression(ExpressionNode expression)
@@ -451,6 +793,9 @@ internal static class TgsiEmitter
 
                 case MemberAccessExpression member:
                     return EmitMemberRead(member);
+
+                case ArrayIndexExpression arrayIndex:
+                    return ArrayElementRead(ResolveArray(arrayIndex.ObjectRef), arrayIndex.Index);
 
                 case BinaryOpExpression binary:
                     return EmitBinary(binary);
@@ -504,6 +849,12 @@ internal static class TgsiEmitter
             {
                 Operand nested = EmitMemberTarget(inner);
                 return SwizzleWritable(nested, member.MemberName);
+            }
+
+            if (member.ObjectRef is ArrayIndexExpression arrayRef)
+            {
+                Operand element = ArrayElementTarget(ResolveArray(arrayRef.ObjectRef), arrayRef.Index);
+                return SwizzleWritable(element, member.MemberName);
             }
 
             if (member.ObjectRef is VariableRefExpression reference)
@@ -1127,11 +1478,30 @@ internal static class TgsiEmitter
             throw new CosmSlException($"Unknown variable '{name}'.", 0);
         }
 
-        private VarInfo DeclareLocal(string type, string name)
+        private VarInfo DeclareLocal(string type, string name, int arraySize)
         {
             if (type == "sampler2D" || type == "mat4")
             {
                 throw new CosmSlException($"'{type}' locals are not supported.", 0);
+            }
+
+            if (arraySize > 0)
+            {
+                if (type != "float" && type != "vec2" && type != "vec3" && type != "vec4")
+                {
+                    throw new CosmSlException($"Arrays of '{type}' are not supported; use float through vec4.", 0);
+                }
+
+                // One temporary per element, declared as a TGSI array so the
+                // host can serve the runtime indices through its address
+                // register.
+                VarInfo array = VarInfo.ArrayLocal(type, arraySize);
+                array.ArrayBase = _tempCount;
+                _tempCount += arraySize;
+                _arrayRanges.Add((_tempCount - arraySize, _tempCount - 1, ++_arrayIdCounter));
+                array.ArrayId = _arrayIdCounter;
+                _variables[name] = array;
+                return array;
             }
 
             VarInfo variable;
@@ -1281,6 +1651,13 @@ internal static class TgsiEmitter
                     }
                 }
 
+                if (decl.HasArray)
+                {
+                    text.Append(", ARRAY(");
+                    text.Append(decl.ArrayId);
+                    text.Append(')');
+                }
+
                 text.AppendLine();
             }
 
@@ -1376,6 +1753,11 @@ internal static class TgsiEmitter
                 OpcodeSin => "SIN",
                 OpcodeCos => "COS",
                 OpcodeTex => "TEX",
+                OpcodeArl => "ARL",
+                OpcodeBrk => "BRK",
+                OpcodeCont => "CONT",
+                OpcodeBeginLoop => "BGNLOOP",
+                OpcodeEndLoop => "ENDLOOP",
                 OpcodeEnd => "END",
                 _ => "NOP",
             };
@@ -1386,9 +1768,7 @@ internal static class TgsiEmitter
         private static void AppendDst(global::System.Text.StringBuilder text, Operand dst)
         {
             text.Append(FileName(dst.File));
-            text.Append('[');
-            text.Append(dst.Index);
-            text.Append(']');
+            AppendRegister(text, dst.Index, dst.Indirect, dst.IndirectFile, dst.IndirectIndex, dst.IndirectSwizzle, dst.ArrayId);
 
             if (dst.WriteMask != 0 && dst.WriteMask != MaskXyzw)
             {
@@ -1400,14 +1780,19 @@ internal static class TgsiEmitter
         private static void AppendSource(global::System.Text.StringBuilder text, Operand source)
         {
             text.Append(FileName(source.File));
-            text.Append('[');
             if (source.DimIndex >= 0)
             {
+                // Two-dimensional files print as CONST[0][index].
+                text.Append('[');
                 text.Append(source.DimIndex);
                 text.Append("][");
+                text.Append(source.Index);
+                text.Append(']');
             }
-            text.Append(source.Index);
-            text.Append(']');
+            else
+            {
+                AppendRegister(text, source.Index, source.Indirect, source.IndirectFile, source.IndirectIndex, source.IndirectSwizzle, source.ArrayId);
+            }
 
             // Sampler operands carry no swizzle: the host's translator appends
             // it verbatim to the GLSL sampler name, which then fails to compile.
@@ -1423,6 +1808,38 @@ internal static class TgsiEmitter
             for (int c = 0; c < 4; c++)
             {
                 text.Append(swizzleChars[Math.Min(c, swizzleChars.Length - 1)]);
+            }
+        }
+
+        /// <summary>
+        /// Prints the register brackets, indirect through the address
+        /// register (ADDR[0].x) when the operand says so; the effective index
+        /// is the operand index plus the address register's value.
+        /// </summary>
+        private static void AppendRegister(global::System.Text.StringBuilder text, int index, bool indirect, int indirectFile, int indirectIndex, string indirectSwizzle, int arrayId)
+        {
+            text.Append('[');
+            if (indirect)
+            {
+                text.Append(FileName((uint)indirectFile));
+                text.Append('[');
+                text.Append(indirectIndex);
+                text.Append("].");
+                text.Append(indirectSwizzle);
+                if (index != 0)
+                {
+                    text.Append('+');
+                    text.Append(index);
+                }
+
+                text.Append("](");
+                text.Append(arrayId);
+                text.Append(')');
+            }
+            else
+            {
+                text.Append(index);
+                text.Append(']');
             }
         }
 
@@ -1453,6 +1870,7 @@ internal static class TgsiEmitter
             FileOutput => "OUT",
             FileTemporary => "TEMP",
             FileSampler => "SAMP",
+            FileAddress => "ADDR",
             FileImmediate => "IMM",
             _ => "NULL",
         };
@@ -1477,7 +1895,7 @@ internal static class TgsiEmitter
 
             foreach (TgsiDecl decl in _decls)
             {
-                int words = 2 + (decl.HasDimension ? 1 : 0) + (decl.HasSemantic ? 1 : 0);
+                int words = 2 + (decl.HasDimension ? 1 : 0) + (decl.HasSemantic ? 1 : 0) + (decl.HasArray ? 1 : 0);
                 uint word = TokenDeclaration
                     | ((uint)words << 4)
                     | (decl.File << 12)
@@ -1490,6 +1908,10 @@ internal static class TgsiEmitter
                 {
                     word |= 1u << 21;
                 }
+                if (decl.HasArray)
+                {
+                    word |= 1u << 25;
+                }
                 tokens.Add(word);
                 tokens.Add((uint)decl.First | ((uint)decl.Last << 16));
                 if (decl.HasDimension)
@@ -1499,6 +1921,10 @@ internal static class TgsiEmitter
                 if (decl.HasSemantic)
                 {
                     tokens.Add(decl.Semantic | ((uint)decl.SemanticIndex << 8));
+                }
+                if (decl.HasArray)
+                {
+                    tokens.Add((uint)decl.ArrayId);
                 }
             }
 
@@ -1515,7 +1941,20 @@ internal static class TgsiEmitter
             foreach (TgsiInst instruction in _instructions)
             {
                 bool hasDst = instruction.Dst.File != 0;
-                int words = 1 + (hasDst ? 1 : 0) + instruction.Sources.Count + (instruction.IsTexture ? 1 : 0);
+                int indirectWords = 0;
+                foreach (Operand source in instruction.Sources)
+                {
+                    if (source.Indirect)
+                    {
+                        indirectWords++;
+                    }
+                }
+                if (hasDst && instruction.Dst.Indirect)
+                {
+                    indirectWords++;
+                }
+
+                int words = 1 + (hasDst ? 1 : 0) + instruction.Sources.Count + indirectWords + (instruction.IsTexture ? 1 : 0);
                 uint word = TokenInstruction
                     | ((uint)words << 4)
                     | (instruction.Opcode << 13)
@@ -1536,12 +1975,23 @@ internal static class TgsiEmitter
                 if (hasDst)
                 {
                     Operand dst = instruction.Dst;
-                    tokens.Add(dst.File | (dst.WriteMask << 4) | ((uint)dst.Index << 10));
+                    tokens.Add(dst.File
+                        | (dst.WriteMask << 4)
+                        | (dst.Indirect ? 1u << 8 : 0)
+                        | ((uint)dst.Index << 10));
+                    if (dst.Indirect)
+                    {
+                        tokens.Add(IndirectToken(dst));
+                    }
                 }
 
                 foreach (Operand source in instruction.Sources)
                 {
                     uint srcWord = source.File;
+                    if (source.Indirect)
+                    {
+                        srcWord |= 1u << 4;
+                    }
                     if (source.DimIndex >= 0)
                     {
                         srcWord |= 1u << 5;
@@ -1557,6 +2007,11 @@ internal static class TgsiEmitter
                     srcWord |= (uint)source.Index << 6;
                     tokens.Add(srcWord);
 
+                    if (source.Indirect)
+                    {
+                        tokens.Add(IndirectToken(source));
+                    }
+
                     if (source.DimIndex >= 0)
                     {
                         tokens.Add((uint)source.DimIndex << 16);
@@ -1571,6 +2026,16 @@ internal static class TgsiEmitter
 
             return [.. tokens];
         }
+
+        /// <summary>The address-register word appended after an indirect
+        /// operand (file, index, swizzle, array id).</summary>
+        private static uint IndirectToken(Operand operand)
+        {
+            int channel = "xyzw".IndexOf(string.IsNullOrEmpty(operand.IndirectSwizzle) ? 'x' : operand.IndirectSwizzle[0]);
+            return (uint)operand.IndirectFile
+                | ((uint)Math.Max(operand.IndirectIndex, 0) << 6)
+                | ((uint)channel << 22);
+        }
     }
 
     // --- Intermediate representation ---
@@ -1583,7 +2048,11 @@ internal static class TgsiEmitter
         Struct,
     }
 
-    /// <summary>One register operand: a file, an index, a swizzle and a write mask.</summary>
+    /// <summary>
+    /// One register operand: a file, an index, a swizzle and a write mask.
+    /// An operand can additionally index through the address register, which
+    /// array element access with runtime indices uses.
+    /// </summary>
     private struct Operand
     {
         public OperandKind Kind;
@@ -1593,6 +2062,11 @@ internal static class TgsiEmitter
         public string Swizzle;
         public int Components;
         public uint WriteMask;
+        public bool Indirect;
+        public int IndirectFile;
+        public int IndirectIndex;
+        public string IndirectSwizzle;
+        public int ArrayId;
     }
 
     private sealed class TgsiDecl
@@ -1606,6 +2080,8 @@ internal static class TgsiEmitter
         public int SemanticIndex;
         public bool HasDimension;
         public int Index2D;
+        public bool HasArray;
+        public int ArrayId;
 
         public static TgsiDecl Simple(uint file, int index) => new()
         {
@@ -1619,6 +2095,15 @@ internal static class TgsiEmitter
             File = file,
             First = first,
             Last = last,
+        };
+
+        public static TgsiDecl Array(uint file, int first, int last, int arrayId) => new()
+        {
+            File = file,
+            First = first,
+            Last = last,
+            HasArray = true,
+            ArrayId = arrayId,
         };
 
         public static TgsiDecl WithSemantic(uint file, int index, uint semantic, int semanticIndex) => new()
@@ -1654,7 +2139,9 @@ internal static class TgsiEmitter
     /// <summary>
     /// A local, a parameter or a uniform. Struct variables carry one register
     /// per field: parameters read their fields from the input file, locals
-    /// from temporaries, uniforms from the constant file (or samplers).
+    /// from temporaries, uniform structs from the constant file (or samplers).
+    /// Local arrays own a run of consecutive temporaries reached element by
+    /// element.
     /// </summary>
     private sealed class VarInfo
     {
@@ -1670,9 +2157,14 @@ internal static class TgsiEmitter
         public bool IsStruct;
         public bool IsInput;
         public bool IsLocal;
+        public bool IsUniform;
         public bool IsSampler;
+        public bool IsArray;
         public string Type = string.Empty;
         public int Register = -1;
+        public int ArrayBase;
+        public int ArrayCount;
+        public int ArrayId;
 
         public int FieldCount => _fields.Count;
         public List<(string name, int components, int register)> Fields =>
@@ -1692,20 +2184,35 @@ internal static class TgsiEmitter
             Type = type,
         };
 
+        public static VarInfo UniformStruct(string type) => new()
+        {
+            IsStruct = true,
+            IsUniform = true,
+            Type = type,
+        };
+
         public static VarInfo VectorLocal(string type) => new()
         {
             IsLocal = true,
             Type = type,
         };
 
-        /// <summary>Adds a field reading from the input file (parameters).</summary>
-        public void AddField(string name, string type)
+        public static VarInfo ArrayLocal(string type, int count) => new()
+        {
+            IsArray = true,
+            IsLocal = true,
+            Type = type,
+            ArrayCount = count,
+        };
+
+        /// <summary>Adds a field reading from the input or constant file.</summary>
+        public void AddField(string name, string type, int register)
         {
             _fields.Add(new FieldRecord
             {
                 Name = name,
                 Components = ComponentCount(type),
-                Register = _fields.Count,
+                Register = register,
             });
         }
 
@@ -1738,12 +2245,17 @@ internal static class TgsiEmitter
             return FieldOperand(_fields[index]);
         }
 
-        /// <summary>The register of a plain (non-struct) variable.</summary>
+        /// <summary>The register of a plain (non-struct, non-array) variable.</summary>
         public Operand Single()
         {
             if (IsStruct)
             {
                 return new Operand { Kind = OperandKind.Struct, DimIndex = -1, Components = _fields.Count };
+            }
+
+            if (IsArray)
+            {
+                throw new CosmSlException("Arrays are reached element by element.", 0);
             }
 
             if (IsSampler)
@@ -1780,9 +2292,9 @@ internal static class TgsiEmitter
             return new Operand
             {
                 Kind = OperandKind.Vector,
-                File = IsInput ? FileInput : FileTemporary,
+                File = IsInput ? FileInput : (IsUniform ? FileConstant : FileTemporary),
                 Index = field.Register,
-                DimIndex = -1,
+                DimIndex = IsUniform ? 0 : -1,
                 Swizzle = field.Components switch { 1 => "x", 2 => "xy", 3 => "xyz", _ => "xyzw" },
                 Components = field.Components,
             };
@@ -1817,6 +2329,7 @@ internal static class TgsiEmitter
         public bool IsSampler;
         public int Index;
         public string Type = string.Empty;
+        public VarInfo? StructVariable;
 
         public static UniformInfo Constant(int slot, string type) => new()
         {
@@ -1830,8 +2343,18 @@ internal static class TgsiEmitter
             Index = samplerIndex,
         };
 
+        public static UniformInfo StructUniform(VarInfo variable) => new()
+        {
+            StructVariable = variable,
+        };
+
         public VarInfo AsVariable()
         {
+            if (StructVariable is not null)
+            {
+                return StructVariable;
+            }
+
             return new VarInfo
             {
                 IsSampler = IsSampler,

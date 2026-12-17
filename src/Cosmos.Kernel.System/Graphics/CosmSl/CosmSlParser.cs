@@ -168,6 +168,30 @@ internal sealed class CosmSlParser
             return ParseIf();
         }
 
+        if (IsKeyword("for"))
+        {
+            return ParseFor();
+        }
+
+        if (IsKeyword("while"))
+        {
+            return ParseWhile();
+        }
+
+        if (IsKeyword("break"))
+        {
+            Advance();
+            ExpectSymbol(";");
+            return new BreakStatement();
+        }
+
+        if (IsKeyword("continue"))
+        {
+            Advance();
+            ExpectSymbol(";");
+            return new ContinueStatement();
+        }
+
         if (IsKeyword("discard"))
         {
             Advance();
@@ -187,9 +211,20 @@ internal sealed class CosmSlParser
             return statement;
         }
 
+        StatementNode parsed = ParseDeclarationOrAssignment();
+        ExpectSymbol(";");
+        return parsed;
+    }
+
+    /// <summary>
+    /// Parses a local declaration or an assignment without its trailing
+    /// semicolon, so the for clause can reuse the same forms.
+    /// </summary>
+    private StatementNode ParseDeclarationOrAssignment()
+    {
         // A type followed by an identifier opens a local declaration;
-        // anything else must be an assignment to a variable or a struct
-        // member ("output.position = ...").
+        // anything else must be an assignment to a variable, a struct
+        // member or an array element ("output.position = ...").
         if (IsType(Current) && Peek(1).Kind == CosmSlLexer.TokenKind.Identifier)
         {
             VariableDeclarationStatement statement = new()
@@ -198,19 +233,46 @@ internal sealed class CosmSlParser
                 VariableName = ExpectIdentifier("a variable name"),
             };
 
+            if (AcceptSymbol("["))
+            {
+                statement.ArraySize = ParseArraySize();
+            }
+
             if (AcceptSymbol("="))
             {
+                if (statement.ArraySize > 0)
+                {
+                    throw new CosmSlException("Arrays are assigned element by element.", Current.Line);
+                }
+
                 statement.Initializer = ParseAdditive();
             }
 
-            ExpectSymbol(";");
             return statement;
         }
 
         ExpressionNode target = ParseReference();
-        if (target is not VariableRefExpression and not MemberAccessExpression)
+        if (target is not VariableRefExpression and not MemberAccessExpression and not ArrayIndexExpression)
         {
-            throw new CosmSlException("Only variables and struct members can be assigned.", Current.Line);
+            throw new CosmSlException("Only variables, struct members and array elements can be assigned.", Current.Line);
+        }
+
+        // Compound assignments fold into a plain assignment that reads the
+        // same target back, so the backends only ever see '='.
+        if (Current.Kind == CosmSlLexer.TokenKind.Symbol &&
+            (Current.Text == "+=" || Current.Text == "-=" || Current.Text == "*=" || Current.Text == "/="))
+        {
+            string op = Advance().Text[..1];
+            return new AssignmentStatement
+            {
+                Target = target,
+                Value = new BinaryOpExpression
+                {
+                    Operator = op,
+                    Left = target,
+                    Right = ParseAdditive(),
+                },
+            };
         }
 
         // The lexer emits single-character symbols, so a compound assignment
@@ -246,7 +308,6 @@ internal sealed class CosmSlParser
             Target = target,
             Value = value,
         };
-        ExpectSymbol(";");
         return assignment;
     }
 
@@ -273,6 +334,69 @@ internal sealed class CosmSlParser
         }
 
         return statement;
+    }
+
+    /// <summary>
+    /// Parses a for loop over the three usual clauses. The initializer and
+    /// step reuse the plain declaration/assignment forms, so "for (float i =
+    /// 0.0; i < 4.0; i += 1.0)" shares the statement level code paths; every
+    /// clause stays optional like in HLSL.
+    /// </summary>
+    private ForStatement ParseFor()
+    {
+        ExpectKeyword("for");
+        ExpectSymbol("(");
+
+        ForStatement statement = new();
+        if (!AcceptSymbol(";"))
+        {
+            statement.Initializer = ParseDeclarationOrAssignment();
+            ExpectSymbol(";");
+        }
+
+        if (!AcceptSymbol(";"))
+        {
+            statement.Condition = ParseCondition();
+            ExpectSymbol(";");
+        }
+
+        if (!AcceptSymbol(")"))
+        {
+            statement.Step = ParseDeclarationOrAssignment();
+            ExpectSymbol(")");
+        }
+
+        statement.Body = ParseBlock();
+        return statement;
+    }
+
+    /// <summary>Parses a while loop over a comparison condition.</summary>
+    private WhileStatement ParseWhile()
+    {
+        ExpectKeyword("while");
+        ExpectSymbol("(");
+        WhileStatement statement = new()
+        {
+            Condition = ParseCondition(),
+        };
+        ExpectSymbol(")");
+
+        statement.Body = ParseBlock();
+        return statement;
+    }
+
+    /// <summary>Parses the element count between the brackets of an array declaration.</summary>
+    private int ParseArraySize()
+    {
+        CosmSlLexer.Token size = Current;
+        if (size.Kind != CosmSlLexer.TokenKind.Number || size.Number < 1f || size.Number != MathF.Floor(size.Number))
+        {
+            throw new CosmSlException("An array size must be a positive whole number.", size.Line);
+        }
+
+        Advance();
+        ExpectSymbol("]");
+        return (int)size.Number;
     }
 
     /// <summary>
@@ -439,13 +563,31 @@ internal sealed class CosmSlParser
     private ExpressionNode ParseMemberChain(string name)
     {
         ExpressionNode expression = new VariableRefExpression { VariableName = name };
-        while (AcceptSymbol("."))
+        while (true)
         {
-            expression = new MemberAccessExpression
+            if (AcceptSymbol("."))
             {
-                ObjectRef = expression,
-                MemberName = ExpectIdentifier("a member name"),
-            };
+                expression = new MemberAccessExpression
+                {
+                    ObjectRef = expression,
+                    MemberName = ExpectIdentifier("a member name"),
+                };
+            }
+            else if (AcceptSymbol("["))
+            {
+                // Element access composes with swizzles in both orders:
+                // "weights[2].x" and "output.taps[i]".
+                expression = new ArrayIndexExpression
+                {
+                    ObjectRef = expression,
+                    Index = ParseAdditive(),
+                };
+                ExpectSymbol("]");
+            }
+            else
+            {
+                break;
+            }
         }
 
         return expression;

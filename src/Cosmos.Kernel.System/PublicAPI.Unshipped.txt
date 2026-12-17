@@ -421,6 +421,34 @@ Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Else.set -> void
 Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.IfStatement() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Then.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>!
 Cosmos.Kernel.System.Graphics.CosmSl.IfStatement.Then.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression.ArrayIndexExpression() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression.Index.get -> Cosmos.Kernel.System.Graphics.CosmSl.ExpressionNode!
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression.Index.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression.ObjectRef.get -> Cosmos.Kernel.System.Graphics.CosmSl.ExpressionNode!
+Cosmos.Kernel.System.Graphics.CosmSl.ArrayIndexExpression.ObjectRef.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.BreakStatement
+Cosmos.Kernel.System.Graphics.CosmSl.BreakStatement.BreakStatement() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ContinueStatement
+Cosmos.Kernel.System.Graphics.CosmSl.ContinueStatement.ContinueStatement() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Body.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>!
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Body.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Condition.get -> Cosmos.Kernel.System.Graphics.CosmSl.ExpressionNode?
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Condition.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.ForStatement() -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Initializer.get -> Cosmos.Kernel.System.Graphics.CosmSl.StatementNode?
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Initializer.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Step.get -> Cosmos.Kernel.System.Graphics.CosmSl.StatementNode?
+Cosmos.Kernel.System.Graphics.CosmSl.ForStatement.Step.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.VariableDeclarationStatement.ArraySize.get -> int
+Cosmos.Kernel.System.Graphics.CosmSl.VariableDeclarationStatement.ArraySize.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement.Body.get -> System.Collections.Generic.List<Cosmos.Kernel.System.Graphics.CosmSl.StatementNode!>!
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement.Body.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement.Condition.get -> Cosmos.Kernel.System.Graphics.CosmSl.ExpressionNode!
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement.Condition.set -> void
+Cosmos.Kernel.System.Graphics.CosmSl.WhileStatement.WhileStatement() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.LiteralExpression.LiteralExpression() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.MemberAccessExpression.MemberAccessExpression() -> void
 Cosmos.Kernel.System.Graphics.CosmSl.ParameterNode.ParameterNode() -> void
