@@ -1,4 +1,5 @@
 using System;
+using Cosmos.Kernel.Drivers.Virtio.Display.VirtioGpu;
 using Cosmos.Kernel.System.Graphics.CosmSl;
 using Cosmos.TestRunner.Framework;
 

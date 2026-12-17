@@ -90,13 +90,5 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Cosmos.Kernel.Tests.Audio</_Parameter1>
     </AssemblyAttribute>
-    <!-- The virgl engine lowers CosmSl through the TGSI emitter, and the
-         graphics tests read the text it emits. -->
-    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-      <_Parameter1>Cosmos.Kernel.Drivers</_Parameter1>
-    </AssemblyAttribute>
-    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-      <_Parameter1>Cosmos.Kernel.Tests.Graphic</_Parameter1>
-    </AssemblyAttribute>
   </ItemGroup>
 </Project>

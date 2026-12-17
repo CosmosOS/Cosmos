@@ -3,9 +3,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text;
+using Cosmos.Kernel.System.Graphics.CosmSl;
 
-namespace Cosmos.Kernel.System.Graphics.CosmSl;
+namespace Cosmos.Kernel.Drivers.Virtio.Display.VirtioGpu;
 
 /// <summary>Which pipeline stage a shader is compiled for.</summary>
 internal enum ShaderStage
@@ -1242,7 +1242,7 @@ internal static class TgsiEmitter
 
         private string SerializeText()
         {
-            var text = new StringBuilder();
+            var text = new global::System.Text.StringBuilder();
             text.AppendLine(_stage == ShaderStage.Vertex ? "VERT" : "FRAG");
 
             foreach (TgsiDecl decl in _decls)
@@ -1383,7 +1383,7 @@ internal static class TgsiEmitter
             return instruction.Saturate ? $"{name}_SAT" : name;
         }
 
-        private static void AppendDst(StringBuilder text, Operand dst)
+        private static void AppendDst(global::System.Text.StringBuilder text, Operand dst)
         {
             text.Append(FileName(dst.File));
             text.Append('[');
@@ -1397,7 +1397,7 @@ internal static class TgsiEmitter
             }
         }
 
-        private static void AppendSource(StringBuilder text, Operand source)
+        private static void AppendSource(global::System.Text.StringBuilder text, Operand source)
         {
             text.Append(FileName(source.File));
             text.Append('[');
@@ -1426,7 +1426,7 @@ internal static class TgsiEmitter
             }
         }
 
-        private static void AppendMask(StringBuilder text, uint mask)
+        private static void AppendMask(global::System.Text.StringBuilder text, uint mask)
         {
             if ((mask & 0x1) != 0)
             {
