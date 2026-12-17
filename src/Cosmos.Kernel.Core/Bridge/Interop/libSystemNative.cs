@@ -17,6 +17,18 @@ internal static unsafe partial class libSystemNative
         internal ulong _lastRecordedUserTime;
     }
 
+    [ThreadStatic]
+    private static int s_lastError;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetErrNo")]
+    internal static int SystemNative_GetErrNo() => s_lastError;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetErrNo")]
+    internal static void SystemNative_SetErrNo(int error)
+    {
+        s_lastError = error;
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetCpuUtilization")]
     internal static unsafe double SystemNative_GetCpuUtilization(ProcessCpuInformation* previousCpuInfo)
     {
@@ -611,13 +623,25 @@ internal static unsafe partial class libSystemNative
     // --------------- shared memory: none ---------------
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ShmOpen")]
-    internal static nint SystemNative_ShmOpen(byte* name, int flags, int mode) => -1;
+    internal static nint SystemNative_ShmOpen(byte* name, int flags, int mode)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ShmUnlink")]
-    internal static int SystemNative_ShmUnlink(byte* name) => -1;
+    internal static int SystemNative_ShmUnlink(byte* name)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_MemfdCreate")]
-    internal static nint SystemNative_MemfdCreate(byte* name, int isReadonly) => -1;
+    internal static nint SystemNative_MemfdCreate(byte* name, int isReadonly)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_IsMemfdSupported")]
     internal static int SystemNative_IsMemfdSupported() => 0;

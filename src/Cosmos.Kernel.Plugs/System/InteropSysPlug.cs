@@ -673,19 +673,6 @@ public static class InteropSysPlug
         }
     }
 
-    [PlugMember]
-    public static int GetErrNo()
-    {
-        // Always return 0 (no error) for now
-        return 0;
-    }
-
-    [PlugMember]
-    public static void SetErrNo(int value)
-    {
-        // No-op for now
-    }
-
     /// <summary>
     /// The kernel image is the process; <c>Environment.ProcessPath</c> and
     /// <c>AppContext.BaseDirectory</c> derive from this.
