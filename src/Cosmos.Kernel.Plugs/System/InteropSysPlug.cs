@@ -58,12 +58,13 @@ public static class InteropSysPlug
     /// </summary>
     private sealed class MappingState
     {
-        public MappingState(IntPtr address, ulong length, int fd, long offset, SharedFileMapping? sharedFileMapping)
+        public MappingState(IntPtr address, ulong length, int fd, long offset, bool writable, SharedFileMapping? sharedFileMapping)
         {
             Address = address;
             Length = length;
             Fd = fd;
             Offset = offset;
+            Writable = writable;
             Shared = sharedFileMapping is not null;
             SharedFileMapping = sharedFileMapping;
         }
@@ -72,6 +73,7 @@ public static class InteropSysPlug
         public ulong Length { get; }
         public int Fd { get; }
         public long Offset { get; }
+        public bool Writable { get; }
         [MemberNotNullWhen(true, nameof(SharedFileMapping))]
         public bool Shared { get; }
         public SharedFileMapping? SharedFileMapping { get; }
@@ -172,7 +174,6 @@ public static class InteropSysPlug
     private static unsafe IntPtr MMapCore(IntPtr address, ulong length, PalSys.MemoryMappedProtections protections, PalSys.MemoryMappedFlags flags, int fd, long offset)
     {
         _ = address;
-        _ = protections;
 
         if (length == 0 || offset < 0 || length > long.MaxValue || offset > long.MaxValue - (long)length)
         {
@@ -221,7 +222,8 @@ public static class InteropSysPlug
             }
 
             IntPtr mappingAddress = (IntPtr)((byte*)sharedMapping.Backing + (nuint)offset);
-            if (!TryAddMapping(mappingAddress, length, fd, offset, sharedMapping))
+            bool writable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
+            if (!TryAddMapping(mappingAddress, length, fd, offset, writable, sharedMapping))
             {
                 if (createdSharedMapping)
                 {
@@ -281,7 +283,8 @@ public static class InteropSysPlug
             }
         }
 
-        if (!TryAddMapping((IntPtr)memory, length, anonymous ? -1 : fd, offset, null))
+        bool mappingWritable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
+        if (!TryAddMapping((IntPtr)memory, length, anonymous ? -1 : fd, offset, mappingWritable, null))
         {
             NativeMemory.Free(memory);
             return FailMappingPointer(PalError.ENOMEM);
@@ -335,13 +338,14 @@ public static class InteropSysPlug
     /// <param name="length">The length of the view.</param>
     /// <param name="fd">The file descriptor backing the view, or -1</param>
     /// <param name="offset">The offset in the file backing the view.</param>
+    /// <param name="writable">Whether the view is writable.</param>
     /// <param name="sharedFileMapping">The shared backing for the view, or null if the view is private.</param>
     /// <returns>True if the mapping was added successfully; false if there was not enough memory.</returns>
-    private static bool TryAddMapping(IntPtr address, ulong length, int fd, long offset, SharedFileMapping? sharedFileMapping)
+    private static bool TryAddMapping(IntPtr address, ulong length, int fd, long offset, bool writable, SharedFileMapping? sharedFileMapping)
     {
         try
         {
-            s_mappings.Add(new MappingState(address, length, fd, offset, sharedFileMapping));
+            s_mappings.Add(new MappingState(address, length, fd, offset, writable, sharedFileMapping));
             return true;
         }
         catch (OutOfMemoryException)
@@ -370,9 +374,9 @@ public static class InteropSysPlug
         while (totalRead < mapping.Capacity)
         {
             int chunk = (int)Math.Min(mapping.Capacity - totalRead, int.MaxValue);
-            
+
             PalError error = FileDescriptorTable.PRead(mapping.Fd, (byte*)mapping.Backing + totalRead, chunk, (long)totalRead, out int bytesRead);
-            
+
             if (error != PalError.SUCCESS)
             {
                 return error;
@@ -448,7 +452,7 @@ public static class InteropSysPlug
 
         // Free the old memory block.
         NativeMemory.Free((void*)oldBacking);
-        
+
         return PalError.SUCCESS;
     }
 
@@ -487,7 +491,7 @@ public static class InteropSysPlug
     /// <param name="length">Amount of bytes to write back.</param>
     private static unsafe PalError SyncMapping(MappingState mapping, ulong length)
     {
-        if (!mapping.Shared || mapping.Fd < 0 || length == 0)
+        if (!mapping.Shared || !mapping.Writable || mapping.Fd < 0 || length == 0)
         {
             return PalError.SUCCESS;
         }
@@ -544,7 +548,7 @@ public static class InteropSysPlug
 
         // Only free the shared backing if there is no other view using it.
         var sharedMapping = mapping.SharedFileMapping;
-        
+
         sharedMapping.RefCount--;
         if (sharedMapping.RefCount == 0)
         {
