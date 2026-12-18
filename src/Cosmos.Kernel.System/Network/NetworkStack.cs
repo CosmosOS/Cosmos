@@ -256,7 +256,7 @@ public static class NetworkStack
                     IPv6Packet.IPv6Handler(packetData);
                     break;
                 default:
-                    Serial.WriteString("[NetworkStack] Unknown EtherType, ignoring\n");
+                    // An EtherType the stack does not speak: dropped.
                     break;
             }
         }

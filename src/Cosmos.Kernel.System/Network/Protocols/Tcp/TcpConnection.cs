@@ -635,7 +635,6 @@ internal class TcpConnection : IDisposable
         // from the connection table once the state machine lands on CLOSED.
         if (Detached && Status == Status.CLOSED)
         {
-            Serial.WriteString("[TCP] Detached connection closed, reaping\n");
             RemoveConnection(this);
         }
 
@@ -657,7 +656,6 @@ internal class TcpConnection : IDisposable
         {
             // Connection is closed - just ignore all packets
             // Don't send RST as the connection state may be invalid
-            Serial.WriteString("[TCP] Packet received on CLOSED connection, ignoring\n");
             return;
         }
         else if (Status == Status.TIME_WAIT)
@@ -709,8 +707,6 @@ internal class TcpConnection : IDisposable
                 {
                     SendEmptyPacket(TcpFlags.ACK);
                 }
-
-                Serial.WriteString("[TCP] Sequence number or segment data invalid, packet passed.\n");
             }
         }
     }
@@ -880,15 +876,14 @@ internal class TcpConnection : IDisposable
     /// </summary>
     public void ProcessListen(TcpPacket packet)
     {
-        if (packet._rst)
+        if (packet._rst || packet._fin)
         {
-            Serial.WriteString("[TCP] RST received at LISTEN state, packet passed.\n");
+            // Dropped: a reset on a port that only listens resets nothing,
+            // and a FIN finds no connection to close.
+            return;
         }
-        else if (packet._fin)
-        {
-            Serial.WriteString("[TCP] Connection closed! (FIN received on LISTEN state)\n");
-        }
-        else if (packet._ack)
+
+        if (packet._ack)
         {
             // An acknowledgment of nothing this listener sent: a late segment
             // of a connection that ended. It gets a reset, at the
@@ -906,7 +901,6 @@ internal class TcpConnection : IDisposable
                 // answer, so the peer sends its SYN again a second or more
                 // later, when an accept may have made room, as Linux drops a
                 // SYN its full accept queue has no room for.
-                Serial.WriteString("[TCP] Backlog full, SYN dropped.\n");
                 return;
             }
 
@@ -1030,7 +1024,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Abort(SocketError.ConnectionReset);
-            Serial.WriteString("[TCP] Connection reset!\n");
             return;
         }
 
@@ -1039,7 +1032,6 @@ internal class TcpConnection : IDisposable
             // Something not yet sent
             if (SequenceBefore(TCB.SndNxt, packet.AckNumber))
             {
-                Serial.WriteString("[TCP] ACK for unsent data, sending ACK\n");
                 SendEmptyPacket(TcpFlags.ACK);
                 return;
             }
@@ -1161,8 +1153,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Status = Status.CLOSED;
-
-            Serial.WriteString("[TCP] Connection reset in FIN_WAIT2!\n");
         }
         else if (SkipDataAfterClose(packet) && packet._fin)
         {
@@ -1243,7 +1233,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Abort(SocketError.ConnectionReset);
-            Serial.WriteString("[TCP] Connection reset in CLOSE_WAIT!\n");
         }
         else if (packet._ack)
         {

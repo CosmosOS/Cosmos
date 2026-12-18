@@ -176,14 +176,6 @@ internal class IPv6Packet : InternetPacket
 
         IPv6Packet packet = new(packetData);
 
-        Serial.WriteString("[IPv6] From ");
-        Serial.WriteString(packet.SourceIP.ToString());
-        Serial.WriteString(" to ");
-        Serial.WriteString(packet.DestinationIP.ToString());
-        Serial.WriteString(" next=");
-        Serial.WriteNumber((ulong)packet.NextHeader);
-        Serial.WriteString("\n");
-
         if (PayloadOffset + packet.PayloadLength > packetData.Length)
         {
             Serial.WriteString("[IPv6] Payload length past the frame, dropping\n");
@@ -192,7 +184,6 @@ internal class IPv6Packet : InternetPacket
 
         if (!IsForUs(packet.DestinationIP))
         {
-            Serial.WriteString("[IPv6] Packet not for us, dropping\n");
             return;
         }
 

@@ -1,7 +1,6 @@
 ﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols.Arp;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -237,10 +236,6 @@ public class IPPacket : InternetPacket
                     UdpPacket.UDPHandler(ipPacket);
                     break;
             }
-        }
-        else
-        {
-            Serial.WriteString("[IP] Packet not for us, dropping\n");
         }
     }
 

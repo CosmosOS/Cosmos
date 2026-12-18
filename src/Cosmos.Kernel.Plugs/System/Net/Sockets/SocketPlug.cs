@@ -64,11 +64,7 @@ public static class SocketPlug
 
     public static void CheckSocket(Socket aThis, SocketType socketType, ProtocolType protocolType)
     {
-        Log.WriteString("[SocketPlug] CheckSocket called\n");
         int id = GetId(aThis);
-        Log.WriteString("[SocketPlug] GetId returned: ");
-        Log.WriteNumber(id);
-        Log.WriteString("\n");
 
         if (protocolType == ProtocolType.Udp)
         {
@@ -78,7 +74,6 @@ public static class SocketPlug
                 throw new NotSupportedException("UDP requires Dgram socket type.");
             }
             s_protocolTypes[id] = ProtocolType.Udp;
-            Log.WriteString("[SocketPlug] Created UDP socket\n");
         }
         else if (protocolType == ProtocolType.Tcp)
         {
@@ -88,7 +83,6 @@ public static class SocketPlug
                 throw new NotSupportedException("TCP requires Stream socket type.");
             }
             s_protocolTypes[id] = ProtocolType.Tcp;
-            Log.WriteString("[SocketPlug] Created TCP socket\n");
         }
         else
         {
@@ -315,9 +309,6 @@ public static class SocketPlug
             // Create UDP client with the bound port
             var client = new KernelUdpClient(ipep.Port);
             s_udpClients[id] = client;
-            Log.WriteString("[SocketPlug] UDP socket bound to port ");
-            Log.WriteNumber((ulong)ipep.Port);
-            Log.WriteString("\n");
         }
     }
 
@@ -369,7 +360,6 @@ public static class SocketPlug
 
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? listener))
         {
-            Log.WriteString("[SocketPlug] TcpListener not started, starting...\n");
             StartTcp(aThis);
             listener = s_tcpStateMachines[id];
         }
@@ -451,11 +441,6 @@ public static class SocketPlug
         client.Connect(destAddr, port);
 
         s_remoteEndPoints[id] = new IPEndPoint(address, port);
-        Log.WriteString("[SocketPlug] UDP connected to ");
-        Log.WriteString(destAddr.ToString());
-        Log.WriteString(":");
-        Log.WriteNumber((ulong)port);
-        Log.WriteString("\n");
     }
 
     public static void ConnectTcp(Socket aThis, IPAddress address, int port)
@@ -711,14 +696,6 @@ public static class SocketPlug
         byte[] addrBytes = ipep.Address.GetAddressBytes();
         var destAddr = new Address4(addrBytes[0], addrBytes[1], addrBytes[2], addrBytes[3]);
 
-        Log.WriteString("[SocketPlug] SendTo destAddr=");
-        Log.WriteNumber(addrBytes[0]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[1]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[2]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[3]); Log.WriteString(" port=");
-        Log.WriteNumber(ipep.Port);
-        Log.WriteString("\n");
-
         client.Send(data, destAddr, ipep.Port);
         NetworkStack.Update();
 
@@ -938,27 +915,19 @@ public static class SocketPlug
 
     public static void CloseTcp(Socket aThis, int timeout)
     {
-        Log.WriteString("[SocketPlug] CloseTcp: entering\n");
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
         {
-            Log.WriteString("[SocketPlug] CloseTcp: no state machine found, returning\n");
             return;
         }
 
-        Log.WriteString("[SocketPlug] CloseTcp: status=");
-        Log.WriteNumber((ulong)sm.Status);
-        Log.WriteString("\n");
-
         if (sm.Status == Status.CLOSED)
         {
-            Log.WriteString("[SocketPlug] CloseTcp: already closed, cleaning up\n");
             TcpConnection.RemoveConnection(sm);
             s_tcpStateMachines.Remove(id);
             s_endpoints.Remove(id);
             s_localEndPoints.Remove(id);
             s_remoteEndPoints.Remove(id);
-            Log.WriteString("[SocketPlug] CloseTcp: cleanup done\n");
             return;
         }
         else if (sm.Status == Status.CLOSING)
@@ -966,13 +935,11 @@ public static class SocketPlug
             // Both FINs crossed: the acknowledgment of ours moves on to
             // TIME_WAIT, which the connection then spends on its own.
             sm.WaitLeaveStatus(Status.CLOSING, timeout);
-            if (!RemoveOrDetach(sm))
-            {
-                // In TIME_WAIT, or still waiting for the acknowledgment of
-                // our FIN: TcpConnection reaps the connection once it
-                // reaches CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: simultaneous close pending, detaching connection\n");
-            }
+
+            // Unless CLOSED already, detached: in TIME_WAIT, or still
+            // waiting for the acknowledgment of our FIN, the connection
+            // goes on, and TcpConnection reaps it once it reaches CLOSED.
+            RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
             s_endpoints.Remove(id);
@@ -1007,14 +974,11 @@ public static class SocketPlug
                 sm.WaitLeaveStatus(closing, timeout);
             }
 
-            if (!RemoveOrDetach(sm))
-            {
-                // The peer has not acknowledged our FIN yet, or holds its
-                // half open: the connection finishes in the background, its
-                // FIN sent again until acknowledged, and TcpConnection reaps
-                // it on CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: close pending, detaching connection\n");
-            }
+            // Unless CLOSED already, detached: when the peer has not
+            // acknowledged our FIN yet, or holds its half open, the
+            // connection finishes in the background, its FIN sent again
+            // until acknowledged, and TcpConnection reaps it on CLOSED.
+            RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
         }
