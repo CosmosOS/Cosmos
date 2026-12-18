@@ -131,6 +131,32 @@ internal sealed class ScriptedTcpPeer
         return Inject(new TcpPacket((byte[])_last.Clone()), AnswerSettleMilliseconds);
     }
 
+    /// <summary>
+    /// Sends the last segment again at its sequence number, acknowledging
+    /// everything the connection sent since: a BSD peer, QEMU's user network
+    /// among them, sets its FIN on each segment until that FIN is
+    /// acknowledged, and a peer whose bytes went unacknowledged sends them
+    /// again with what it has received since.
+    /// </summary>
+    /// <returns>The segments the connection sent in answer, in order.</returns>
+    /// <exception cref="InvalidOperationException">The peer sent nothing yet.</exception>
+    public List<TcpPacket> RepeatAcknowledging()
+    {
+        if (_last is null)
+        {
+            throw new InvalidOperationException("The peer sent nothing to repeat");
+        }
+
+        Observe();
+        TcpPacket last = new((byte[])_last.Clone());
+        byte[] payload = last.TcpData;
+        TcpPacket segment = payload.Length == 0
+            ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, last.SequenceNumber, _acknowledgment, 20, last.FlagBits, last.WindowSize, 0)
+            : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, last.SequenceNumber, _acknowledgment, 20, last.FlagBits, last.WindowSize, 0, payload);
+        _last = (byte[])segment.RawData.Clone();
+        return Inject(segment, AnswerSettleMilliseconds);
+    }
+
     private List<TcpPacket> Inject(TcpPacket segment, uint settleMilliseconds)
     {
         int before = _device.FramesSent;
