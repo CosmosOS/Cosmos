@@ -694,10 +694,12 @@ internal class TcpConnection : IDisposable
         }
         else if (packet._ack)
         {
-            TCB.RcvNxt = packet.SequenceNumber;
-            TCB.SndNxt = packet.AckNumber;
-
-            Status = Status.ESTABLISHED;
+            // An acknowledgment of nothing this listener sent: a late segment
+            // of a connection that ended. It gets a reset, at the
+            // acknowledged sequence number, so the peer drops its side (RFC
+            // 9293, section 3.10.7.2). The listener keeps listening.
+            new TcpPacket(packet.DestinationIP, packet.SourceIP, packet.DestinationPort, packet.SourcePort,
+                packet.AckNumber, 0, 20, (byte)TcpFlags.RST, 0, 0).Network.Enqueue();
         }
         else if (packet._syn)
         {
