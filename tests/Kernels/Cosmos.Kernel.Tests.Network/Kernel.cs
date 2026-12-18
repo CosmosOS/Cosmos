@@ -19,6 +19,7 @@ using DotNetDns = System.Net.Dns;
 using DotNetTcpClient = System.Net.Sockets.TcpClient;
 using DotNetTcpListener = System.Net.Sockets.TcpListener;
 using DotNetUdpClient = System.Net.Sockets.UdpClient;
+using Interlocked = System.Threading.Interlocked;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
@@ -112,6 +113,16 @@ public class Kernel : Sys.Kernel
     private const int AcceptReturned = 3;
     private static int s_acceptOutcome;
 
+    // The threads of Socket_TablesFromThreads, how long they work, and what
+    // they report.
+    private const int TableThreads = 4;
+    private const int TableChurnMilliseconds = 2000;
+    private const int TableEndPointsPerThread = 50_000;
+    private const int TableEndPointsPerSocket = 256;
+    private static int s_tableErrors;
+    private static int s_tableRounds;
+    private static int s_tableThreadsDone;
+
     // The lowest retransmission timeout, and how much earlier a first copy
     // may reach the device than the timeout says: the original leaves the
     // queue after the timer is armed.
@@ -163,7 +174,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 42);
+        TR.Start("Network Tests", expectedTests: 43);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -226,6 +237,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_BacklogLimit", TestTCPBacklogLimit);
         TR.Run("TCP_ListenerCloseResetsQueued", TestTCPListenerCloseResetsQueued);
         TR.Run("TCP_AcceptAbortedByClose", TestTCPAcceptAbortedByClose);
+
+        // The socket plugs' tables, from several threads at once
+        TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -2447,6 +2461,85 @@ public class Kernel : Sys.Kernel
             Volatile.Write(ref s_acceptOutcome,
                 ex is SocketException { SocketErrorCode: SocketError.OperationAborted } ? AcceptAborted : AcceptFailedOtherwise);
         }
+    }
+
+    // ==================== Socket plug tables ====================
+
+    private static void TestSocketTablesFromThreads()
+    {
+        Volatile.Write(ref s_tableErrors, 0);
+        Volatile.Write(ref s_tableRounds, 0);
+        Volatile.Write(ref s_tableThreadsDone, 0);
+        long until = Stopwatch.GetTimestamp() + (TableChurnMilliseconds * Stopwatch.Frequency / 1000);
+        for (int i = 0; i < TableThreads; i++)
+        {
+            int thread = i;
+            new Thread(() => ChurnSocketTables(thread, until)).Start();
+        }
+
+        // The threads stop at the deadline; one still running seconds later
+        // is stuck in a table whose chain loops.
+        long deadline = until + (3 * Stopwatch.Frequency);
+        while (Volatile.Read(ref s_tableThreadsDone) < TableThreads && Stopwatch.GetTimestamp() < deadline)
+        {
+            TimerManager.Wait(50);
+        }
+
+        int done = Volatile.Read(ref s_tableThreadsDone);
+        int errors = Volatile.Read(ref s_tableErrors);
+        Log.WriteString("[Test] Socket_TablesFromThreads: " + Volatile.Read(ref s_tableRounds) + " rounds, " + done + " threads finished, " + errors + " errors\n");
+        Assert.True(done == TableThreads && errors == 0,
+            TableThreads + " threads creating end points and sockets at once should all finish and read back every value, "
+            + done + " finished, " + errors + " values lost or exceptions");
+    }
+
+    /// <summary>
+    /// Creates end points until <paramref name="until"/>, at most
+    /// <see cref="TableEndPointsPerThread"/>, and a socket every
+    /// <see cref="TableEndPointsPerSocket"/>, and reads back what it stored
+    /// for each: a port in the end point plug's table, a timeout in the
+    /// socket plug's, every socket closed again. What does not come back,
+    /// and an exception, counts in <see cref="s_tableErrors"/>. End points
+    /// make most of the rounds: the socket plug writes a log line to the
+    /// serial port per socket, which would take up the threads' time.
+    /// </summary>
+    private static void ChurnSocketTables(int thread, long until)
+    {
+        int errors = 0;
+        int round = 1;
+        try
+        {
+            for (; round <= TableEndPointsPerThread && Stopwatch.GetTimestamp() < until; round++)
+            {
+                int port = 1 + (thread * 10_000) + (round % 10_000);
+                IPEndPoint endPoint = new(IPAddress.Loopback, port);
+                if (endPoint.Port != port)
+                {
+                    errors++;
+                }
+
+                if (round % TableEndPointsPerSocket == 0)
+                {
+                    int timeout = (thread * 1_000_000) + round;
+                    Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    socket.ReceiveTimeout = timeout;
+                    if (socket.ReceiveTimeout != timeout)
+                    {
+                        errors++;
+                    }
+
+                    socket.Close();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            errors++;
+        }
+
+        Interlocked.Add(ref s_tableErrors, errors);
+        Interlocked.Add(ref s_tableRounds, round - 1);
+        Interlocked.Increment(ref s_tableThreadsDone);
     }
 
     /// <summary>

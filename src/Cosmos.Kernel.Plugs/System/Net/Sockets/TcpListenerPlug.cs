@@ -10,8 +10,8 @@ namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
 public static class TcpListenerPlug
 {
     // Store listener state per instance
-    public static readonly Dictionary<int, Socket> _serverSockets = [];
-    public static readonly Dictionary<int, IPEndPoint> _serverSocketEPs = [];
+    internal static readonly PlugTable<Socket> s_serverSockets = new();
+    internal static readonly PlugTable<IPEndPoint> s_serverSocketEPs = new();
 
     // Use object memory address as unique ID
     public static unsafe int GetId(TcpListener aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -24,8 +24,8 @@ public static class TcpListenerPlug
         ArgumentNullException.ThrowIfNull(localEP);
 
         int id = GetId(aThis);
-        _serverSocketEPs[id] = localEP;
-        _serverSockets[id] = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        s_serverSocketEPs[id] = localEP;
+        s_serverSockets[id] = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
     }
 
     [PlugMember(".ctor")]
@@ -46,10 +46,10 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] IPEndPoint created\n");
 
         Log.WriteString("[TcpListenerPlug] Storing endpoint\n");
-        _serverSocketEPs[id] = ep;
+        s_serverSocketEPs[id] = ep;
 
         Log.WriteString("[TcpListenerPlug] Creating socket\n");
-        _serverSockets[id] = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        s_serverSockets[id] = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         Log.WriteString("[TcpListenerPlug] Socket created\n");
     }
 
@@ -57,18 +57,18 @@ public static class TcpListenerPlug
     public static Socket? get_Server(TcpListener aThis)
     {
         int id = GetId(aThis);
-        return _serverSockets.TryGetValue(id, out var socket) ? socket : null;
+        return s_serverSockets.TryGetValue(id, out var socket) ? socket : null;
     }
 
     [PlugMember("get_LocalEndpoint")]
     public static EndPoint? get_LocalEndpoint(TcpListener aThis)
     {
         int id = GetId(aThis);
-        if (_serverSockets.TryGetValue(id, out Socket? socket) && socket.LocalEndPoint is not null)
+        if (s_serverSockets.TryGetValue(id, out Socket? socket) && socket.LocalEndPoint is not null)
         {
             return socket.LocalEndPoint;
         }
-        return _serverSocketEPs.TryGetValue(id, out var ep) ? ep : null;
+        return s_serverSocketEPs.TryGetValue(id, out var ep) ? ep : null;
     }
 
     [PlugMember]
@@ -77,7 +77,7 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] Start()\n");
 
         int id = GetId(aThis);
-        if (!_serverSockets.TryGetValue(id, out var socket) || !_serverSocketEPs.TryGetValue(id, out var ep))
+        if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
         {
             throw new InvalidOperationException("TcpListener not initialized");
         }
@@ -96,7 +96,7 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] Start(backlog)\n");
 
         int id = GetId(aThis);
-        if (!_serverSockets.TryGetValue(id, out var socket) || !_serverSocketEPs.TryGetValue(id, out var ep))
+        if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
         {
             throw new InvalidOperationException("TcpListener not initialized");
         }
@@ -115,19 +115,19 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] Stop()\n");
 
         int id = GetId(aThis);
-        if (_serverSockets.TryGetValue(id, out var socket))
+        if (s_serverSockets.TryGetValue(id, out var socket))
         {
             socket.Close();
-            _serverSockets.Remove(id);
+            s_serverSockets.Remove(id);
         }
-        _serverSocketEPs.Remove(id);
+        s_serverSocketEPs.Remove(id);
     }
 
     [PlugMember]
     public static bool Pending(TcpListener aThis)
     {
         int id = GetId(aThis);
-        if (!_serverSockets.TryGetValue(id, out var socket))
+        if (!s_serverSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("TcpListener not started");
         }
@@ -141,7 +141,7 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] AcceptSocket()\n");
 
         int id = GetId(aThis);
-        if (!_serverSockets.TryGetValue(id, out var socket))
+        if (!s_serverSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("TcpListener not started");
         }
@@ -155,7 +155,7 @@ public static class TcpListenerPlug
         Log.WriteString("[TcpListenerPlug] AcceptTcpClient()\n");
 
         int id = GetId(aThis);
-        if (!_serverSockets.TryGetValue(id, out var socket))
+        if (!s_serverSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("TcpListener not started");
         }
