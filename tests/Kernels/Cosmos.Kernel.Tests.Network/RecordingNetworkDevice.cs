@@ -30,6 +30,15 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
     /// <summary>A copy of each frame the stack handed to <see cref="Send"/>, in order.</summary>
     public List<byte[]> Frames { get; } = [];
 
+    /// <summary>
+    /// How many of the next frames to refuse, as a driver whose transmit ring
+    /// is full does: <see cref="Send"/> returns false and keeps no copy.
+    /// </summary>
+    public int RefuseNext { get; set; }
+
+    /// <summary>How many frames <see cref="Send"/> refused.</summary>
+    public int Refused { get; private set; }
+
     public RecordingNetworkDevice(string name, MacAddress mac)
     {
         Name = name;
@@ -50,6 +59,13 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
 
     public bool Send(byte[] data, int length)
     {
+        if (RefuseNext > 0)
+        {
+            RefuseNext--;
+            Refused++;
+            return false;
+        }
+
         Frames.Add(data.AsSpan(0, length).ToArray());
         return true;
     }

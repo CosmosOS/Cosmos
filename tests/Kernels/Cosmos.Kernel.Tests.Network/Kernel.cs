@@ -108,7 +108,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 31);
+        TR.Start("Network Tests", expectedTests: 32);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -150,6 +150,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_PeerFinWaitsForClose", TestTCPPeerFinWaitsForClose);
         TR.Run("TCP_ClientPeerClosesFirst", TestTCPClientPeerClosesFirst);
         TR.Run("TCP_ServerHalfClose", TestTCPServerHalfClose);
+
+        // TCP reliability against a scripted peer: a frame the driver refuses
+        TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -1669,6 +1672,36 @@ public class Kernel : Sys.Kernel
             Assert.Fail("Serving a half-closing client threw: " + ex.Message);
             client.Close();
             listener.Stop();
+        }
+    }
+
+    // ==================== TCP reliability ====================
+
+    private static void TestTCPRefusedFrameSentAgain()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The driver's transmit ring is full for one frame: the SYN|ACK
+            // stays queued and is handed to the device again.
+            second.RefuseNext = 1;
+            List<TcpPacket> answers = peer.Send(TcpFlags.SYN);
+            Assert.True(second.Refused == 1, "The device should have refused one frame, refused " + second.Refused);
+            Assert.True(answers.Count == 1 && answers[0].FlagBits == (byte)(TcpFlags.SYN | TcpFlags.ACK),
+                "The refused SYN|ACK should reach the device on a later try, got " + answers.Count + " segments");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            peer.Remove();
+            UnregisterSecondAdapter(second);
         }
     }
 
