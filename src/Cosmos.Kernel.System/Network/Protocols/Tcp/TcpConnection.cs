@@ -54,7 +54,7 @@ internal class TcpConnection : IDisposable
     /// window. A send blocks while it is full, so what a connection holds to
     /// send stays within 32 KiB whatever the application writes.
     /// </summary>
-    private const int SendBufferSize = 32768;
+    internal const int SendBufferSize = 32768;
 
     /// <summary>
     /// The segment size this end sends until the peer announces one: a
@@ -238,8 +238,10 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// The bytes waiting to leave or to be acknowledged, the ones at
     /// <see cref="TransmissionControlBlock.SndUna"/> first, from
-    /// <see cref="_sendOffset"/>. Grown up to <see cref="SendBufferSize"/>,
-    /// under the stack's lock.
+    /// <see cref="_sendOffset"/>. Borrowed from <see cref="SendBufferPool"/>
+    /// when bytes are queued, grown up to <see cref="SendBufferSize"/>, and
+    /// given back once the peer acknowledged them all or the connection
+    /// ends: empty while nothing waits. Under the stack's lock.
     /// </summary>
     private byte[] _send = [];
 
@@ -1775,8 +1777,9 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// Makes room in <see cref="_send"/> for <paramref name="count"/> more
     /// bytes after the queued ones: moves them to the front of the array, or
-    /// to one twice as large, at most <see cref="SendBufferSize"/>. Under the
-    /// stack's lock.
+    /// to one at least twice as large, at most <see cref="SendBufferSize"/>,
+    /// borrowed from <see cref="SendBufferPool"/>, which takes the old one
+    /// back. Under the stack's lock.
     /// </summary>
     private void ReserveSend(int count)
     {
@@ -1788,21 +1791,44 @@ internal class TcpConnection : IDisposable
         int required = _sendLength + count;
         byte[] target = required <= _send.Length
             ? _send
-            : new byte[Math.Min(SendBufferSize, Math.Max(required, _send.Length * 2))];
+            : SendBufferPool.Lend(Math.Max(required, _send.Length * 2));
         _send.AsSpan(_sendOffset, _sendLength).CopyTo(target);
-        _send = target;
+        if (target != _send)
+        {
+            SendBufferPool.Return(_send);
+            _send = target;
+        }
+
         _sendOffset = 0;
     }
 
-    /// <summary>Drops the first <paramref name="count"/> bytes of the send buffer, which the peer acknowledged. Under the stack's lock.</summary>
+    /// <summary>
+    /// Drops the first <paramref name="count"/> bytes of the send buffer,
+    /// which the peer acknowledged, and gives the buffer back once it holds
+    /// no more. Under the stack's lock.
+    /// </summary>
     private void DropAcknowledged(int count)
     {
         _sendOffset += count;
         Volatile.Write(ref _sendLength, _sendLength - count);
         if (_sendLength == 0)
         {
-            _sendOffset = 0;
+            ReturnSendBuffer();
         }
+    }
+
+    /// <summary>
+    /// Gives the send buffer back to <see cref="SendBufferPool"/> and leaves
+    /// the connection with an empty one: the peer acknowledged every byte, or
+    /// the connection sends no more. The next queued bytes borrow another.
+    /// Under the stack's lock.
+    /// </summary>
+    private void ReturnSendBuffer()
+    {
+        SendBufferPool.Return(_send);
+        _send = [];
+        _sendOffset = 0;
+        Volatile.Write(ref _sendLength, 0);
     }
 
     /// <summary>
@@ -1816,9 +1842,7 @@ internal class TcpConnection : IDisposable
         Error = error;
         Status = Status.CLOSED;
         _timerDeadline = 0;
-        _send = [];
-        _sendOffset = 0;
-        Volatile.Write(ref _sendLength, 0);
+        ReturnSendBuffer();
     }
 
     /// <summary>
@@ -2120,14 +2144,12 @@ internal class TcpConnection : IDisposable
         }
     }
 
-    /// <summary>Drops the receive and send buffers. Under the stack's lock.</summary>
+    /// <summary>Drops the receive buffer and gives the send buffer back. Under the stack's lock.</summary>
     private void ReleaseBuffers()
     {
         _data = [];
         _dataOffset = 0;
         _dataLength = 0;
-        _send = [];
-        _sendOffset = 0;
-        Volatile.Write(ref _sendLength, 0);
+        ReturnSendBuffer();
     }
 }
