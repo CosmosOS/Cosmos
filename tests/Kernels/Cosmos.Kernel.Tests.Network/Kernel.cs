@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -7,6 +8,7 @@ using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Network.Protocols.IPv4;
 using Cosmos.Kernel.System.Network.Protocols.IPv6;
+using Cosmos.Kernel.System.Network.Protocols.Tcp;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
 using Cosmos.Kernel.System.Timers;
 using Cosmos.TestRunner.Framework;
@@ -41,6 +43,13 @@ public class Kernel : Sys.Kernel
     private const ushort TcpClientPort = 5557;  // Kernel connects to test runner
     private const ushort TcpServerPort = 5558;  // Kernel listens, test runner connects
     private const ushort TcpLingerPort = 5559;  // Kernel connects, test runner echoes but never closes its side
+
+    // The scripted TCP cells: a peer on the second adapter's network,
+    // whose MAC the cells cache, and the ports of the exchange.
+    private static readonly Address4 s_scriptedPeer = new(192, 168, 77, 9);
+    private static readonly byte[] s_scriptedPeerMac = [0x52, 0x54, 0x00, 0xDD, 0xEE, 0x09];
+    private const ushort ScriptedListenPort = 6001;
+    private const ushort ScriptedPeerPort = 40001;
 
     // The host request TCP_ServerAccept sends once its listener is up: the
     // engine's TcpTestServer then connects to TcpServerPort and runs the echo
@@ -82,7 +91,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 27);
+        TR.Start("Network Tests", expectedTests: 28);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -117,6 +126,10 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ClientConnect", TestTCPClientConnect);
         TR.Run("TCP_ServerAccept", TestTCPServerAccept);
         TR.Run("TCP_CloseNoPeerFin", TestTCPCloseWithoutPeerFin);
+
+        // TCP handshake, segment by segment against a scripted peer on
+        // the second adapter
+        TR.Run("TCP_HandshakeAnnouncesMss", TestTCPHandshakeAnnouncesMss);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -1374,6 +1387,82 @@ public class Kernel : Sys.Kernel
         {
             Log.WriteString("[Test] TCP lingering-close test failed with exception\n");
             Assert.True(false, "TCP lingering-close test failed with exception");
+        }
+    }
+
+    // ==================== TCP handshake ====================
+
+    /// <summary>
+    /// Registers the second adapter and a scripted peer on its network, with
+    /// a connection listening for it.
+    /// </summary>
+    /// <returns>The peer, or <see langword="null"/> once the cell failed: the manager refused the device.</returns>
+    private static ScriptedTcpPeer? StartScriptedPeer(RecordingNetworkDevice device)
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        if (!RegisterSecondAdapter(device).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return null;
+        }
+
+        return new ScriptedTcpPeer(device, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac),
+            ScriptedListenPort, ScriptedPeerPort, 5000);
+    }
+
+    private static void TestTCPHandshakeAnnouncesMss()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            List<TcpPacket> answers = peer.Send(TcpFlags.SYN);
+            Assert.True(answers.Count == 1, "A SYN should get one segment back, got " + answers.Count);
+            if (answers.Count == 0)
+            {
+                return;
+            }
+
+            TcpPacket synAck = answers[0];
+            Assert.True(synAck.FlagBits == (byte)(TcpFlags.SYN | TcpFlags.ACK), "The answer should be a SYN|ACK, got " + synAck.GetFlags());
+            Assert.True(synAck.AckNumber == 5001, "The SYN|ACK should acknowledge the SYN (5001), got " + synAck.AckNumber);
+            Assert.True(synAck.VerifyChecksum(), "The SYN|ACK's checksum should verify");
+
+            // Without the option the peer may send 536 bytes per segment at
+            // most, where a 1500 byte Ethernet frame carries 1460.
+            TcpOption? mss = null;
+            if (synAck.Options is not null)
+            {
+                foreach (TcpOption option in synAck.Options)
+                {
+                    if (option.Kind == 2)
+                    {
+                        mss = option;
+                    }
+                }
+            }
+
+            Assert.True(mss is not null, "The SYN|ACK should announce a maximum segment size");
+            if (mss?.Data is not null && mss.Data.Length == 2)
+            {
+                int size = (mss.Data[0] << 8) | mss.Data[1];
+                Assert.True(size == 1460, "The SYN|ACK should announce 1460 bytes over IPv4, got " + size);
+            }
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
         }
     }
 

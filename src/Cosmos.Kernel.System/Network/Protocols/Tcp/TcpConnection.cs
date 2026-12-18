@@ -32,6 +32,20 @@ internal class TcpConnection : IDisposable
     public const ushort TcpWindowSize = 32768;
 
     /// <summary>
+    /// The maximum segment size the SYN segments announce over IPv4: a
+    /// 1500 byte Ethernet payload less the IPv4 and TCP headers (20 bytes
+    /// each). The drivers take frames up to 2048 bytes.
+    /// </summary>
+    private const ushort MaximumSegmentSizeIPv4 = 1460;
+
+    /// <summary>
+    /// The maximum segment size the SYN segments announce over IPv6: a
+    /// 1500 byte Ethernet payload less the 40 byte IPv6 header and the
+    /// 20 byte TCP header.
+    /// </summary>
+    private const ushort MaximumSegmentSizeIPv6 = 1440;
+
+    /// <summary>
     /// The first port of the dynamic range <see cref="GetDynamicPort"/> hands out.
     /// </summary>
     public const ushort DynamicPortStart = 49152;
@@ -759,17 +773,28 @@ internal class TcpConnection : IDisposable
     /// Sends an empty packet. The segment is built from the TCB and queued
     /// under the stack's lock, so the numbers it carries are the ones the
     /// receive path sees next; the queue is pumped after the lock is let go.
+    /// A SYN announces the largest segment this end takes, without which
+    /// the peer sends 536 bytes at most.
     /// </summary>
     public void SendEmptyPacket(TcpFlags flag)
     {
         using (NetworkStackLock.Enter())
         {
-            QueuePacket(new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                TCB.SndNxt, TCB.RcvNxt, 20, (byte)flag, (ushort)TCB.RcvWnd, 0));
+            QueuePacket((flag & TcpFlags.SYN) != 0
+                ? new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+                    TCB.SndNxt, TCB.RcvNxt, (byte)flag, (ushort)TCB.RcvWnd, MaximumSegmentSize)
+                : new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+                    TCB.SndNxt, TCB.RcvNxt, 20, (byte)flag, (ushort)TCB.RcvWnd, 0));
         }
 
         NetworkStack.Update();
     }
+
+    /// <summary>
+    /// The maximum segment size this end's SYN announces, by the IP version
+    /// of its local address.
+    /// </summary>
+    private ushort MaximumSegmentSize => LocalEndPoint.Address is Address6 ? MaximumSegmentSizeIPv6 : MaximumSegmentSizeIPv4;
 
     /// <summary>
     /// Sends an empty packet with the given sequence number, as

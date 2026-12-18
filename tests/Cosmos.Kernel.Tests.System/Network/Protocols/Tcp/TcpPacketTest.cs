@@ -104,6 +104,29 @@ public class TcpPacketTest
             Assert.That(new TcpPacket(packet.RawData).VerifyChecksum(), Is.False);
         }
 
+        [Test]
+        public void GivenAMaximumSegmentSize_TheSynCarriesItAsAnOption()
+        {
+            TcpPacket packet = new(s_localV4, s_peerV4, LocalPort, PeerPort,
+                1000, 0, (byte)TcpFlags.SYN, 8192, 1460);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(packet.Network.DataLength, Is.EqualTo(24));
+                Assert.That(packet.TcpHeaderLength, Is.EqualTo(24));
+                Assert.That(packet.TcpDataLength, Is.EqualTo(0));
+                // Data offset 6, in the upper nibble.
+                Assert.That(packet.RawData[34 + 12], Is.EqualTo(0x60));
+                Assert.That(packet.RawData.AsSpan(54, 4).ToArray(), Is.EqualTo(new byte[] { 2, 4, 0x05, 0xB4 }));
+                Assert.That(packet.GetFlags(), Is.EqualTo("SYN"));
+                Assert.That(packet.Checksum, Is.EqualTo(0x8678));
+                Assert.That(packet.VerifyChecksum(), Is.True);
+                Assert.That(packet.Options, Has.Count.EqualTo(1));
+                Assert.That(packet.Options![0].Kind, Is.EqualTo(2));
+                Assert.That(packet.Options[0].Length, Is.EqualTo(4));
+                Assert.That(packet.Options[0].Data, Is.EqualTo(new byte[] { 0x05, 0xB4 }));
+            });
+        }
     }
 
     public class OverIPv6 : TcpPacketTest
