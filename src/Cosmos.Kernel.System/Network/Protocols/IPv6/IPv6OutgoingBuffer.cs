@@ -67,7 +67,8 @@ internal static class IPv6OutgoingBuffer
     /// a segment) keeps it through the wait: a frame the device refused
     /// still leaves as soon as the device sent the one before it, which both
     /// drivers see without the kit worker, but an advertisement does not
-    /// come in meanwhile.
+    /// come in meanwhile. Past the cap it drops what is still queued and
+    /// hands back the frames lent to its segments.
     /// </summary>
     internal static void Send()
     {
@@ -86,6 +87,11 @@ internal static class IPv6OutgoingBuffer
                 if (iterations >= MaxIterations)
                 {
                     Serial.WriteString("[IPv6] Queue abandoned: no neighbor advertisement, or the device kept refusing frames\n");
+                    foreach (Entry entry in s_queue)
+                    {
+                        entry.Packet.ReleaseFrame();
+                    }
+
                     s_queue.Clear();
                     return;
                 }

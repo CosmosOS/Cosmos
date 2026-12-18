@@ -8,7 +8,8 @@ namespace Cosmos.Kernel.System.Network.Protocols;
 /// largest the stack sends and the one a transfer sends most: 11 of the 18
 /// frames of a 16 KiB page. A connection builds the segment in a lent frame
 /// and the outgoing buffer takes the frame back once the device copied it,
-/// which every device does before its send returns; a packet anything else
+/// which every device does before its send returns, or once it gives up on
+/// the queue the segment waits in; a packet anything else
 /// built keeps an array of its own. <c>ArrayPool</c> does not fit: it lends
 /// an array at least as long as asked, 2048 bytes for a frame, where the
 /// length of <see cref="EthernetPacket.RawData"/> is the frame's. Takes the

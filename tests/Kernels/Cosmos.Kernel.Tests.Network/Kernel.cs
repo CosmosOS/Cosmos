@@ -6,6 +6,8 @@ using System.Text;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
+using Cosmos.Kernel.System.Network.Protocols;
+using Cosmos.Kernel.System.Network.Protocols.Arp;
 using Cosmos.Kernel.System.Network.Protocols.IPv4;
 using Cosmos.Kernel.System.Network.Protocols.IPv6;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -115,6 +117,14 @@ public class Kernel : Sys.Kernel
     private const int FrameRounds = 4;
     private const int RoundSegments = 8;
     private const int FullFrameLength = 1514;
+
+    // The cell on the frames of segments an outgoing buffer gives up on: the
+    // ports its segments carry, and the payload that fills a frame behind
+    // the IPv4 headers and behind the IPv6 ones.
+    private const ushort AbandonedQueuePort = 6022;
+    private const ushort AbandonedQueuePeerPort = 40039;
+    private const int FullIPv4SegmentPayload = 1460;
+    private const int FullIPv6SegmentPayload = 1440;
 
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
@@ -234,7 +244,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 53);
+        TR.Start("Network Tests", expectedTests: 54);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -295,6 +305,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
         TR.Run("TCP_LentFramesLeaveIntact", TestTCPLentFramesLeaveIntact);
         TR.Run("TCP_FullSegmentsReuseFrames", TestTCPFullSegmentsReuseFrames);
+        TR.Run("TCP_AbandonedQueueReturnsFrames", TestTCPAbandonedQueueReturnsFrames);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -2548,6 +2559,82 @@ public class Kernel : Sys.Kernel
         {
             second.RefuseNext = 0;
             CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPAbandonedQueueReturnsFrames()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        NetworkAdapter adapter = RegisterSecondAdapter(second);
+        if (!adapter.IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            Assert.True(linkLocal is not null, "The second adapter should carry a link-local address");
+            if (linkLocal is null)
+            {
+                return;
+            }
+
+            // A full segment over each version, built in a lent frame and
+            // queued: over IPv4 to the scripted peer, whose MAC address the
+            // cell puts in the ARP cache, and over IPv6 to the all-nodes
+            // address, a multicast one that needs no neighbor. Neither
+            // buffer waits on a resolution, which writes a serial line each
+            // pass, so the device refusing every frame is all that makes
+            // each give up on its queue after its last pass.
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Update(s_scriptedPeer, new MacAddress(s_scriptedPeerMac));
+            }
+
+            TcpPacket overIPv4 = TcpPacket.CreateInLentFrame(s_secondAddress, s_scriptedPeer, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv4SegmentPayload]);
+            TcpPacket overIPv6 = TcpPacket.CreateInLentFrame(linkLocal, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]);
+            byte[] frame4 = overIPv4.RawData;
+            byte[] frame6 = overIPv6.RawData;
+            Assert.True(overIPv4.Network.FrameLent && overIPv6.Network.FrameLent, "Both segments should be built in lent frames");
+            Assert.True(overIPv4.Network.Enqueue() && overIPv6.Network.Enqueue(), "Both segments should be queued on the second adapter");
+
+            second.RefuseNext = int.MaxValue;
+            IPv4OutgoingBuffer.Send();
+            IPv6OutgoingBuffer.Send();
+            second.RefuseNext = 0;
+
+            Assert.True(!overIPv4.Network.FrameLent, "The IPv4 buffer should hand back the frame of the segment it gave up on");
+            Assert.True(!overIPv6.Network.FrameLent, "The IPv6 buffer should hand back the frame of the segment it gave up on");
+
+            // The two frames are back in the pool: the next two it lends.
+            byte[] first;
+            byte[] next;
+            using (NetworkStackLock.Enter())
+            {
+                first = FramePool.Lend();
+                next = FramePool.Lend();
+                FramePool.Return(next);
+                FramePool.Return(first);
+            }
+
+            bool firstBack = ReferenceEquals(first, frame4) || ReferenceEquals(first, frame6);
+            bool nextBack = ReferenceEquals(next, frame4) || ReferenceEquals(next, frame6);
+            Assert.True(firstBack && nextBack && !ReferenceEquals(first, next),
+                "The pool should lend the two frames the buffers gave back next");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Cache?.Remove(s_scriptedPeer);
+            }
+
+            UnregisterSecondAdapter(second);
         }
     }
 

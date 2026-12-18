@@ -98,7 +98,8 @@ internal static class IPv4OutgoingBuffer
     /// answers a segment) keeps it through the wait: a frame the device
     /// refused still leaves as soon as the device sent the one before it,
     /// which both drivers see without the kit worker, but an ARP reply does
-    /// not come in meanwhile.
+    /// not come in meanwhile. Past the cap it drops what is still queued
+    /// and hands back the frames lent to its segments.
     /// </summary>
     internal static void Send()
     {
@@ -117,6 +118,11 @@ internal static class IPv4OutgoingBuffer
                 if (iterations >= MaxIterations)
                 {
                     Serial.WriteString("[IPv4OutgoingBuffer] Queue abandoned: no ARP reply, or the device kept refusing frames\n");
+                    foreach (BufferEntry entry in s_queue)
+                    {
+                        entry.Packet.ReleaseFrame();
+                    }
+
                     s_queue.Clear();
                     return;
                 }
