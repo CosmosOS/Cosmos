@@ -8,7 +8,10 @@
 */
 
 using System.Buffers;
+using System.Diagnostics;
+using System.Net.Sockets;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.System.Timers;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -46,6 +49,94 @@ internal class TcpConnection : IDisposable
     private const ushort MaximumSegmentSizeIPv6 = 1440;
 
     /// <summary>
+    /// The most bytes the send buffer holds: the ones sent and not
+    /// acknowledged yet, then the ones waiting for room in the peer's
+    /// window. A send blocks while it is full, so what a connection holds to
+    /// send stays within 32 KiB whatever the application writes.
+    /// </summary>
+    private const int SendBufferSize = 32768;
+
+    /// <summary>
+    /// The segment size this end sends until the peer announces one: a
+    /// sender that receives no maximum segment size option assumes 536
+    /// bytes (RFC 9293, section 3.7.1).
+    /// </summary>
+    private const ushort DefaultSendSegmentSize = 536;
+
+    /// <summary>
+    /// The smallest segment size a peer's option is taken at, Linux's
+    /// TCP_MIN_SND_MSS: a peer that announces less would have this end cut
+    /// what it sends into a flood of tiny segments.
+    /// </summary>
+    private const ushort MinimumSendSegmentSize = 48;
+
+    /// <summary>
+    /// The retransmission timeout before a round trip was measured (RFC 6298,
+    /// section 2.1).
+    /// </summary>
+    private const int InitialRetransmissionTimeoutMs = 1000;
+
+    /// <summary>
+    /// The lowest retransmission timeout. RFC 6298 asks for one second,
+    /// which a loss on a local network, whose round trips take under a
+    /// millisecond, would pay in full; Linux uses 200 ms (TCP_RTO_MIN).
+    /// </summary>
+    private const int MinimumRetransmissionTimeoutMs = 200;
+
+    /// <summary>
+    /// The highest retransmission timeout, the bound RFC 6298 (section 2.5)
+    /// allows at 60 seconds or more.
+    /// </summary>
+    private const int MaximumRetransmissionTimeoutMs = 60_000;
+
+    /// <summary>
+    /// How many times the oldest unacknowledged segment is sent again before
+    /// the connection is given up. With the timeout doubling from 200 ms,
+    /// the last try expires after about 100 seconds; Linux's default
+    /// (tcp_retries2) is 15.
+    /// </summary>
+    private const int MaximumRetransmissions = 8;
+
+    /// <summary>
+    /// How many times a SYN or SYN|ACK is sent again, as Linux's
+    /// tcp_synack_retries default: 1, 3, 7, 15 and 31 seconds after the
+    /// first, the handshake given up 32 seconds after the last. A SYN|ACK
+    /// goes through them all; a connect stops sooner, since Connect waits 5
+    /// seconds.
+    /// </summary>
+    private const int MaximumHandshakeRetransmissions = 5;
+
+    /// <summary>
+    /// The duplicate acknowledgments that tell a segment was lost, which is
+    /// then sent again without waiting for the timeout (RFC 5681, section
+    /// 3.2).
+    /// </summary>
+    private const int DuplicateAcknowledgmentThreshold = 3;
+
+    /// <summary>
+    /// How long a connection stays in TIME_WAIT: twice the maximum segment
+    /// lifetime, 60 seconds as on Linux (TCP_TIMEWAIT_LEN). It answers a FIN
+    /// the peer sends again because our acknowledgment of it was lost, and
+    /// keeps a late segment of this connection out of a new one between the
+    /// same ends.
+    /// </summary>
+    private const int TimeWaitMs = 60_000;
+
+    /// <summary>
+    /// The most connections kept in TIME_WAIT. A server that closes first
+    /// leaves one per request, and each takes a slot every lookup of the
+    /// connection table scans; past this count the oldest one ends early, as
+    /// lwIP does when it runs out of control blocks.
+    /// </summary>
+    private const int MaximumTimeWaitConnections = 64;
+
+    /// <summary>
+    /// How often the timers run: the retransmission timeouts and window
+    /// probes, 200 ms and longer, and the end of TIME_WAIT.
+    /// </summary>
+    private const int TimerTickMs = 50;
+
+    /// <summary>
     /// The first port of the dynamic range <see cref="GetDynamicPort"/> hands out.
     /// </summary>
     public const ushort DynamicPortStart = 49152;
@@ -54,6 +145,12 @@ internal class TcpConnection : IDisposable
 
     // A plain counter, not the clock-driven initial sequence number generator RFC 793 describes.
     private static uint s_sequenceCounter = 1000;
+
+    /// <summary>
+    /// The recurring alarm that runs the timers, 0 until the first timer is
+    /// armed once the scheduler runs. Set under the stack's lock.
+    /// </summary>
+    private static ulong s_timerAlarm;
 
     /// <summary>
     /// A list of currently active connections.
@@ -110,6 +207,97 @@ internal class TcpConnection : IDisposable
     /// as it reaches <see cref="Status.CLOSED"/>.
     /// </summary>
     public bool Detached { get; set; }
+
+    /// <summary>
+    /// Why the connection ended, when it failed rather than closed: the peer
+    /// reset or refused it (<see cref="SocketError.ConnectionReset"/>,
+    /// <see cref="SocketError.ConnectionRefused"/>), or stopped
+    /// acknowledging (<see cref="SocketError.TimedOut"/>).
+    /// <see cref="SocketError.Success"/> otherwise.
+    /// </summary>
+    public SocketError Error { get; private set; } = SocketError.Success;
+
+    /// <summary>
+    /// The bytes waiting to leave or to be acknowledged, the ones at
+    /// <see cref="TransmissionControlBlock.SndUna"/> first, from
+    /// <see cref="_sendOffset"/>. Grown up to <see cref="SendBufferSize"/>,
+    /// under the stack's lock.
+    /// </summary>
+    private byte[] _send = [];
+
+    private int _sendOffset;
+
+    /// <summary>
+    /// How many bytes <see cref="_send"/> holds: the ones in flight, then the
+    /// ones not sent yet.
+    /// </summary>
+    private int _sendLength;
+
+    /// <summary>Whether a close asked for a FIN after the bytes the send buffer holds.</summary>
+    private bool _finQueued;
+
+    /// <summary>Whether that FIN went out; it takes the sequence number after the last byte.</summary>
+    private bool _finSent;
+
+    /// <summary>
+    /// The largest segment this end sends: the size the peer's SYN
+    /// announced, at most the one this end announced.
+    /// </summary>
+    private ushort _sendSegmentSize = DefaultSendSegmentSize;
+
+    /// <summary>Whether a SYN from the listening state started the handshake, which a reset or a give-up then takes back to LISTEN.</summary>
+    private bool _passiveOpen;
+
+    /// <summary>
+    /// When the timer expires, a <see cref="Stopwatch"/> timestamp, 0 when it
+    /// is off. One timer per connection, armed for what the connection waits
+    /// for: an acknowledgment, room in the peer's window, or the end of
+    /// TIME_WAIT.
+    /// </summary>
+    private long _timerDeadline;
+
+    private int _retransmitTimeoutMs = InitialRetransmissionTimeoutMs;
+
+    /// <summary>How many times in a row the timer expired with nothing acknowledged.</summary>
+    private int _retransmissions;
+
+    private int _duplicateAcknowledgments;
+
+    /// <summary>
+    /// Whether the segments up to <see cref="_recover"/> are being sent again
+    /// one at a time: each acknowledgment that stops short of it sends the
+    /// next one at once, so a peer that dropped the segments after a loss
+    /// gets them back a round trip apart, not a timeout apart.
+    /// </summary>
+    private bool _recovering;
+
+    private uint _recover;
+
+    /// <summary>Whether a segment's round trip is being timed: the one that ends at <see cref="_roundTripSequence"/>, sent at <see cref="_roundTripStart"/>.</summary>
+    private bool _timingRoundTrip;
+
+    private uint _roundTripSequence;
+
+    private long _roundTripStart;
+
+    /// <summary>The smoothed round trip time, -1 before the first sample (RFC 6298).</summary>
+    private int _smoothedRoundTripMs = -1;
+
+    private int _roundTripVarianceMs;
+
+    /// <summary>
+    /// Signaled when a segment or a timer changes the connection while a
+    /// send watches it (<see cref="_watched"/>), so a thread waiting for room
+    /// in the send buffer looks again.
+    /// </summary>
+    private readonly InterruptEvent _changed = new();
+
+    /// <summary>
+    /// Whether a send waits on <see cref="_changed"/>. The event counts its
+    /// signals, so it is signaled only then: one per segment received would
+    /// pile up between two sends.
+    /// </summary>
+    private bool _watched;
 
     /// <summary>
     /// The received data buffer, a plain array the connection owns rather
@@ -252,6 +440,96 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
+    /// Hands a received segment to the connection its four-tuple names. A
+    /// SYN that opens a new connection between the ends of one in TIME_WAIT,
+    /// past that one's sequence numbers, ends it and goes to the listener
+    /// (RFC 1122, section 4.2.2.13). Under the stack's lock.
+    /// </summary>
+    internal static void Deliver(TcpPacket packet)
+    {
+        TcpConnection? connection = GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
+        if (connection is { Status: Status.TIME_WAIT } && packet._syn && !packet._ack
+            && !SequenceBefore(packet.SequenceNumber, connection.TCB.RcvNxt))
+        {
+            connection.Status = Status.CLOSED;
+            connection._timerDeadline = 0;
+            RemoveConnection(connection);
+            connection = GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
+        }
+
+        connection?.ReceiveData(packet);
+    }
+
+    /// <summary>
+    /// Runs the timers that are due: retransmissions, window probes and the
+    /// ends of TIME_WAIT, and removes the detached connections that reached
+    /// CLOSED. A recurring alarm calls it once the scheduler runs, in thread
+    /// context; without one, the waits of the socket plug call it through
+    /// <see cref="PollTimers"/>. Takes the stack's lock, and sends what the
+    /// timers queued once it lets the lock go.
+    /// </summary>
+    private static void RunTimers()
+    {
+        long now = Stopwatch.GetTimestamp();
+        using (NetworkStackLock.Enter())
+        {
+            for (int i = Connections.Count - 1; i >= 0; i--)
+            {
+                TcpConnection connection = Connections[i];
+                if (connection._timerDeadline != 0 && now - connection._timerDeadline >= 0)
+                {
+                    connection.OnTimer();
+                    connection.SignalChanged();
+                }
+
+                if (connection.Detached && connection.Status == Status.CLOSED)
+                {
+                    connection.Dispose();
+                    Connections.RemoveAt(i);
+                }
+            }
+        }
+
+        NetworkStack.Update();
+    }
+
+    /// <summary>
+    /// Runs the timers from a thread that waits on a connection, when no
+    /// alarm runs them: in a kernel without the scheduler. Any thread.
+    /// </summary>
+    internal static void PollTimers()
+    {
+        if (Volatile.Read(ref s_timerAlarm) == 0)
+        {
+            RunTimers();
+        }
+    }
+
+    /// <summary>
+    /// Starts the recurring alarm that runs the timers, the first time one is
+    /// armed once the scheduler runs. Under the stack's lock, so two threads
+    /// never start two alarms.
+    /// </summary>
+    private static void EnsureTimersRun()
+    {
+        if (s_timerAlarm != 0 || !SchedulerManager.IsRunning)
+        {
+            return;
+        }
+
+        s_timerAlarm = AlarmManager.ScheduleRecurring(RunTimers, TimeSpan.FromMilliseconds(TimerTickMs));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="a"/> comes before <paramref name="b"/> in the
+    /// sequence space, which wraps at 2^32 (RFC 9293, section 3.4).
+    /// </summary>
+    private static bool SequenceBefore(uint a, uint b)
+    {
+        return (int)(a - b) < 0;
+    }
+
+    /// <summary>
     /// Removes a TCP connection object that matches the specified local and remote ports and addresses.
     /// </summary>
     /// <returns>True when a connection was removed, false when none matched.</returns>
@@ -312,13 +590,19 @@ internal class TcpConnection : IDisposable
     {
         ReceiveDataInternal(packet);
 
-        // A detached connection has no owner left to clean it up — reap it
+        // A send waiting for room in the buffer looks again.
+        SignalChanged();
+
+        // A detached connection has no owner left to clean it up: reap it
         // from the connection table once the state machine lands on CLOSED.
         if (Detached && Status == Status.CLOSED)
         {
             Serial.WriteString("[TCP] Detached connection closed, reaping\n");
             RemoveConnection(this);
         }
+
+        // What the acknowledgment let out of the send buffer.
+        NetworkStack.Update();
     }
 
     private void ReceiveDataInternal(TcpPacket packet)
@@ -340,13 +624,18 @@ internal class TcpConnection : IDisposable
         }
         else if (Status == Status.TIME_WAIT)
         {
-            // In TIME_WAIT, just ignore packets (we've already sent final ACK)
-            Serial.WriteString("[TCP] Packet received in TIME_WAIT, ignoring\n");
+            ProcessTimeWait(packet);
+        }
+        else if (Status == Status.SYN_RECEIVED && packet._syn && !packet._ack && packet.SequenceNumber == TCB.IRS)
+        {
+            // The peer did not get our SYN|ACK and sent its SYN again.
+            TransmitControl(TcpFlags.SYN | TcpFlags.ACK, TCB.ISS);
         }
         else
         {
             // Check sequence number and segment data.
-            if (TCB.RcvNxt <= packet.SequenceNumber && packet.SequenceNumber + packet.TcpDataLength < TCB.RcvNxt + TCB.RcvWnd)
+            uint end = packet.SequenceNumber + packet.TcpDataLength;
+            if (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) && SequenceBefore(end, TCB.RcvNxt + TCB.RcvWnd))
             {
                 switch (Status)
                 {
@@ -420,9 +709,9 @@ internal class TcpConnection : IDisposable
 
             TCB.SndUna = sequenceNumber;
             TCB.SndNxt = sequenceNumber;
-            TCB.SndWnd = TcpWindowSize;
+            TCB.SndWnd = packet.WindowSize;
             TCB.SndUp = 0;
-            TCB.SndWl1 = packet.SequenceNumber - 1;
+            TCB.SndWl1 = packet.SequenceNumber;
             TCB.SndWl2 = 0;
             TCB.ISS = sequenceNumber;
 
@@ -431,26 +720,52 @@ internal class TcpConnection : IDisposable
             TCB.RcvUp = 0;
             TCB.IRS = packet.SequenceNumber;
 
-            SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK);
-
+            TakePeerSegmentSize(packet);
+            _passiveOpen = true;
             Status = Status.SYN_RECEIVED;
+
+            SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK);
         }
     }
 
     /// <summary>
     /// Processes a TCP SYN_RECEIVED state packet and updates the connection status accordingly.
+    /// A reset takes a handshake a listener started back to LISTEN (RFC 9293, section 3.10.7.4).
     /// </summary>
     public void ProcessSynReceived(TcpPacket packet)
     {
-        if (packet._ack)
+        if (packet._rst)
         {
-            if (TCB.SndUna <= packet.AckNumber && packet.AckNumber <= TCB.SndNxt)
+            if (_passiveOpen)
             {
+                ReturnToListen();
+            }
+            else
+            {
+                Status = Status.CLOSED;
+            }
+        }
+        else if (packet._ack)
+        {
+            // It must acknowledge our SYN|ACK: SND.UNA < SEG.ACK <= SND.NXT.
+            if (SequenceBefore(TCB.SndUna, packet.AckNumber) && !SequenceBefore(TCB.SndNxt, packet.AckNumber))
+            {
+                TCB.SndUna = packet.AckNumber;
                 TCB.SndWnd = packet.WindowSize;
                 TCB.SndWl1 = packet.SequenceNumber;
-                TCB.SndWl2 = packet.SequenceNumber;
+                TCB.SndWl2 = packet.AckNumber;
+                TakeRoundTrip(packet.AckNumber);
+                _retransmissions = 0;
+                _timerDeadline = 0;
 
                 Status = Status.ESTABLISHED;
+
+                // The handshake's last segment may carry the peer's first
+                // bytes, or its FIN.
+                if (packet.TcpDataLength > 0 || packet._fin)
+                {
+                    ProcessEstablished(packet);
+                }
             }
             else
             {
@@ -460,62 +775,62 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Processes a SYN_SENT state TCP packet and updates the connection state accordingly.
+    /// Processes a SYN_SENT state TCP packet and updates the connection state
+    /// accordingly. An acknowledgment must be the one of our SYN: a reset
+    /// that carries it refuses the connection, one that does not is ignored,
+    /// and any other acknowledgment is answered with a reset (RFC 9293,
+    /// section 3.10.7.3). A SYN|ACK establishes the connection; a bare SYN, a
+    /// simultaneous open, closes it.
     /// </summary>
     public void ProcessSynSent(TcpPacket packet)
     {
-        if (packet._syn)
+        bool acknowledgesSyn = packet._ack && packet.AckNumber == TCB.SndNxt;
+
+        if (packet._rst)
         {
-            TCB.IRS = packet.SequenceNumber;
-            TCB.RcvNxt = packet.SequenceNumber + 1;
-
-            if (packet._ack)
+            if (acknowledgesSyn)
             {
-                TCB.SndUna = packet.AckNumber;
-                TCB.SndWnd = packet.WindowSize;
-                TCB.SndWl1 = packet.SequenceNumber;
-                TCB.SndWl2 = packet.AckNumber;
+                Abort(SocketError.ConnectionRefused);
+                Serial.WriteString("[TCP] Connection refused by remote computer.\n");
+            }
 
-                SendEmptyPacket(TcpFlags.ACK);
-
-                Status = Status.ESTABLISHED;
-            }
-            else if (packet.FlagBits == (byte)TcpFlags.SYN)
-            {
-                Status = Status.CLOSED;
-                Serial.WriteString("[TCP] Simultaneous open not supported.\n");
-            }
-            else
-            {
-                Status = Status.CLOSED;
-                Serial.WriteString($"[TCP] Connection closed! ({packet.GetFlags()} received on SYN_SENT state)\n");
-            }
+            return;
         }
-        else if (packet._ack)
+
+        if (packet._ack && !acknowledgesSyn)
         {
-            // Check for bad ACK packet
-            if ((int)packet.AckNumber - TCB.ISS < 0 || packet.AckNumber - TCB.SndNxt > 0)
-            {
-                SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
-                Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
-            }
-            else
-            {
-                TCB.RcvNxt = packet.SequenceNumber;
-                TCB.SndNxt = packet.AckNumber;
-
-                Status = Status.ESTABLISHED;
-            }
+            SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
+            Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
+            return;
         }
-        else if (packet._fin)
+
+        if (!packet._syn)
+        {
+            return;
+        }
+
+        TCB.IRS = packet.SequenceNumber;
+        TCB.RcvNxt = packet.SequenceNumber + 1;
+
+        if (packet._ack)
+        {
+            TCB.SndUna = packet.AckNumber;
+            TCB.SndWnd = packet.WindowSize;
+            TCB.SndWl1 = packet.SequenceNumber;
+            TCB.SndWl2 = packet.AckNumber;
+            TakePeerSegmentSize(packet);
+            TakeRoundTrip(packet.AckNumber);
+            _retransmissions = 0;
+            _timerDeadline = 0;
+
+            Status = Status.ESTABLISHED;
+
+            SendEmptyPacket(TcpFlags.ACK);
+        }
+        else
         {
             Status = Status.CLOSED;
-            Serial.WriteString("[TCP] Connection closed! (FIN received on SYN_SENT state).\n");
-        }
-        else if (packet._rst)
-        {
-            Status = Status.CLOSED;
-            Serial.WriteString("[TCP] Connection refused by remote computer.\n");
+            Serial.WriteString("[TCP] Simultaneous open not supported.\n");
         }
     }
 
@@ -524,24 +839,24 @@ internal class TcpConnection : IDisposable
     /// </summary>
     public void ProcessEstablished(TcpPacket packet)
     {
+        if (packet._rst)
+        {
+            Abort(SocketError.ConnectionReset);
+            Serial.WriteString("[TCP] Connection reset!\n");
+            return;
+        }
+
         if (packet._ack)
         {
-            AcknowledgeSent(packet);
-
-            // Check for duplicate packet
-            if (packet.AckNumber < TCB.SndUna)
-            {
-                Serial.WriteString("[TCP] Duplicate ACK, ignoring\n");
-                return;
-            }
-
             // Something not yet sent
-            if (packet.AckNumber > TCB.SndNxt)
+            if (SequenceBefore(TCB.SndNxt, packet.AckNumber))
             {
                 Serial.WriteString("[TCP] ACK for unsent data, sending ACK\n");
                 SendEmptyPacket(TcpFlags.ACK);
                 return;
             }
+
+            AcknowledgeSent(packet);
 
             // Data is taken from every segment that carries it, PSH or not: a
             // peer sets PSH on the last segment of a write only. Only the
@@ -585,12 +900,6 @@ internal class TcpConnection : IDisposable
                 return;
             }
         }
-        if (packet._rst)
-        {
-            Status = Status.CLOSED;
-
-            Serial.WriteString("[TCP] Connection reset!\n");
-        }
         else if (packet._fin)
         {
             ReceiveFin();
@@ -616,85 +925,124 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Takes the acknowledgment a segment carries: the bytes of ours the
-    /// peer received move <see cref="TransmissionControlBlock.SndUna"/> on,
-    /// and the peer's window is taken from the segment unless an earlier one
-    /// already set it from newer numbers.
-    /// </summary>
-    private void AcknowledgeSent(TcpPacket packet)
-    {
-        if (TCB.SndUna < packet.AckNumber && packet.AckNumber <= TCB.SndNxt)
-        {
-            TCB.SndUna = packet.AckNumber;
-
-            if (TCB.SndWl1 < packet.SequenceNumber || (TCB.SndWl1 == packet.SequenceNumber && TCB.SndWl2 <= packet.AckNumber))
-            {
-                TCB.SndWnd = packet.WindowSize;
-                TCB.SndWl1 = packet.SequenceNumber;
-                TCB.SndWl2 = packet.AckNumber;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Process FIN_WAIT1 Status.
+    /// Process FIN_WAIT1 Status: our FIN is queued or out. The peer's
+    /// acknowledgment of it moves on to FIN_WAIT2; the peer's own FIN moves
+    /// on to TIME_WAIT once ours is acknowledged, to CLOSING before.
     /// </summary>
     public void ProcessFinWait1(TcpPacket packet)
     {
+        if (packet._rst)
+        {
+            Status = Status.CLOSED;
+            return;
+        }
+
         if (packet._ack)
         {
-            if (packet._fin)
-            {
-                TCB.RcvNxt++;
-
-                SendEmptyPacket(TcpFlags.ACK);
-
-                WaitAndClose();
-            }
-            else
-            {
-                Status = Status.FIN_WAIT2;
-            }
+            AcknowledgeSent(packet);
         }
-        else if (packet._fin)
+
+        bool finAcknowledged = _finSent && TCB.SndUna == TCB.SndNxt;
+        if (SkipDataAfterClose(packet) && packet._fin)
         {
             TCB.RcvNxt++;
 
             SendEmptyPacket(TcpFlags.ACK);
 
-            Status = Status.CLOSING;
+            if (finAcknowledged)
+            {
+                EnterTimeWait();
+            }
+            else
+            {
+                Status = Status.CLOSING;
+            }
+        }
+        else if (finAcknowledged)
+        {
+            Status = Status.FIN_WAIT2;
         }
     }
 
     /// <summary>
-    /// Process FIN_WAIT2 Status.
+    /// Process FIN_WAIT2 Status: our FIN is acknowledged, and the peer's ends
+    /// the connection in TIME_WAIT.
     /// </summary>
     public void ProcessFinWait2(TcpPacket packet)
     {
-        if (packet._fin)
-        {
-            TCB.RcvNxt++;
-
-            SendEmptyPacket(TcpFlags.ACK);
-
-            WaitAndClose();
-        }
-        else if (packet._rst)
+        if (packet._rst)
         {
             Status = Status.CLOSED;
 
             Serial.WriteString("[TCP] Connection reset in FIN_WAIT2!\n");
         }
+        else if (SkipDataAfterClose(packet) && packet._fin)
+        {
+            TCB.RcvNxt++;
+
+            SendEmptyPacket(TcpFlags.ACK);
+
+            EnterTimeWait();
+        }
     }
 
     /// <summary>
-    /// Process CLOSING Status.
+    /// Skips the bytes a segment carries after this end closed: nothing
+    /// reads them any more, but their acknowledgment lets the peer go on to
+    /// its FIN. Under the stack's lock.
+    /// </summary>
+    /// <returns>Whether the segment continues the stream, so a FIN it carries can be taken.</returns>
+    private bool SkipDataAfterClose(TcpPacket packet)
+    {
+        if (packet.SequenceNumber != TCB.RcvNxt)
+        {
+            SendEmptyPacket(TcpFlags.ACK);
+            return false;
+        }
+
+        if (packet.TcpDataLength > 0)
+        {
+            TCB.RcvNxt += packet.TcpDataLength;
+            if (!packet._fin)
+            {
+                SendEmptyPacket(TcpFlags.ACK);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Process CLOSING Status: both FINs crossed, and the acknowledgment of
+    /// ours moves on to TIME_WAIT.
     /// </summary>
     public void ProcessClosing(TcpPacket packet)
     {
-        if (packet._ack)
+        if (packet._rst)
         {
-            WaitAndClose();
+            Status = Status.CLOSED;
+        }
+        else if (packet._ack)
+        {
+            AcknowledgeSent(packet);
+            if (TCB.SndUna == TCB.SndNxt)
+            {
+                EnterTimeWait();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Process TIME_WAIT Status: a FIN the peer sends again, because our
+    /// acknowledgment of it was lost, is acknowledged again and the wait
+    /// starts over (RFC 9293, section 3.10.7.4).
+    /// </summary>
+    private void ProcessTimeWait(TcpPacket packet)
+    {
+        if (packet._fin && !packet._rst)
+        {
+            SendEmptyPacket(TcpFlags.ACK);
+            ArmTimer(TimeWaitMs);
         }
     }
 
@@ -706,7 +1054,7 @@ internal class TcpConnection : IDisposable
     {
         if (packet._rst)
         {
-            Status = Status.CLOSED;
+            Abort(SocketError.ConnectionReset);
             Serial.WriteString("[TCP] Connection reset in CLOSE_WAIT!\n");
         }
         else if (packet._ack)
@@ -716,7 +1064,7 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Process LAST_ACK Status: our FIN went out after the peer's, and the
+    /// Process LAST_ACK Status: our FIN follows the peer's, and the
     /// acknowledgment that covers it ends the connection. One that only
     /// covers data sent before it moves the send window on.
     /// </summary>
@@ -729,7 +1077,7 @@ internal class TcpConnection : IDisposable
         else if (packet._ack)
         {
             AcknowledgeSent(packet);
-            if (packet.AckNumber == TCB.SndNxt)
+            if (_finSent && TCB.SndUna == TCB.SndNxt)
             {
                 Status = Status.CLOSED;
             }
@@ -738,89 +1086,617 @@ internal class TcpConnection : IDisposable
 
     #endregion
 
+    #region Send
+
+    /// <summary>
+    /// Room left in the send buffer. A single read of one field, so any
+    /// thread may take it without the stack's lock.
+    /// </summary>
+    public int SendSpace => SendBufferSize - Volatile.Read(ref _sendLength);
+
+    /// <summary>
+    /// How many queued bytes have not been sent yet: the ones past
+    /// <see cref="TransmissionControlBlock.SndNxt"/>. Under the stack's lock.
+    /// </summary>
+    private int UnsentLength => _sendLength - (int)Math.Min(TCB.SndNxt - TCB.SndUna, (uint)_sendLength);
+
+    /// <summary>
+    /// Copies as many of <paramref name="data"/>'s bytes as the send buffer
+    /// has room for, and sends what the peer's window allows. The rest of
+    /// the buffer leaves as the peer acknowledges, from the receive path,
+    /// and a lost segment is sent again from the timers. Any thread.
+    /// </summary>
+    /// <returns>How many bytes were taken, 0 when the buffer is full, or -1 once the connection sends no more: it is closing, closed, reset or given up.</returns>
+    internal int QueueSend(ReadOnlySpan<byte> data)
+    {
+        int count;
+        using (NetworkStackLock.Enter())
+        {
+            if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT) || _finQueued)
+            {
+                return -1;
+            }
+
+            count = Math.Min(data.Length, SendBufferSize - _sendLength);
+            if (count > 0)
+            {
+                ReserveSend(count);
+                data[..count].CopyTo(_send.AsSpan(_sendOffset + _sendLength));
+                Volatile.Write(ref _sendLength, _sendLength + count);
+                Output();
+            }
+        }
+
+        if (count > 0)
+        {
+            NetworkStack.Update();
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Closes this end's sending side, as a socket's close does: the FIN
+    /// leaves after every byte the send buffer holds. ESTABLISHED moves to
+    /// FIN_WAIT1 and CLOSE_WAIT to LAST_ACK, one step under the stack's lock
+    /// with the receive path's own moves, so a FIN the peer sent meanwhile
+    /// is not overwritten. Any thread.
+    /// </summary>
+    /// <returns>The status the connection moved to, or the one it was in when it had nothing to close: its FIN out already, or not connected.</returns>
+    internal Status BeginClose()
+    {
+        Status status;
+        using (NetworkStackLock.Enter())
+        {
+            if (Status == Status.ESTABLISHED)
+            {
+                Status = Status.FIN_WAIT1;
+            }
+            else if (Status == Status.CLOSE_WAIT)
+            {
+                Status = Status.LAST_ACK;
+            }
+            else
+            {
+                return Status;
+            }
+
+            _finQueued = true;
+            Output();
+            status = Status;
+        }
+
+        NetworkStack.Update();
+        return status;
+    }
+
+    /// <summary>
+    /// Starts watching the connection for a send, or drops what was
+    /// signaled since the last look, so the next <see cref="WaitChanged"/>
+    /// waits for a change that comes after the look. Any thread; the send
+    /// ends the watch with <see cref="StopWatching"/>.
+    /// </summary>
+    internal void ClearChanged()
+    {
+        Volatile.Write(ref _watched, true);
+        while (_changed.TryConsume())
+        {
+        }
+    }
+
+    /// <summary>Ends the watch <see cref="ClearChanged"/> started. Any thread.</summary>
+    internal void StopWatching()
+    {
+        Volatile.Write(ref _watched, false);
+    }
+
+    /// <summary>Signals <see cref="_changed"/> when a send watches the connection.</summary>
+    private void SignalChanged()
+    {
+        if (Volatile.Read(ref _watched))
+        {
+            _changed.Signal();
+        }
+    }
+
+    /// <summary>
+    /// Waits until a segment or a timer changed the connection, at most
+    /// <paramref name="timeoutMs"/>. Thread context.
+    /// </summary>
+    internal void WaitChanged(uint timeoutMs)
+    {
+        PollTimers();
+        _changed.Wait(timeoutMs);
+    }
+
+    /// <summary>
+    /// Sends the queued bytes the peer's window has room for, in segments of
+    /// the size the peer announced, then the FIN once every byte went out
+    /// and a close asked for it. A short segment waits while bytes are in
+    /// flight unless it ends the queued bytes, so a window that opens a
+    /// little at a time is not answered with tiny segments (RFC 9293, section
+    /// 3.8.6.2.1). Under the stack's lock; the caller sends the outgoing
+    /// queue once it lets the lock go.
+    /// </summary>
+    private void Output()
+    {
+        if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT or Status.FIN_WAIT1 or Status.LAST_ACK) || _finSent)
+        {
+            return;
+        }
+
+        bool idle = TCB.SndNxt == TCB.SndUna;
+        int inFlight = (int)(TCB.SndNxt - TCB.SndUna);
+        int unsent = _sendLength - inFlight;
+        int room = TCB.SndWnd - inFlight;
+        while (unsent > 0 && room > 0)
+        {
+            int length = Math.Min(Math.Min(unsent, room), _sendSegmentSize);
+            if (length < _sendSegmentSize && length < unsent && inFlight > 0)
+            {
+                break;
+            }
+
+            TransmitData(TCB.SndNxt, inFlight, length, length == unsent ? TcpFlags.PSH | TcpFlags.ACK : TcpFlags.ACK);
+            TCB.SndNxt += (uint)length;
+            StartRoundTrip(TCB.SndNxt);
+            inFlight += length;
+            unsent -= length;
+            room -= length;
+        }
+
+        if (_finQueued && unsent == 0)
+        {
+            TransmitControl(TcpFlags.FIN | TcpFlags.ACK, TCB.SndNxt);
+            TCB.SndNxt++;
+            _finSent = true;
+        }
+
+        if (idle && TCB.SndNxt != TCB.SndUna)
+        {
+            ArmTimer(_retransmitTimeoutMs);
+        }
+        else if (idle && unsent > 0 && TCB.SndWnd == 0 && _timerDeadline == 0)
+        {
+            // Bytes wait behind a closed window: the timer probes it.
+            ArmTimer(_retransmitTimeoutMs);
+        }
+    }
+
+    /// <summary>
+    /// Takes the acknowledgment and the window a segment carries (RFC 9293,
+    /// section 3.10.7.4). Acknowledged bytes leave the send buffer and
+    /// restart the timer; the window is taken unless an earlier segment set
+    /// it from newer numbers; the third duplicate acknowledgment sends the
+    /// oldest segment again without waiting for the timeout (RFC 5681,
+    /// section 3.2). Then sends what the window has room for. Under the
+    /// stack's lock.
+    /// </summary>
+    private void AcknowledgeSent(TcpPacket packet)
+    {
+        uint acknowledgment = packet.AckNumber;
+        if (SequenceBefore(acknowledgment, TCB.SndUna) || SequenceBefore(TCB.SndNxt, acknowledgment))
+        {
+            // An old acknowledgment, or one of bytes never sent.
+            return;
+        }
+
+        bool windowChanged = false;
+        if (SequenceBefore(TCB.SndWl1, packet.SequenceNumber)
+            || (TCB.SndWl1 == packet.SequenceNumber && !SequenceBefore(acknowledgment, TCB.SndWl2)))
+        {
+            windowChanged = TCB.SndWnd != packet.WindowSize;
+            TCB.SndWnd = packet.WindowSize;
+            TCB.SndWl1 = packet.SequenceNumber;
+            TCB.SndWl2 = acknowledgment;
+        }
+
+        if (acknowledgment != TCB.SndUna)
+        {
+            DropAcknowledged((int)Math.Min(acknowledgment - TCB.SndUna, (uint)_sendLength));
+            TCB.SndUna = acknowledgment;
+            _retransmissions = 0;
+            _duplicateAcknowledgments = 0;
+            TakeRoundTrip(acknowledgment);
+
+            if (_recovering)
+            {
+                if (SequenceBefore(acknowledgment, _recover))
+                {
+                    RetransmitFirst();
+                }
+                else
+                {
+                    _recovering = false;
+                }
+            }
+
+            RestartTimer();
+        }
+        else if (packet.TcpDataLength == 0 && !packet._syn && !packet._fin && !windowChanged && TCB.SndNxt != TCB.SndUna)
+        {
+            _duplicateAcknowledgments++;
+            if (_duplicateAcknowledgments == DuplicateAcknowledgmentThreshold)
+            {
+                _recover = TCB.SndNxt;
+                _recovering = true;
+                RetransmitFirst();
+                ArmTimer(_retransmitTimeoutMs);
+            }
+        }
+
+        Output();
+    }
+
+    /// <summary>
+    /// Sends again the oldest segment the peer has not acknowledged: the
+    /// bytes at <see cref="TransmissionControlBlock.SndUna"/>, or our FIN once
+    /// every byte before it was acknowledged. Its round trip is not timed,
+    /// since the acknowledgment cannot tell which copy arrived (Karn's
+    /// algorithm). Under the stack's lock.
+    /// </summary>
+    private void RetransmitFirst()
+    {
+        int unacknowledged = (int)Math.Min(TCB.SndNxt - TCB.SndUna, (uint)_sendLength);
+        if (unacknowledged > 0)
+        {
+            int length = Math.Min(unacknowledged, _sendSegmentSize);
+            TransmitData(TCB.SndUna, 0, length, length == unacknowledged ? TcpFlags.PSH | TcpFlags.ACK : TcpFlags.ACK);
+        }
+        else if (_finSent)
+        {
+            TransmitControl(TcpFlags.FIN | TcpFlags.ACK, TCB.SndNxt - 1);
+        }
+
+        _timingRoundTrip = false;
+    }
+
+    /// <summary>
+    /// Acts on the timer once it expired: ends TIME_WAIT, sends the SYN, the
+    /// SYN|ACK or the oldest unacknowledged segment again with the timeout
+    /// doubled, or probes a closed window. Past
+    /// <see cref="MaximumHandshakeRetransmissions"/> a handshake a listener
+    /// started goes back to LISTEN and a connect is given up; past
+    /// <see cref="MaximumRetransmissions"/> an established connection is
+    /// given up. Under the stack's lock.
+    /// </summary>
+    private void OnTimer()
+    {
+        _timerDeadline = 0;
+        switch (Status)
+        {
+            case Status.TIME_WAIT:
+                Status = Status.CLOSED;
+                return;
+            case Status.SYN_SENT:
+            case Status.SYN_RECEIVED:
+                if (_retransmissions >= MaximumHandshakeRetransmissions)
+                {
+                    if (_passiveOpen)
+                    {
+                        ReturnToListen();
+                    }
+                    else
+                    {
+                        Abort(SocketError.TimedOut);
+                    }
+
+                    return;
+                }
+
+                _retransmissions++;
+                BackOff();
+                TransmitControl(Status == Status.SYN_SENT ? TcpFlags.SYN : TcpFlags.SYN | TcpFlags.ACK, TCB.ISS);
+                ArmTimer(_retransmitTimeoutMs);
+                return;
+            case Status.ESTABLISHED:
+            case Status.CLOSE_WAIT:
+            case Status.FIN_WAIT1:
+            case Status.CLOSING:
+            case Status.LAST_ACK:
+                break;
+            default:
+                return;
+        }
+
+        if (TCB.SndNxt == TCB.SndUna)
+        {
+            // Nothing in flight, bytes wait behind a closed window. The probe
+            // is a segment the peer acknowledged already, which it answers
+            // with its window, as Linux probes.
+            if (UnsentLength > 0 && TCB.SndWnd == 0)
+            {
+                BackOff();
+                TransmitControl(TcpFlags.ACK, TCB.SndUna - 1);
+                ArmTimer(_retransmitTimeoutMs);
+            }
+
+            return;
+        }
+
+        if (_retransmissions >= MaximumRetransmissions)
+        {
+            Serial.WriteString("[TCP] No acknowledgment after the last retransmission, connection given up\n");
+            Abort(SocketError.TimedOut);
+            return;
+        }
+
+        _retransmissions++;
+        BackOff();
+        _recover = TCB.SndNxt;
+        _recovering = true;
+        _duplicateAcknowledgments = 0;
+        RetransmitFirst();
+        ArmTimer(_retransmitTimeoutMs);
+    }
+
+    /// <summary>
+    /// Sets the timer from what the connection waits for: an acknowledgment
+    /// while bytes are in flight, room while bytes wait behind a closed
+    /// window, nothing otherwise. Under the stack's lock.
+    /// </summary>
+    private void RestartTimer()
+    {
+        if (TCB.SndNxt != TCB.SndUna || (UnsentLength > 0 && TCB.SndWnd == 0))
+        {
+            ArmTimer(_retransmitTimeoutMs);
+        }
+        else
+        {
+            _timerDeadline = 0;
+        }
+    }
+
+    /// <summary>Arms the timer <paramref name="milliseconds"/> from now. Under the stack's lock.</summary>
+    private void ArmTimer(int milliseconds)
+    {
+        long deadline = Stopwatch.GetTimestamp() + (milliseconds * Stopwatch.Frequency / 1000);
+        _timerDeadline = deadline == 0 ? 1 : deadline;
+        EnsureTimersRun();
+    }
+
+    /// <summary>
+    /// Doubles the retransmission timeout, up to its bound, after the timer
+    /// expired (RFC 6298, section 5.5). Under the stack's lock.
+    /// </summary>
+    private void BackOff()
+    {
+        _retransmitTimeoutMs = Math.Min(_retransmitTimeoutMs * 2, MaximumRetransmissionTimeoutMs);
+        _timingRoundTrip = false;
+    }
+
+    /// <summary>
+    /// Times the segment that ends at <paramref name="sequenceEnd"/>, unless
+    /// one is timed already. Under the stack's lock.
+    /// </summary>
+    private void StartRoundTrip(uint sequenceEnd)
+    {
+        if (!_timingRoundTrip)
+        {
+            _timingRoundTrip = true;
+            _roundTripSequence = sequenceEnd;
+            _roundTripStart = Stopwatch.GetTimestamp();
+        }
+    }
+
+    /// <summary>
+    /// Takes a round trip sample once <paramref name="acknowledgment"/> covers
+    /// the timed segment, and derives the retransmission timeout from the
+    /// samples (RFC 6298, section 2), the timer's tick standing for the
+    /// clock granularity. Under the stack's lock.
+    /// </summary>
+    private void TakeRoundTrip(uint acknowledgment)
+    {
+        if (!_timingRoundTrip || SequenceBefore(acknowledgment, _roundTripSequence))
+        {
+            return;
+        }
+
+        _timingRoundTrip = false;
+        int sample = (int)Math.Min((Stopwatch.GetTimestamp() - _roundTripStart) * 1000 / Stopwatch.Frequency, MaximumRetransmissionTimeoutMs);
+        if (_smoothedRoundTripMs < 0)
+        {
+            _smoothedRoundTripMs = sample;
+            _roundTripVarianceMs = sample / 2;
+        }
+        else
+        {
+            _roundTripVarianceMs = ((3 * _roundTripVarianceMs) + Math.Abs(_smoothedRoundTripMs - sample)) / 4;
+            _smoothedRoundTripMs = ((7 * _smoothedRoundTripMs) + sample) / 8;
+        }
+
+        _retransmitTimeoutMs = Math.Clamp(_smoothedRoundTripMs + Math.Max(TimerTickMs, 4 * _roundTripVarianceMs),
+            MinimumRetransmissionTimeoutMs, MaximumRetransmissionTimeoutMs);
+    }
+
+    /// <summary>
+    /// Takes the segment size the peer's SYN announces, at most the one this
+    /// end announced, 536 bytes when the SYN carries none.
+    /// </summary>
+    private void TakePeerSegmentSize(TcpPacket packet)
+    {
+        int size = DefaultSendSegmentSize;
+        if (packet.Options is not null)
+        {
+            foreach (TcpOption option in packet.Options)
+            {
+                if (option.Kind == TcpPacket.MaximumSegmentSizeOptionKind && option.Data is { Length: 2 } data)
+                {
+                    size = (data[0] << 8) | data[1];
+                }
+            }
+        }
+
+        _sendSegmentSize = (ushort)Math.Clamp(size, MinimumSendSegmentSize, MaximumSegmentSize);
+    }
+
+    /// <summary>
+    /// Makes room in <see cref="_send"/> for <paramref name="count"/> more
+    /// bytes after the queued ones: moves them to the front of the array, or
+    /// to one twice as large, at most <see cref="SendBufferSize"/>. Under the
+    /// stack's lock.
+    /// </summary>
+    private void ReserveSend(int count)
+    {
+        if (_sendOffset + _sendLength + count <= _send.Length)
+        {
+            return;
+        }
+
+        int required = _sendLength + count;
+        byte[] target = required <= _send.Length
+            ? _send
+            : new byte[Math.Min(SendBufferSize, Math.Max(required, _send.Length * 2))];
+        _send.AsSpan(_sendOffset, _sendLength).CopyTo(target);
+        _send = target;
+        _sendOffset = 0;
+    }
+
+    /// <summary>Drops the first <paramref name="count"/> bytes of the send buffer, which the peer acknowledged. Under the stack's lock.</summary>
+    private void DropAcknowledged(int count)
+    {
+        _sendOffset += count;
+        Volatile.Write(ref _sendLength, _sendLength - count);
+        if (_sendLength == 0)
+        {
+            _sendOffset = 0;
+        }
+    }
+
+    /// <summary>
+    /// Ends the connection on a failure its owner hears about through
+    /// <see cref="Error"/>: the peer reset or refused it, or stopped
+    /// acknowledging. The send buffer goes; what was received stays readable.
+    /// Under the stack's lock.
+    /// </summary>
+    private void Abort(SocketError error)
+    {
+        Error = error;
+        Status = Status.CLOSED;
+        _timerDeadline = 0;
+        _send = [];
+        _sendOffset = 0;
+        Volatile.Write(ref _sendLength, 0);
+    }
+
+    /// <summary>
+    /// Takes a connection whose handshake a SYN started back to LISTEN, when
+    /// the peer resets it or never completes it (RFC 9293, section
+    /// 3.10.7.4): the listener waits for the next peer. Under the stack's
+    /// lock.
+    /// </summary>
+    private void ReturnToListen()
+    {
+        Status = Status.LISTEN;
+        _passiveOpen = false;
+        _timerDeadline = 0;
+        _retransmissions = 0;
+        _retransmitTimeoutMs = InitialRetransmissionTimeoutMs;
+        _timingRoundTrip = false;
+        _smoothedRoundTripMs = -1;
+        LocalEndPoint.Address = Address4.Zero;
+        RemoteEndPoint.Address = Address4.Zero;
+        RemoteEndPoint.Port = 0;
+    }
+
+    /// <summary>
+    /// Enters TIME_WAIT once both FINs are acknowledged, for
+    /// <see cref="TimeWaitMs"/>. The buffers go: nothing reads or sends on
+    /// the connection any more. Past <see cref="MaximumTimeWaitConnections"/>
+    /// the oldest connection in TIME_WAIT ends now. Under the stack's lock.
+    /// </summary>
+    private void EnterTimeWait()
+    {
+        Status = Status.TIME_WAIT;
+        ReleaseBuffers();
+        ArmTimer(TimeWaitMs);
+
+        int waiting = 0;
+        TcpConnection? oldest = null;
+        for (int i = 0; i < Connections.Count; i++)
+        {
+            TcpConnection connection = Connections[i];
+            if (connection.Status == Status.TIME_WAIT)
+            {
+                waiting++;
+                if (oldest is null || connection._timerDeadline - oldest._timerDeadline < 0)
+                {
+                    oldest = connection;
+                }
+            }
+        }
+
+        if (waiting > MaximumTimeWaitConnections && oldest is not null)
+        {
+            oldest.Status = Status.CLOSED;
+            oldest._timerDeadline = 0;
+        }
+    }
+
+    #endregion
+
     #region Utils
 
     /// <summary>
-    /// Simple busy wait (iteration-based for bare metal).
+    /// Waits until the connection reaches <paramref name="status"/>, at most
+    /// <paramref name="timeout"/> milliseconds.
     /// </summary>
-    private void SimpleWait(int iterations)
-    {
-        for (int i = 0; i < iterations * 10000; i++)
-        {
-            // Busy wait
-        }
-    }
-
-    /// <summary>
-    /// Waits until remote receives an ACKnowledge of its connection termination request.
-    /// </summary>
-    private void WaitAndClose()
-    {
-        Serial.WriteString("[TCP] WaitAndClose: entering TIME_WAIT\n");
-        Status = Status.TIME_WAIT;
-
-        SimpleWait(300);
-
-        Serial.WriteString("[TCP] WaitAndClose: entering CLOSED\n");
-        Status = Status.CLOSED;
-    }
-
-    /// <summary>
-    /// Waits for a new TCP connection status (with timeout in milliseconds).
-    /// </summary>
+    /// <returns>Whether the connection is in <paramref name="status"/>.</returns>
     public bool WaitStatus(Status status, int timeout)
     {
-        int waited = 0;
-        while (Status != status && waited < timeout)
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        while (Status != status && Stopwatch.GetTimestamp() - deadline < 0)
         {
+            PollTimers();
             TimerManager.Wait(10);
-            waited += 10;
         }
+
         return Status == status;
     }
 
     /// <summary>
-    /// Waits for a new TCP connection status (blocking).
+    /// Waits until the connection leaves <paramref name="status"/>, at most
+    /// <paramref name="timeout"/> milliseconds.
     /// </summary>
-    public bool WaitStatus(Status status)
-    {
-        while (Status != status)
-        {
-            TimerManager.Wait(10);
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Waits until the connection leaves the given status (with timeout in milliseconds).
-    /// </summary>
+    /// <returns>Whether the connection left <paramref name="status"/>.</returns>
     public bool WaitLeaveStatus(Status status, int timeout)
     {
-        int waited = 0;
-        while (Status == status && waited < timeout)
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        while (Status == status && Stopwatch.GetTimestamp() - deadline < 0)
         {
+            PollTimers();
             TimerManager.Wait(10);
-            waited += 10;
         }
+
         return Status != status;
     }
 
     /// <summary>
-    /// Sends an empty packet. The segment is built from the TCB and queued
-    /// under the stack's lock, so the numbers it carries are the ones the
-    /// receive path sees next; the queue is pumped after the lock is let go.
-    /// A SYN announces the largest segment this end takes, without which
-    /// the peer sends 536 bytes at most.
+    /// Sends a segment without data at <see cref="TransmissionControlBlock.SndNxt"/>.
+    /// The segment is built from the TCB and queued under the stack's lock,
+    /// so the numbers it carries are the ones the receive path sees next; the
+    /// queue is pumped after the lock is let go. A SYN announces the largest
+    /// segment this end takes, without which the peer sends 536 bytes at
+    /// most; it takes a sequence number and is sent again until the peer
+    /// acknowledges it. A FIN goes through <see cref="BeginClose"/>, behind
+    /// the bytes the send buffer holds.
     /// </summary>
     public void SendEmptyPacket(TcpFlags flag)
     {
         using (NetworkStackLock.Enter())
         {
-            QueuePacket((flag & TcpFlags.SYN) != 0
-                ? new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                    TCB.SndNxt, TCB.RcvNxt, (byte)flag, (ushort)TCB.RcvWnd, MaximumSegmentSize)
-                : new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                    TCB.SndNxt, TCB.RcvNxt, 20, (byte)flag, (ushort)TCB.RcvWnd, 0));
+            TransmitControl(flag, TCB.SndNxt);
+
+            if ((flag & TcpFlags.SYN) != 0)
+            {
+                bool idle = TCB.SndNxt == TCB.SndUna;
+                TCB.SndNxt++;
+                StartRoundTrip(TCB.SndNxt);
+                if (idle)
+                {
+                    ArmTimer(_retransmitTimeoutMs);
+                }
+            }
         }
 
         NetworkStack.Update();
@@ -833,34 +1709,46 @@ internal class TcpConnection : IDisposable
     private ushort MaximumSegmentSize => LocalEndPoint.Address is Address6 ? MaximumSegmentSizeIPv6 : MaximumSegmentSizeIPv4;
 
     /// <summary>
-    /// Sends an empty packet with the given sequence number, as
-    /// <see cref="SendEmptyPacket(TcpFlags)"/> does.
+    /// Sends a segment without data at the given sequence number, an answer
+    /// such as a reset. Moves nothing on.
     /// </summary>
     internal void SendEmptyPacket(TcpFlags flag, uint sequenceNumber)
     {
         using (NetworkStackLock.Enter())
         {
-            QueuePacket(new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                sequenceNumber, TCB.RcvNxt, 20, (byte)flag, (ushort)TCB.RcvWnd, 0));
+            TransmitControl(flag, sequenceNumber);
         }
 
         NetworkStack.Update();
     }
 
     /// <summary>
-    /// Queues a TCP packet and moves SndNxt past its SYN or FIN. Under the
-    /// stack's lock.
+    /// Queues a segment without data at <paramref name="sequenceNumber"/>; a
+    /// SYN carries the maximum segment size option. Moves nothing on, so it
+    /// sends a segment again as well as for the first time. Under the stack's
+    /// lock.
     /// </summary>
-    private void QueuePacket(TcpPacket packet)
+    private void TransmitControl(TcpFlags flags, uint sequenceNumber)
     {
+        TcpPacket packet = (flags & TcpFlags.SYN) != 0
+            ? new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+                sequenceNumber, TCB.RcvNxt, (byte)flags, (ushort)TCB.RcvWnd, MaximumSegmentSize)
+            : new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+                sequenceNumber, TCB.RcvNxt, 20, (byte)flags, (ushort)TCB.RcvWnd, 0);
         packet.Network.Enqueue();
+    }
 
-        // Increment SndNxt BEFORE NetworkStack.Update() so that incoming packets
-        // processed during Update() see the correct value
-        if (packet._syn || packet._fin)
-        {
-            TCB.SndNxt++;
-        }
+    /// <summary>
+    /// Queues a segment carrying <paramref name="length"/> bytes of the send
+    /// buffer from <paramref name="offset"/>, offset 0 being the byte at
+    /// <see cref="TransmissionControlBlock.SndUna"/>. Moves nothing on. Under
+    /// the stack's lock.
+    /// </summary>
+    private void TransmitData(uint sequenceNumber, int offset, int length, TcpFlags flags)
+    {
+        TcpPacket packet = new(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+            sequenceNumber, TCB.RcvNxt, (byte)flags, (ushort)TCB.RcvWnd, _send.AsSpan(_sendOffset + offset, length));
+        packet.Network.Enqueue();
     }
 
     /// <summary>
@@ -969,18 +1857,27 @@ internal class TcpConnection : IDisposable
     #endregion
 
     /// <summary>
-    /// Drops the receive buffer.
+    /// Drops the receive and send buffers.
     /// </summary>
     public void Dispose()
     {
-        // The buffer is dropped under the stack's lock: the kit worker
-        // appends under it, and between the three stores it would find the
-        // empty array with the old offset and length.
+        // The buffers are dropped under the stack's lock: the kit worker
+        // appends and acknowledges under it, and between the stores it would
+        // find an empty array with the old offset and length.
         using (NetworkStackLock.Enter())
         {
-            _data = [];
-            _dataOffset = 0;
-            _dataLength = 0;
+            ReleaseBuffers();
         }
+    }
+
+    /// <summary>Drops the receive and send buffers. Under the stack's lock.</summary>
+    private void ReleaseBuffers()
+    {
+        _data = [];
+        _dataOffset = 0;
+        _dataLength = 0;
+        _send = [];
+        _sendOffset = 0;
+        Volatile.Write(ref _sendLength, 0);
     }
 }

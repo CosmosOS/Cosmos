@@ -1,5 +1,5 @@
 ---
-source_hash: 0800229b52009e4e4150fb322e5a0fe66f2aeaa7
+source_hash: 8962dcbde1492dd4f4732f3bc9094f9afe8f218e
 ---
 <a id="network"></a>
 
@@ -261,7 +261,11 @@ tcpClient.Close();
 
 `Read` 与在 .NET 中一样会等待数据：字节一到达它就返回，只有在对端关闭连接后才返回 0，因此 `DataAvailable` 循环是可选的。设置 `ReadTimeout`（即套接字的 `ReceiveTimeout`）可以限定等待时间，超时后 `Read` 会抛出 `IOException`。
 
+`Write` 在字节进入连接的发送缓冲区后就返回，而不是等服务器收到之后。该缓冲区容量为 32 KiB：服务器表示能接收多快，连接就以多快的速度从中发送，并重传网络丢失的任何数据。缓冲区满时，`Write` 会等待服务器腾出空间。停止读取的服务器可以让缓冲区一直保持满的状态，而连接不会因此失败，所以请设置 `WriteTimeout`（即套接字的 `SendTimeout`）来限定整个调用的时长，超时后 `Write` 会抛出 `IOException`。已经排入队列的字节仍会发出。`Close` 同样会保留缓冲区中尚未发出的内容：这些字节会在连接结束前发出，`Close` 最多等待 5 秒让服务器确认收到，之后把剩下的交给协议栈处理。
+
 服务器拒绝连接（`SocketError.ConnectionRefused`）或 5 秒内没有应答（`SocketError.TimedOut`）时，`Connect` 会抛出 `SocketException`。服务器发送应答后立即关闭（例如 HTTP 服务器响应 `Connection: close` 时）的情况，读取方式相同：`Read` 先返回服务器发送的内容，然后返回 0。之后请关闭客户端，因为只有你这一端也关闭后，连接才会结束。
+
+连接建立后，如果服务器重置连接，或者在局域网上约 100 秒内不再确认你写入的字节（链路较慢时更久），连接就会失败。此后 `Write` 会抛出 `IOException`，而 `Read` 会先返回已经到达的数据，然后同样抛出异常。没有数据要发送的连接察觉不到服务器已经消失，因此请设置 `ReadTimeout` 来限定等待它的 `Read`。像上面那样的 `DataAvailable` 循环在失败的连接上永远不会结束，因为不会再有数据到达：请调用 `Read` 来得知失败。
 
 <!-- screenshot: 控制台显示从主机回传的 TCP 回显 -->
 ![TCP 客户端](images/network-tcp-client.png)
@@ -302,7 +306,7 @@ client.Close();
 listener.Stop();
 ```
 
-有些客户端在发送请求后会关闭自己的发送方向，然后等待应答。读取完请求后 `Read` 返回 0，而 `Write` 仍然可以发送应答：调用 `Close` 时连接才会结束。
+有些客户端在发送请求后会关闭自己的发送方向，然后等待应答。读取完请求后 `Read` 返回 0，而 `Write` 仍然可以发送应答：调用 `Close` 时连接才会结束。已接受的客户端的流在等待和失败方面与客户端的流相同（[TCP 客户端](#tcp-client)），只是两端的角色互换。
 
 要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。
 
@@ -579,6 +583,8 @@ icmp.Close();
 - 多块网卡都会被注册和配置，出站数据包通过将源地址与每个接口的配置进行匹配来路由，因此 `NetworkManager.Primary` 只决定不经路由的辅助方法（`NetworkManager.Send`、不带句柄的 `IPConfig.Enable`）的去向。
 - 驱动工具包撤回的接口会离开管理器的表，但其 IP 配置不会被移除，而且 `NetworkAdapter` 句柄仍按位置索引，因此在撤回之前获取的句柄可能指向后来移入该位置的设备。
 - 在 Cosmos 的 `UdpClient` 和 `IcmpClient` 上，`Close()` 和 `Dispose()` 不是同一回事。`Close()` 停止向客户端投递数据，`IcmpClient` 可以通过再次调用 `Connect()` 重新打开；`Dispose()`（包括 `using` 块执行的那一次）会永久停用该客户端，此后其他所有成员都会抛出 `ObjectDisposedException`。
+- TCP 没有拥塞控制，也不保留乱序到达的报文段。无论两端之间的链路多慢，连接都按对端声明的可接收量发送；在缺口之后到达的报文段及其后的所有报文段都会被丢弃，由对端重传，因此不稳定的链路每丢失一个报文段，传输就至少多花一个往返时间。
+- 一个监听端口一次只接受一个连接，无论传给 `Start` 的 backlog 是多少：从某个客户端的连接请求（它的 SYN）到达，到 `AcceptTcpClient` 返回该客户端为止，其他客户端的请求都得不到应答，它们的协议栈会在几秒后重发。握手始终未完成的客户端会让其他客户端约一分钟内无法使用该端口。
 
 <a id="how-it-works"></a>
 

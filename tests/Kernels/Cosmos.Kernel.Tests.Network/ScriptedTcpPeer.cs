@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network;
@@ -8,11 +9,12 @@ using Cosmos.Kernel.System.Timers;
 namespace Cosmos.Kernel.Tests.Network;
 
 /// <summary>
-/// A TCP peer a cell scripts segment by segment, against a listening
-/// connection on the second adapter. Each segment goes through the stack's
-/// TCP handler under the stack's lock, as the kit worker hands it a received
-/// frame, and what the connection sent back is read off the recording
-/// device. White-box: the connection, the handler and the ARP cache are the
+/// A TCP peer a cell scripts segment by segment, on the second adapter's
+/// network. Each segment goes through the stack's TCP handler under the
+/// stack's lock, as the kit worker hands it a received frame, and what the
+/// connection sent back is read off the recording device. The peer talks to
+/// a connection it puts in LISTEN itself, or to a socket the cell listens
+/// on. White-box: the connection, the handler and the ARP cache are the
 /// stack's internals, which this suite reaches through InternalsVisibleTo.
 /// </summary>
 internal sealed class ScriptedTcpPeer
@@ -21,23 +23,40 @@ internal sealed class ScriptedTcpPeer
     // running on the kit worker sends them instead of this thread's.
     private const uint AnswerSettleMilliseconds = 200;
 
+    // The window the peer offers unless a cell gives one, Linux's first.
+    private const ushort DefaultWindow = 64240;
+
     private readonly RecordingNetworkDevice _device;
     private readonly Address4 _localAddress;
     private readonly Address4 _peerAddress;
     private readonly ushort _localPort;
     private readonly ushort _peerPort;
+    private readonly TcpConnection? _listener;
     private uint _sequence;
     private uint _acknowledgment;
-
-    /// <summary>The connection under test, listening until the first SYN.</summary>
-    public TcpConnection Connection { get; }
+    private int _seen;
+    private byte[]? _last;
 
     /// <summary>
-    /// Puts a connection in LISTEN on <paramref name="localPort"/> and caches
-    /// the peer's MAC, so the answers leave without an ARP exchange.
+    /// The connection under test, the one the peer put in LISTEN: listening
+    /// until the first SYN. A peer of a socket finds its connection through
+    /// <see cref="Find"/>.
+    /// </summary>
+    public TcpConnection Connection => _listener ?? throw new InvalidOperationException("The peer talks to a socket's connection: use Find");
+
+    /// <summary>How many frames the device sent so far, a mark for <see cref="SegmentsSince"/>.</summary>
+    public int Mark => _device.FramesSent;
+
+    /// <summary>The sequence number the peer's next segment carries.</summary>
+    public uint NextSequence => _sequence;
+
+    /// <summary>
+    /// Caches the peer's MAC, so the answers leave without an ARP exchange,
+    /// and puts a connection in LISTEN on <paramref name="localPort"/> when
+    /// <paramref name="listen"/> says so; otherwise the cell's socket listens.
     /// </summary>
     public ScriptedTcpPeer(RecordingNetworkDevice device, Address4 localAddress, Address4 peerAddress, MacAddress peerMac,
-        ushort localPort, ushort peerPort, uint initialSequence)
+        ushort localPort, ushort peerPort, uint initialSequence, bool listen = true)
     {
         _device = device;
         _localAddress = localAddress;
@@ -49,21 +68,40 @@ internal sealed class ScriptedTcpPeer
         using (NetworkStackLock.Enter())
         {
             ArpCache.Update(peerAddress, peerMac);
-            Connection = TcpConnection.CreateConnection(localPort, 0, Address4.Zero, Address4.Zero);
-            Connection.Status = Status.LISTEN;
+            if (listen)
+            {
+                _listener = TcpConnection.CreateConnection(localPort, 0, Address4.Zero, Address4.Zero);
+                _listener.Status = Status.LISTEN;
+            }
         }
+
+        _seen = device.FramesSent;
     }
 
     /// <summary>
-    /// Sends one segment from the peer at its next sequence number,
-    /// acknowledging everything the connection sent so far.
+    /// Sends one segment from the peer at its next sequence number. It
+    /// acknowledges everything the connection sent so far, or
+    /// <paramref name="acknowledgment"/>. A segment without payload
+    /// announces <paramref name="maximumSegmentSize"/> when it is not 0, as a
+    /// SYN does.
     /// </summary>
-    /// <returns>The segments the connection sent in answer, in order.</returns>
-    public List<TcpPacket> Send(TcpFlags flags, byte[]? payload = null)
+    /// <exception cref="ArgumentException">Both a payload and a maximum segment size were given.</exception>
+    /// <returns>The segments the connection sent within <paramref name="settleMilliseconds"/>, in order.</returns>
+    public List<TcpPacket> Send(TcpFlags flags, byte[]? payload = null, ushort window = DefaultWindow,
+        ushort maximumSegmentSize = 0, uint? acknowledgment = null, uint settleMilliseconds = AnswerSettleMilliseconds)
     {
-        TcpPacket segment = payload is null
-            ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, _acknowledgment, 20, (byte)flags, 64240, 0)
-            : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, _acknowledgment, 20, (byte)flags, 64240, 0, payload);
+        if (maximumSegmentSize != 0 && payload is not null)
+        {
+            throw new ArgumentException("A segment that announces a maximum segment size carries no payload", nameof(payload));
+        }
+
+        Observe();
+        uint ack = acknowledgment ?? _acknowledgment;
+        TcpPacket segment = maximumSegmentSize != 0
+            ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, ack, (byte)flags, window, maximumSegmentSize)
+            : payload is null
+                ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, ack, 20, (byte)flags, window, 0)
+                : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, ack, 20, (byte)flags, window, 0, payload);
 
         _sequence += (uint)(payload?.Length ?? 0);
         if ((flags & (TcpFlags.SYN | TcpFlags.FIN)) != 0)
@@ -71,20 +109,59 @@ internal sealed class ScriptedTcpPeer
             _sequence++;
         }
 
-        int before = _device.Frames.Count;
+        _last = (byte[])segment.RawData.Clone();
+        return Inject(segment, settleMilliseconds);
+    }
+
+    /// <summary>
+    /// Sends the last segment again, byte for byte, as a peer whose segment
+    /// went unacknowledged does.
+    /// </summary>
+    /// <returns>The segments the connection sent in answer, in order.</returns>
+    /// <exception cref="InvalidOperationException">The peer sent nothing yet.</exception>
+    public List<TcpPacket> Repeat()
+    {
+        if (_last is null)
+        {
+            throw new InvalidOperationException("The peer sent nothing to repeat");
+        }
+
+        return Inject(new TcpPacket((byte[])_last.Clone()), AnswerSettleMilliseconds);
+    }
+
+    private List<TcpPacket> Inject(TcpPacket segment, uint settleMilliseconds)
+    {
+        int before = _device.FramesSent;
         using (NetworkStackLock.Enter())
         {
             TcpPacket.TCPHandler(segment.Network);
         }
 
-        TimerManager.Wait(AnswerSettleMilliseconds);
+        if (settleMilliseconds > 0)
+        {
+            TimerManager.Wait(settleMilliseconds);
+        }
 
         List<TcpPacket> answers = [];
-        for (int i = before; i < _device.Frames.Count; i++)
+        foreach ((TcpPacket Segment, long Time) sent in SegmentsSince(before))
         {
-            TcpPacket answer = new(_device.Frames[i]);
-            answers.Add(answer);
+            answers.Add(sent.Segment);
+        }
 
+        Observe();
+        return answers;
+    }
+
+    /// <summary>
+    /// Reads the segments the connection sent since the last look, so the
+    /// peer's next segment acknowledges them.
+    /// </summary>
+    private void Observe()
+    {
+        int count = _device.FramesSent;
+        foreach ((TcpPacket Segment, long Time) sent in SegmentsSince(_seen))
+        {
+            TcpPacket answer = sent.Segment;
             uint next = answer.SequenceNumber + answer.TcpDataLength;
             if (answer._syn || answer._fin)
             {
@@ -97,16 +174,62 @@ internal sealed class ScriptedTcpPeer
             }
         }
 
-        return answers;
+        _seen = count;
     }
 
-    /// <summary>The sequence number the peer's next segment carries.</summary>
-    public uint NextSequence => _sequence;
+    /// <summary>
+    /// The TCP segments the device sent from frame <paramref name="start"/>
+    /// on, each with the <see cref="global::System.Diagnostics.Stopwatch"/>
+    /// timestamp of its send. Frames that are not IPv4 TCP are skipped.
+    /// </summary>
+    public List<(TcpPacket Segment, long Time)> SegmentsSince(int start)
+    {
+        List<(TcpPacket Segment, long Time)> segments = [];
+        foreach ((byte[] Frame, long Time) sent in _device.FramesSince(start))
+        {
+            byte[] frame = sent.Frame;
+            if (frame.Length > 34 && frame[12] == 0x08 && frame[13] == 0x00 && frame[23] == 6)
+            {
+                segments.Add((new TcpPacket(frame), sent.Time));
+            }
+        }
 
-    /// <summary>Takes the connection out of the stack's table and the peer out of the ARP cache.</summary>
+        return segments;
+    }
+
+    /// <summary>
+    /// The connection between the peer and the local port in the stack's
+    /// table, the one a socket accepted; <see langword="null"/> once it left
+    /// the table.
+    /// </summary>
+    public TcpConnection? Find()
+    {
+        using (NetworkStackLock.Enter())
+        {
+            TcpConnection? connection = TcpConnection.GetConnection(_localPort, _peerPort, _localAddress, _peerAddress);
+            return connection is not null && connection.RemoteEndPoint.Port == _peerPort && connection.Status != Status.LISTEN
+                ? connection
+                : null;
+        }
+    }
+
+    /// <summary>
+    /// Takes the peer's connections out of the stack's table, the listening
+    /// one and the one a socket accepted, and the peer out of the ARP cache.
+    /// </summary>
     public void Remove()
     {
-        TcpConnection.RemoveConnection(Connection);
+        if (_listener is not null)
+        {
+            TcpConnection.RemoveConnection(_listener);
+        }
+
+        TcpConnection? accepted = Find();
+        if (accepted is not null)
+        {
+            TcpConnection.RemoveConnection(accepted);
+        }
+
         using (NetworkStackLock.Enter())
         {
             ArpCache.Cache?.Remove(_peerAddress);

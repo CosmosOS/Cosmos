@@ -242,7 +242,11 @@ tcpClient.Close();
 
 `Read` waits for data as it does in .NET: it returns once bytes have arrived, and 0 only once the peer has closed the connection, so the `DataAvailable` loop is optional. Set `ReadTimeout` (the socket's `ReceiveTimeout`) to bound the wait, past which `Read` throws an `IOException`.
 
+`Write` returns once the bytes are in the connection's send buffer, not once the server has them. The buffer holds 32 KiB: the connection sends from it as fast as the server says it can take the bytes, and sends again whatever the network loses. When the buffer is full, `Write` waits for the server to make room. A server that stops reading keeps it full for as long as it wants without the connection failing, so set `WriteTimeout` (the socket's `SendTimeout`) to bound the whole call, past which `Write` throws an `IOException`. The bytes it already queued still go out. `Close` keeps what the buffer still holds as well: the bytes go out before the end of the connection, and `Close` waits up to 5 seconds for the server to acknowledge them, then leaves the rest to the stack.
+
 `Connect` throws a `SocketException` when the server refuses the connection (`SocketError.ConnectionRefused`) or does not answer within 5 seconds (`SocketError.TimedOut`). A server that sends its answer and closes at once, as an HTTP server answering `Connection: close` does, is read the same way: `Read` returns what it sent, then 0. Close the client after that, since the connection ends only when your side closes too.
+
+Once connected, the connection fails when the server resets it, or stops acknowledging the bytes you wrote for about 100 seconds on a local network (longer over a slow link). From then on `Write` throws an `IOException`, and `Read` returns what had already arrived, then throws one too. A connection with nothing to send does not notice a server that went away, so set `ReadTimeout` to bound a `Read` that waits on one. A `DataAvailable` loop like the one above never ends on a failed connection, since nothing more arrives: call `Read` to hear of the failure.
 
 <!-- screenshot: console showing the TCP echo received back from the host -->
 ![TCP Client](images/network-tcp-client.png)
@@ -281,7 +285,7 @@ client.Close();
 listener.Stop();
 ```
 
-Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`.
+Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`. An accepted client's stream waits and fails as a client's does ([TCP client](#tcp-client)), with the two ends' roles swapped.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host.
 
@@ -554,6 +558,8 @@ The contract the packet types actually implement:
 - Several NICs are registered and configured, and outbound packets are routed by matching the source address against each interface's configuration, so `NetworkManager.Primary` decides only where the unrouted helpers (`NetworkManager.Send`, the no-handle `IPConfig.Enable`) go.
 - An interface the driver kit withdraws leaves the manager's table, but its IP configuration is not removed and `NetworkAdapter` handles stay positional, so a handle taken before the withdrawal may name the device that moved into its slot.
 - On the Cosmos `UdpClient` and `IcmpClient`, `Close()` and `Dispose()` are not the same door. `Close()` stops delivery to the client and an `IcmpClient` reopens with another `Connect()`; `Dispose()` (including the one a `using` block runs) retires the client for good, and every other member throws `ObjectDisposedException` afterwards.
+- TCP has no congestion control, and keeps no segment that arrives out of order. A connection sends as much as the peer says it has room for, however slow the link between them, and drops a segment that arrives after a gap, with every one behind it, for the peer to send again, so each segment a lossy link drops costs the transfer a round trip or more.
+- A listening port takes one connection at a time, whatever backlog `Start` is given: from the moment a client's connection request (its SYN) arrives until `AcceptTcpClient` returns that client, every other client's request gets no answer, and their stacks send it again seconds later. A client whose handshake never completes keeps the port from the others for about a minute.
 
 ## How it works
 

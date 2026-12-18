@@ -95,7 +95,7 @@ public class TcpPacket
     internal const ushort TcpHeaderMinimumLength = 20;
 
     /// <summary>The kind of the maximum segment size option (RFC 9293, section 3.2).</summary>
-    private const byte MaximumSegmentSizeOptionKind = 2;
+    internal const byte MaximumSegmentSizeOptionKind = 2;
 
     /// <summary>The length of the maximum segment size option: kind, length and two bytes of size.</summary>
     private const byte MaximumSegmentSizeOptionLength = 4;
@@ -290,7 +290,7 @@ public class TcpPacket
         uint sequenceNumber, uint ackNumber, ushort headerLength, byte flags,
         ushort windowSize, ushort urgentPointer)
         : this(Build(source, dest, TcpHeaderMinimumLength), srcPort, destPort,
-            sequenceNumber, ackNumber, headerLength, flags, windowSize, urgentPointer, null)
+            sequenceNumber, ackNumber, headerLength, flags, windowSize, urgentPointer, default)
     { }
 
     /// <summary>
@@ -307,17 +307,28 @@ public class TcpPacket
     { }
 
     /// <summary>
+    /// Builds a segment with a 20 byte header carrying <paramref name="data"/>,
+    /// copied in as the public constructor copies its array: a connection
+    /// hands a slice of its send buffer, which needs no array of its own.
+    /// </summary>
+    internal TcpPacket(Address source, Address dest, ushort srcPort, ushort destPort,
+        uint sequenceNumber, uint ackNumber, byte flags, ushort windowSize, ReadOnlySpan<byte> data)
+        : this(Build(source, dest, (ushort)(TcpHeaderMinimumLength + data.Length)), srcPort, destPort,
+            sequenceNumber, ackNumber, TcpHeaderMinimumLength, flags, windowSize, 0, data)
+    { }
+
+    /// <summary>
     /// Writes the bytes that follow the 20 byte header (the payload, or the
     /// options of a longer header), then the TCP header and its checksum, of
     /// a segment being built.
     /// </summary>
     private TcpPacket(InternetPacket network, ushort srcPort, ushort destPort,
         uint sequenceNumber, uint ackNumber, ushort headerLength, byte flags,
-        ushort windowSize, ushort urgentPointer, byte[]? data)
+        ushort windowSize, ushort urgentPointer, ReadOnlySpan<byte> data)
     {
         Network = network;
 
-        if (data is not null)
+        if (!data.IsEmpty)
         {
             AddRawData(data);
         }
@@ -346,9 +357,7 @@ public class TcpPacket
 
         if (packet.VerifyChecksum())
         {
-            TcpConnection? connection = TcpConnection.GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
-
-            connection?.ReceiveData(packet);
+            TcpConnection.Deliver(packet);
         }
         else
         {
@@ -489,7 +498,7 @@ public class TcpPacket
     /// <summary>
     /// Copies <paramref name="raw"/> into the payload area, after the 20 byte header.
     /// </summary>
-    internal void AddRawData(byte[] raw)
+    internal void AddRawData(ReadOnlySpan<byte> raw)
     {
         raw.CopyTo(RawData.AsSpan(DataOffset + TcpHeaderMinimumLength, raw.Length));
     }
