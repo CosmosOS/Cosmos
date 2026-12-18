@@ -1,5 +1,5 @@
 ---
-source_hash: 8a89449677ff12ece3c08e44fd850adef5f703d7
+source_hash: 0800229b52009e4e4150fb322e5a0fe66f2aeaa7
 ---
 <a id="network"></a>
 
@@ -261,6 +261,8 @@ tcpClient.Close();
 
 `Read` 与在 .NET 中一样会等待数据：字节一到达它就返回，只有在对端关闭连接后才返回 0，因此 `DataAvailable` 循环是可选的。设置 `ReadTimeout`（即套接字的 `ReceiveTimeout`）可以限定等待时间，超时后 `Read` 会抛出 `IOException`。
 
+服务器拒绝连接（`SocketError.ConnectionRefused`）或 5 秒内没有应答（`SocketError.TimedOut`）时，`Connect` 会抛出 `SocketException`。服务器发送应答后立即关闭（例如 HTTP 服务器响应 `Connection: close` 时）的情况，读取方式相同：`Read` 先返回服务器发送的内容，然后返回 0。之后请关闭客户端，因为只有你这一端也关闭后，连接才会结束。
+
 <!-- screenshot: 控制台显示从主机回传的 TCP 回显 -->
 ![TCP 客户端](images/network-tcp-client.png)
 
@@ -299,6 +301,8 @@ stream.Write(buffer, 0, bytesRead);
 client.Close();
 listener.Stop();
 ```
+
+有些客户端在发送请求后会关闭自己的发送方向，然后等待应答。读取完请求后 `Read` 返回 0，而 `Write` 仍然可以发送应答：调用 `Close` 时连接才会结束。
 
 要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。
 
@@ -574,7 +578,6 @@ icmp.Close();
 - TLS 不属于内核，因为 BCL 的 `SslStream` 会调用 OpenSSL，而内核中没有 OpenSSL。`https://` 改由 Cosmos.Network.Http 包处理（[HTTP 和 HTTPS](#http-and-https)），它只支持 HTTP/1.1，不检查证书吊销，并且与它所基于的标准套接字类一样只能访问 IPv4。
 - 多块网卡都会被注册和配置，出站数据包通过将源地址与每个接口的配置进行匹配来路由，因此 `NetworkManager.Primary` 只决定不经路由的辅助方法（`NetworkManager.Send`、不带句柄的 `IPConfig.Enable`）的去向。
 - 驱动工具包撤回的接口会离开管理器的表，但其 IP 配置不会被移除，而且 `NetworkAdapter` 句柄仍按位置索引，因此在撤回之前获取的句柄可能指向后来移入该位置的设备。
-- 不支持半关闭：在已建立的 TCP 连接上调用 `Close()` 时，会期望对端在 5 秒内响应 FIN 握手，如果对端保持连接打开则会抛出异常。
 - 在 Cosmos 的 `UdpClient` 和 `IcmpClient` 上，`Close()` 和 `Dispose()` 不是同一回事。`Close()` 停止向客户端投递数据，`IcmpClient` 可以通过再次调用 `Connect()` 重新打开；`Dispose()`（包括 `using` 块执行的那一次）会永久停用该客户端，此后其他所有成员都会抛出 `ObjectDisposedException`。
 
 <a id="how-it-works"></a>

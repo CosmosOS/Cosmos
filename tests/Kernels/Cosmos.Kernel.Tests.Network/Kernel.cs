@@ -18,6 +18,7 @@ using DotNetDns = System.Net.Dns;
 using DotNetTcpClient = System.Net.Sockets.TcpClient;
 using DotNetTcpListener = System.Net.Sockets.TcpListener;
 using DotNetUdpClient = System.Net.Sockets.UdpClient;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
 
@@ -43,6 +44,22 @@ public class Kernel : Sys.Kernel
     private const ushort TcpClientPort = 5557;  // Kernel connects to test runner
     private const ushort TcpServerPort = 5558;  // Kernel listens, test runner connects
     private const ushort TcpLingerPort = 5559;  // Kernel connects, test runner echoes but never closes its side
+    private const ushort TcpBannerPort = 5561;  // Kernel connects, test runner sends a banner and closes at once
+
+    // The host request TCP_ServerHalfClose sends once its listener is up:
+    // the engine's TcpTestServer connects to TcpServerPort, sends its
+    // request, shuts down its sending side and reads the answer to the end.
+    private const string TcpHalfCloseRequest = "tcp-halfclose";
+
+    // What the engine's banner server sends before it closes, and what the
+    // half-close exchange carries each way.
+    private const string TcpBanner = "COSMOS_BANNER";
+    private const string TcpHalfCloseQuestion = "HALF_CLOSE_REQUEST";
+    private const string TcpHalfCloseAnswer = "HALF_CLOSE_ANSWER";
+
+    // How long a cell waits for a connection to leave the stack's table
+    // once its socket closed: both FINs acknowledged.
+    private const int TcpReapWaitMilliseconds = 2000;
 
     // The scripted TCP cells: a peer on the second adapter's network,
     // whose MAC the cells cache, and the ports of the exchange.
@@ -91,7 +108,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 28);
+        TR.Start("Network Tests", expectedTests: 31);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -127,9 +144,12 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ServerAccept", TestTCPServerAccept);
         TR.Run("TCP_CloseNoPeerFin", TestTCPCloseWithoutPeerFin);
 
-        // TCP handshake, segment by segment against a scripted peer on
-        // the second adapter
+        // TCP handshake and close, segment by segment against a scripted
+        // peer on the second adapter, then against the engine's real peer
         TR.Run("TCP_HandshakeAnnouncesMss", TestTCPHandshakeAnnouncesMss);
+        TR.Run("TCP_PeerFinWaitsForClose", TestTCPPeerFinWaitsForClose);
+        TR.Run("TCP_ClientPeerClosesFirst", TestTCPClientPeerClosesFirst);
+        TR.Run("TCP_ServerHalfClose", TestTCPServerHalfClose);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -1390,7 +1410,7 @@ public class Kernel : Sys.Kernel
         }
     }
 
-    // ==================== TCP handshake ====================
+    // ==================== TCP handshake and close ====================
 
     /// <summary>
     /// Registers the second adapter and a scripted peer on its network, with
@@ -1463,6 +1483,262 @@ public class Kernel : Sys.Kernel
         {
             peer.Remove();
             UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPPeerFinWaitsForClose()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            peer.Send(TcpFlags.SYN);
+            List<TcpPacket> handshake = peer.Send(TcpFlags.ACK);
+            Assert.True(peer.Connection.Status == Status.ESTABLISHED, "The handshake should establish the connection, status " + TcpConnection.Table[(int)peer.Connection.Status]);
+            Assert.True(handshake.Count == 0, "The handshake's last ACK should get nothing back, got " + handshake.Count);
+
+            // The peer's last data comes with its FIN, as an HTTP server
+            // answering Connection: close sends it.
+            uint finSequence = peer.NextSequence + 5;
+            List<TcpPacket> answers = peer.Send(TcpFlags.PSH | TcpFlags.ACK | TcpFlags.FIN, Encoding.ASCII.GetBytes("HELLO"));
+
+            // One ACK for the data and the FIN, and no FIN of ours: that one
+            // leaves when the socket closes. A FIN sent here without the ACK
+            // flag was dropped by the peer, which left the connection in
+            // LAST_ACK for good.
+            Assert.True(answers.Count == 1, "Data and FIN should get one segment back, got " + answers.Count);
+            if (answers.Count > 0)
+            {
+                Assert.True(answers[0].FlagBits == (byte)TcpFlags.ACK, "The answer should be a bare ACK, got " + answers[0].GetFlags());
+                Assert.True(answers[0].AckNumber == finSequence + 1, "The ACK should cover the data and the FIN (" + (finSequence + 1) + "), got " + answers[0].AckNumber);
+            }
+
+            for (int i = 1; i < answers.Count; i++)
+            {
+                Assert.True(!answers[i]._fin || answers[i]._ack, "A FIN should carry the ACK flag, got " + answers[i].GetFlags());
+            }
+
+            Assert.True(peer.Connection.Status == Status.CLOSE_WAIT, "The connection should wait in CLOSE_WAIT for its owner, status " + TcpConnection.Table[(int)peer.Connection.Status]);
+
+            byte[] received = new byte[16];
+            int count = peer.Connection.ReadData(received);
+            Assert.True(Encoding.ASCII.GetString(received, 0, count) == "HELLO", "The data that came with the FIN should be readable");
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPClientPeerClosesFirst()
+    {
+        if (!NetworkManager.Ready)
+        {
+            Assert.True(false, "Network device not ready");
+            return;
+        }
+
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        // The engine's banner server sends right after the handshake and
+        // closes: its data and its FIN reach the stack while Connect waits.
+        DotNetTcpClient tcpClient = new();
+        try
+        {
+            tcpClient.Connect(IPAddress.Parse("10.0.2.2"), TcpBannerPort);
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail("Connect to a peer that sends and closes at once threw: " + ex.Message);
+            tcpClient.Close();
+            return;
+        }
+
+        try
+        {
+            IPEndPoint local = (IPEndPoint)tcpClient.Client.LocalEndPoint!;
+            IPEndPoint remote = (IPEndPoint)tcpClient.Client.RemoteEndPoint!;
+            NetworkStream stream = tcpClient.GetStream();
+            stream.ReadTimeout = 1000;
+
+            string banner = ReadToEnd(stream);
+            Assert.True(banner == TcpBanner, "The banner should be read whole before the end of the stream, got '" + banner + "'");
+
+            // The peer's FIN leaves the connection to its owner: our FIN goes
+            // out on Close, never on its own.
+            string status = ConnectionStatus(local, remote);
+            Assert.True(status == "CLOSE_WAIT", "The connection should wait in CLOSE_WAIT for Close once the peer closed, status " + status);
+
+            tcpClient.Close();
+            Assert.True(WaitConnectionGone(local, remote), "The connection should leave the stack once both FINs are acknowledged");
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail("Reading from a peer that closed first threw: " + ex.Message);
+            tcpClient.Close();
+        }
+    }
+
+    private static void TestTCPServerHalfClose()
+    {
+        if (!NetworkManager.Ready)
+        {
+            Assert.True(false, "Network device not ready");
+            return;
+        }
+
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        DotNetTcpListener listener = new(IPAddress.Any, TcpServerPort);
+        listener.Start();
+
+        // The engine connects, sends its request, shuts down its sending
+        // side and reads the answer until this end's FIN.
+        TR.RequestHost(TcpHalfCloseRequest);
+
+        DotNetTcpClient? client = null;
+        long deadline = Stopwatch.GetTimestamp() + TcpAcceptWaitMilliseconds * Stopwatch.Frequency / 1000;
+        while (client is null && Stopwatch.GetTimestamp() < deadline)
+        {
+            if (listener.Pending())
+            {
+                client = listener.AcceptTcpClient();
+            }
+            else
+            {
+                TimerManager.Wait(100);
+            }
+        }
+
+        if (client is null)
+        {
+            Assert.Fail("Should receive the half-closing connection from the test runner");
+            listener.Stop();
+            return;
+        }
+
+        try
+        {
+            IPEndPoint local = (IPEndPoint)client.Client.LocalEndPoint!;
+            IPEndPoint remote = (IPEndPoint)client.Client.RemoteEndPoint!;
+            NetworkStream stream = client.GetStream();
+            stream.ReadTimeout = 1000;
+
+            // The request, then the end of the stream: the peer's FIN.
+            string request = ReadToEnd(stream);
+            Assert.True(request == TcpHalfCloseQuestion, "The request should be read whole before the end of the stream, got '" + request + "'");
+
+            string status = ConnectionStatus(local, remote);
+            Assert.True(status == "CLOSE_WAIT", "The connection should wait in CLOSE_WAIT once the peer shut down its sending side, status " + status);
+
+            // The peer closed its sending side only, so it still takes the
+            // answer.
+            byte[] answer = Encoding.ASCII.GetBytes(TcpHalfCloseAnswer);
+            try
+            {
+                stream.Write(answer, 0, answer.Length);
+            }
+            catch (Exception ex)
+            {
+                Assert.Fail("Writing after the peer shut down its sending side threw: " + ex.Message);
+            }
+
+            client.Close();
+            listener.Stop();
+
+            // The peer acknowledges our FIN only once it has the answer
+            // before it, so a connection that leaves the table had its
+            // answer delivered.
+            Assert.True(WaitConnectionGone(local, remote), "The connection should leave the stack once the peer acknowledges the answer and our FIN");
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail("Serving a half-closing client threw: " + ex.Message);
+            client.Close();
+            listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Reads the stream until the peer's end, within the stream's read
+    /// timeout per read and twice that in all.
+    /// </summary>
+    private static string ReadToEnd(NetworkStream stream)
+    {
+        StringBuilder text = new();
+        byte[] buffer = new byte[256];
+        long deadline = Stopwatch.GetTimestamp() + 2L * stream.ReadTimeout * Stopwatch.Frequency / 1000;
+        int read = -1;
+        while (read != 0 && Stopwatch.GetTimestamp() < deadline)
+        {
+            read = stream.Read(buffer, 0, buffer.Length);
+            text.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// Whether the connection between <paramref name="local"/> and
+    /// <paramref name="remote"/> leaves the stack's table within
+    /// <see cref="TcpReapWaitMilliseconds"/>. No listener may sit on the
+    /// local port, which the lookup also matches.
+    /// </summary>
+    private static bool WaitConnectionGone(IPEndPoint local, IPEndPoint remote)
+    {
+        long deadline = Stopwatch.GetTimestamp() + TcpReapWaitMilliseconds * Stopwatch.Frequency / 1000;
+        bool gone = false;
+        while (!gone && Stopwatch.GetTimestamp() < deadline)
+        {
+            gone = FindConnection(local, remote) is null;
+            if (!gone)
+            {
+                TimerManager.Wait(50);
+            }
+        }
+
+        return gone;
+    }
+
+    /// <summary>
+    /// The status of the connection between <paramref name="local"/> and
+    /// <paramref name="remote"/> in the stack's table, by its name, or
+    /// "none" when the table holds no such connection.
+    /// </summary>
+    private static string ConnectionStatus(IPEndPoint local, IPEndPoint remote)
+    {
+        TcpConnection? connection = FindConnection(local, remote);
+        return connection is null ? "none" : TcpConnection.Table[(int)connection.Status];
+    }
+
+    /// <summary>
+    /// The connection between <paramref name="local"/> and
+    /// <paramref name="remote"/> in the stack's table, looked up under the
+    /// stack's lock, as the receive path does.
+    /// </summary>
+    private static TcpConnection? FindConnection(IPEndPoint local, IPEndPoint remote)
+    {
+        byte[] localBytes = local.Address.GetAddressBytes();
+        byte[] remoteBytes = remote.Address.GetAddressBytes();
+        Address4 localAddress = new(localBytes[0], localBytes[1], localBytes[2], localBytes[3]);
+        Address4 remoteAddress = new(remoteBytes[0], remoteBytes[1], remoteBytes[2], remoteBytes[3]);
+
+        using (NetworkStackLock.Enter())
+        {
+            return TcpConnection.GetConnection((ushort)local.Port, (ushort)remote.Port, localAddress, remoteAddress);
         }
     }
 

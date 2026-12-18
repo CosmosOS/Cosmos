@@ -1,5 +1,5 @@
 ---
-source_hash: dfdefc1f5bca2afca10142ca55be61866cc35dba
+source_hash: 3e9188cb599c4c7fe51542b804ea2a6329df3bfa
 ---
 <a id="testing"></a>
 
@@ -483,7 +483,7 @@ Détection de corruption : la charge utile de `TestSuiteEnd` est validée en vé
 
 ### Requêtes à l'hôte
 
-Un test appelle `TR.RequestHost(request)` lorsqu'il a besoin que la machine soit modifiée sous lui, ou que l'hôte agisse, et le moteur exécute la requête dès que la trame apparaît sur l'UART, via le moniteur QMP de QEMU pour les requêtes qui portent sur la machine et via son propre serveur de test TCP pour `tcp-connect` :
+Un test appelle `TR.RequestHost(request)` lorsqu'il a besoin que la machine soit modifiée sous lui, ou que l'hôte agisse, et le moteur exécute la requête dès que la trame apparaît sur l'UART, via le moniteur QMP de QEMU pour les requêtes qui portent sur la machine et via son propre serveur de test TCP pour `tcp-connect` et `tcp-halfclose` :
 
 | Requête | Effet |
 |---------|--------|
@@ -497,6 +497,7 @@ Un test appelle `TR.RequestHost(request)` lorsqu'il a besoin que la machine soit
 | `mouse-move <dx> <dy>` | Déplace le pointeur de `dx`, `dy` en unités du périphérique, sous la forme d'un seul `input-send-event` portant deux événements relatifs |
 | `mouse-button <left or middle or right> <down or up>` | Appuie sur un bouton du pointeur ou le relâche |
 | `tcp-connect` | Connecte le serveur de test TCP du moteur au serveur TCP du noyau sur le port 5558 et exécute l'échange d'écho `TEST_FROM_HOST` ; le `TCP_ServerAccept` de la suite Network l'envoie juste après `listener.Start()`, si bien que le SYN part pendant que l'écouteur est actif (le port 5558 est un `hostfwd`, que slirp accepte immédiatement côté hôte et livre à l'invité selon son propre calendrier de retransmission, à 6 puis 12 s d'intervalle : une connexion effectuée selon une horloge manquait un écouteur apparu tardivement, #3361) |
+| `tcp-halfclose` | Connecte le serveur de test TCP du moteur au serveur TCP du noyau sur le port 5558, envoie `HALF_CLOSE_REQUEST`, ferme son côté émission et lit la réponse jusqu'à ce que le noyau ferme ; le `TCP_ServerHalfClose` de la suite Network l'envoie juste après `listener.Start()`, pour la même raison que `tcp-connect` |
 
 Rien ne répond. Le test attend lui-même le changement, et doit le constater dans les 10 s : passé ce délai sans message du protocole, le moteur considère que le noyau est figé. Les requêtes clavier ne prennent pas d'indice : un profil a au plus un clavier `usb-kbd` ; les requêtes PCI indexent les disques branchables à chaud du profil (`"hotplug": true` sur un disque `virtio-blk`). Chaque cellule lance QEMU avec un moniteur ; une requête que l'exécution ne peut pas mener à bien est signalée puis abandonnée (`[Monitor] usb-kbd-unplug failed: the profile attaches no USB keyboard`), et le test de l'invité échoue par expiration du délai. Les tests `UsbHotPlug_*` et `PciHotPlug_*` de la suite Storage et les tests `Usb_Keyboard_*`, `Usb_Mouse_*`, `Ps2_*` et `Pci_HotPlug_*` de la suite Drivers en sont des exemples.
 

@@ -369,7 +369,7 @@ internal class TcpConnection : IDisposable
                         ProcessClosing(packet);
                         break;
                     case Status.LAST_ACK:
-                        ProcessCloseWait(packet);
+                        ProcessLastAck(packet);
                         break;
                     default:
                         Serial.WriteString($"[TCP] Unknown TCP connection state = {(int)Status}\n");
@@ -526,18 +526,7 @@ internal class TcpConnection : IDisposable
     {
         if (packet._ack)
         {
-            if (TCB.SndUna < packet.AckNumber && packet.AckNumber <= TCB.SndNxt)
-            {
-                TCB.SndUna = packet.AckNumber;
-
-                // Update Window Size
-                if (TCB.SndWl1 < packet.SequenceNumber || (TCB.SndWl1 == packet.SequenceNumber && TCB.SndWl2 <= packet.AckNumber))
-                {
-                    TCB.SndWnd = packet.WindowSize;
-                    TCB.SndWl1 = packet.SequenceNumber;
-                    TCB.SndWl2 = packet.AckNumber;
-                }
-            }
+            AcknowledgeSent(packet);
 
             // Check for duplicate packet
             if (packet.AckNumber < TCB.SndUna)
@@ -574,18 +563,7 @@ internal class TcpConnection : IDisposable
 
                 if (packet._fin)
                 {
-                    Serial.WriteString("[TCP] Data+FIN received, closing\n");
-                    TCB.RcvNxt++;
-
-                    SendEmptyPacket(TcpFlags.ACK);
-
-                    Status = Status.CLOSE_WAIT;
-
-                    SimpleWait(300);
-
-                    SendEmptyPacket(TcpFlags.FIN);
-
-                    Status = Status.LAST_ACK;
+                    ReceiveFin();
                 }
                 else
                 {
@@ -595,13 +573,15 @@ internal class TcpConnection : IDisposable
             }
             else if (packet._fin)
             {
-                Serial.WriteString("[TCP] FIN received, closing connection\n");
-                TCB.RcvNxt++;
+                // A FIN after a gap is not taken: the bytes before it are
+                // still missing.
+                if (packet.SequenceNumber != TCB.RcvNxt)
+                {
+                    SendEmptyPacket(TcpFlags.ACK);
+                    return;
+                }
 
-                SendEmptyPacket(TcpFlags.ACK);
-
-                WaitAndClose();
-
+                ReceiveFin();
                 return;
             }
         }
@@ -613,17 +593,46 @@ internal class TcpConnection : IDisposable
         }
         else if (packet._fin)
         {
-            TCB.RcvNxt++;
+            ReceiveFin();
+        }
+    }
 
-            SendEmptyPacket(TcpFlags.ACK);
+    /// <summary>
+    /// Takes the peer's FIN in ESTABLISHED, its data already appended. The
+    /// peer sends nothing more, so the connection waits in CLOSE_WAIT for
+    /// its owner to close it, and may still send until then: a client that
+    /// shuts down its sending side after a request reads the answer. Our
+    /// FIN leaves when the socket closes, with the ACK flag.
+    /// </summary>
+    private void ReceiveFin()
+    {
+        TCB.RcvNxt++;
 
-            Status = Status.CLOSE_WAIT;
+        // Moved on after the data, so a reader that sees CLOSE_WAIT also
+        // finds every byte the peer sent.
+        Status = Status.CLOSE_WAIT;
 
-            SimpleWait(300);
+        SendEmptyPacket(TcpFlags.ACK);
+    }
 
-            SendEmptyPacket(TcpFlags.FIN);
+    /// <summary>
+    /// Takes the acknowledgment a segment carries: the bytes of ours the
+    /// peer received move <see cref="TransmissionControlBlock.SndUna"/> on,
+    /// and the peer's window is taken from the segment unless an earlier one
+    /// already set it from newer numbers.
+    /// </summary>
+    private void AcknowledgeSent(TcpPacket packet)
+    {
+        if (TCB.SndUna < packet.AckNumber && packet.AckNumber <= TCB.SndNxt)
+        {
+            TCB.SndUna = packet.AckNumber;
 
-            Status = Status.LAST_ACK;
+            if (TCB.SndWl1 < packet.SequenceNumber || (TCB.SndWl1 == packet.SequenceNumber && TCB.SndWl2 <= packet.AckNumber))
+            {
+                TCB.SndWnd = packet.WindowSize;
+                TCB.SndWl1 = packet.SequenceNumber;
+                TCB.SndWl2 = packet.AckNumber;
+            }
         }
     }
 
@@ -690,13 +699,40 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Process Close_WAIT Status.
+    /// Process CLOSE_WAIT Status: the peer closed its side and acknowledges
+    /// what this end still sends, until the socket closes.
     /// </summary>
     public void ProcessCloseWait(TcpPacket packet)
     {
-        if (packet._ack)
+        if (packet._rst)
         {
             Status = Status.CLOSED;
+            Serial.WriteString("[TCP] Connection reset in CLOSE_WAIT!\n");
+        }
+        else if (packet._ack)
+        {
+            AcknowledgeSent(packet);
+        }
+    }
+
+    /// <summary>
+    /// Process LAST_ACK Status: our FIN went out after the peer's, and the
+    /// acknowledgment that covers it ends the connection. One that only
+    /// covers data sent before it moves the send window on.
+    /// </summary>
+    public void ProcessLastAck(TcpPacket packet)
+    {
+        if (packet._rst)
+        {
+            Status = Status.CLOSED;
+        }
+        else if (packet._ack)
+        {
+            AcknowledgeSent(packet);
+            if (packet.AckNumber == TCB.SndNxt)
+            {
+                Status = Status.CLOSED;
+            }
         }
     }
 

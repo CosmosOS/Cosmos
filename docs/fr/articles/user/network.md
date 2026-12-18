@@ -1,5 +1,5 @@
 ---
-source_hash: 8a89449677ff12ece3c08e44fd850adef5f703d7
+source_hash: 0800229b52009e4e4150fb322e5a0fe66f2aeaa7
 ---
 <a id="network"></a>
 
@@ -261,6 +261,8 @@ tcpClient.Close();
 
 `Read` attend les données comme dans .NET : il rend la main dès que des octets sont arrivés, et ne renvoie 0 qu'une fois que le pair a fermé la connexion, si bien que la boucle sur `DataAvailable` est facultative. Définissez `ReadTimeout` (le `ReceiveTimeout` du socket) pour borner l'attente, au-delà de laquelle `Read` lève une `IOException`.
 
+`Connect` lève une `SocketException` quand le serveur refuse la connexion (`SocketError.ConnectionRefused`) ou ne répond pas dans les 5 secondes (`SocketError.TimedOut`). Un serveur qui envoie sa réponse et ferme aussitôt, comme le fait un serveur HTTP qui répond à `Connection: close`, se lit de la même façon : `Read` renvoie ce qu'il a envoyé, puis 0. Fermez ensuite le client, car la connexion ne prend fin que lorsque votre côté ferme aussi.
+
 <!-- screenshot: la console affiche l'écho TCP renvoyé par l'hôte -->
 ![Client TCP](images/network-tcp-client.png)
 
@@ -299,6 +301,8 @@ stream.Write(buffer, 0, bytesRead);
 client.Close();
 listener.Stop();
 ```
+
+Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`.
 
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte.
 
@@ -574,7 +578,6 @@ Le contrat que les types de paquets implémentent réellement :
 - TLS ne fait pas partie du noyau, car le `SslStream` de la BCL appelle OpenSSL, dont un noyau ne dispose pas. `https://` passe à la place par le paquet Cosmos.Network.Http ([HTTP et HTTPS](#http-and-https)), qui ne parle que HTTP/1.1, ne vérifie pas la révocation des certificats et n'atteint qu'IPv4, comme les classes de socket standard sur lesquelles il repose.
 - Plusieurs cartes réseau sont enregistrées et configurées, et les paquets sortants sont routés en comparant l'adresse source à la configuration de chaque interface, si bien que `NetworkManager.Primary` ne décide que de la destination des fonctions d'aide non routées (`NetworkManager.Send`, le `IPConfig.Enable` sans handle).
 - Une interface que le kit de pilotes retire quitte la table du gestionnaire, mais sa configuration IP n'est pas supprimée et les handles `NetworkAdapter` restent positionnels, si bien qu'un handle obtenu avant le retrait peut désigner le périphérique qui a pris sa place.
-- La semi-fermeture n'est pas prise en charge : `Close()` sur une connexion TCP établie attend que le pair réponde à l'échange FIN dans les 5 secondes et lève une exception s'il garde la connexion ouverte.
 - Sur les `UdpClient` et `IcmpClient` de Cosmos, `Close()` et `Dispose()` ne sont pas la même porte. `Close()` arrête la remise au client, et un `IcmpClient` se rouvre avec un nouveau `Connect()` ; `Dispose()` (y compris celui qu'exécute un bloc `using`) met le client hors service définitivement, et tous les autres membres lèvent ensuite `ObjectDisposedException`.
 
 <a id="how-it-works"></a>
