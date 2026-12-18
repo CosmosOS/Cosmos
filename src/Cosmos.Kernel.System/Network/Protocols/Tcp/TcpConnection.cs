@@ -146,6 +146,14 @@ internal class TcpConnection : IDisposable
     private const int TimerTickMs = 50;
 
     /// <summary>
+    /// The longest a status wait sleeps between two looks when no signal
+    /// wakes it: what a kernel without the scheduler, which has no alarm,
+    /// runs the timers at, and the bound on a wake another watcher's look
+    /// took.
+    /// </summary>
+    private const int WaitSliceMs = 10;
+
+    /// <summary>
     /// The first port of the dynamic range <see cref="GetDynamicPort"/> hands out.
     /// </summary>
     public const ushort DynamicPortStart = 49152;
@@ -314,18 +322,20 @@ internal class TcpConnection : IDisposable
     private int _roundTripVarianceMs;
 
     /// <summary>
-    /// Signaled when a segment or a timer changes the connection while a
-    /// send watches it (<see cref="_watched"/>), so a thread waiting for room
-    /// in the send buffer looks again.
+    /// Signaled when a segment, a timer or a close changes the connection
+    /// while a thread watches it (<see cref="_watchers"/>), once per watcher,
+    /// so a thread waiting for bytes, for room in the send buffer or for a
+    /// status looks again.
     /// </summary>
     private readonly InterruptEvent _changed = new();
 
     /// <summary>
-    /// Whether a send waits on <see cref="_changed"/>. The event counts its
-    /// signals, so it is signaled only then: one per segment received would
-    /// pile up between two sends.
+    /// How many threads wait on <see cref="_changed"/>: a receive and a send
+    /// on two threads, a close beside them. The event counts its signals, so
+    /// it is signaled only while one watches: one per segment received
+    /// would pile up between two waits.
     /// </summary>
-    private bool _watched;
+    private int _watchers;
 
     /// <summary>
     /// The received data buffer, a plain array the connection owns rather
@@ -1342,6 +1352,10 @@ internal class TcpConnection : IDisposable
             _finQueued = true;
             Output();
             status = Status;
+
+            // A receive another thread blocks in on the socket ends on the
+            // close.
+            SignalChanged();
         }
 
         NetworkStack.Update();
@@ -1349,29 +1363,46 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Starts watching the connection for a send, or drops what was
-    /// signaled since the last look, so the next <see cref="WaitChanged"/>
-    /// waits for a change that comes after the look. Any thread; the send
-    /// ends the watch with <see cref="StopWatching"/>.
+    /// Starts watching the connection, so that a <see cref="WaitChanged"/>
+    /// after the caller's next look at it ends on a change that comes after
+    /// this call. Any thread; the wait ends the watch with
+    /// <see cref="StopWatching"/>.
+    /// </summary>
+    internal void StartWatching()
+    {
+        Interlocked.Increment(ref _watchers);
+        ClearChanged();
+    }
+
+    /// <summary>
+    /// Drops what was signaled since the last look, so the next
+    /// <see cref="WaitChanged"/> waits for a change that comes after the
+    /// look. With two watchers it can take a signal meant for the other,
+    /// which then waits for the next change or the end of its slice. Any
+    /// thread, between <see cref="StartWatching"/> and
+    /// <see cref="StopWatching"/>.
     /// </summary>
     internal void ClearChanged()
     {
-        Volatile.Write(ref _watched, true);
         while (_changed.TryConsume())
         {
         }
     }
 
-    /// <summary>Ends the watch <see cref="ClearChanged"/> started. Any thread.</summary>
+    /// <summary>Ends the watch <see cref="StartWatching"/> started. Any thread.</summary>
     internal void StopWatching()
     {
-        Volatile.Write(ref _watched, false);
+        Interlocked.Decrement(ref _watchers);
     }
 
-    /// <summary>Signals <see cref="_changed"/> when a send watches the connection.</summary>
+    /// <summary>
+    /// Signals <see cref="_changed"/> once per thread watching the
+    /// connection, so each thread blocked on it wakes.
+    /// </summary>
     private void SignalChanged()
     {
-        if (Volatile.Read(ref _watched))
+        int watchers = Volatile.Read(ref _watchers);
+        for (int i = 0; i < watchers; i++)
         {
             _changed.Signal();
         }
@@ -1797,16 +1828,24 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Waits until the connection reaches <paramref name="status"/>, at most
-    /// <paramref name="timeout"/> milliseconds.
+    /// <paramref name="timeout"/> milliseconds. The wait ends on the segment
+    /// or the timer that moves the status. Thread context.
     /// </summary>
     /// <returns>Whether the connection is in <paramref name="status"/>.</returns>
     public bool WaitStatus(Status status, int timeout)
     {
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
-        while (Status != status && Stopwatch.GetTimestamp() - deadline < 0)
+        StartWatching();
+        try
         {
-            PollTimers();
-            TimerManager.Wait(10);
+            while (Status != status && Stopwatch.GetTimestamp() - deadline < 0)
+            {
+                WaitChanged(SliceBefore(deadline));
+            }
+        }
+        finally
+        {
+            StopWatching();
         }
 
         return Status == status;
@@ -1814,19 +1853,38 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Waits until the connection leaves <paramref name="status"/>, at most
-    /// <paramref name="timeout"/> milliseconds.
+    /// <paramref name="timeout"/> milliseconds. The wait ends on the segment
+    /// or the timer that moves the status. Thread context.
     /// </summary>
     /// <returns>Whether the connection left <paramref name="status"/>.</returns>
     public bool WaitLeaveStatus(Status status, int timeout)
     {
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
-        while (Status == status && Stopwatch.GetTimestamp() - deadline < 0)
+        StartWatching();
+        try
         {
-            PollTimers();
-            TimerManager.Wait(10);
+            while (Status == status && Stopwatch.GetTimestamp() - deadline < 0)
+            {
+                WaitChanged(SliceBefore(deadline));
+            }
+        }
+        finally
+        {
+            StopWatching();
         }
 
         return Status != status;
+    }
+
+    /// <summary>
+    /// How long a wait sleeps before its next look: a slice, or what is left
+    /// before <paramref name="deadline"/>, a <see cref="Stopwatch"/>
+    /// timestamp, when that is shorter, at least a millisecond.
+    /// </summary>
+    internal static uint SliceBefore(long deadline)
+    {
+        long left = (deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+        return (uint)Math.Clamp(left, 1, WaitSliceMs);
     }
 
     /// <summary>

@@ -6,7 +6,6 @@ using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
-using Cosmos.Kernel.System.Timers;
 using AddressFamily = System.Net.Sockets.AddressFamily;
 using KernelEndPoint = Cosmos.Kernel.System.Network.EndPoint;
 using KernelUdpClient = Cosmos.Kernel.System.Network.UdpClient;
@@ -25,9 +24,10 @@ public static class SocketPlug
     // Linger allowed for a TCP close that has to wait for the peer's FIN.
     private const int DefaultCloseTimeoutMs = 5000;
 
-    // How long a TCP receive or a Poll waits between two looks at the
-    // connection, the slice of the kernel's other network waits
-    // (TcpConnection.WaitStatus, UdpClient.Receive).
+    // The longest a wait sleeps between two looks at the socket. A TCP wait
+    // ends on the segment or the timer that changes the connection, and
+    // sleeps a slice only when no signal comes (no scheduler, or a signal
+    // another thread's look took); a UDP Poll looks again every slice.
     private const int WaitSliceMs = 10;
 
     // Store protocol type per socket
@@ -207,21 +207,42 @@ public static class SocketPlug
         // whole milliseconds, as .NET's on Unix, which hands them to poll(2):
         // less than one is a look without waiting.
         int timeoutMs = microSeconds == -1 ? -1 : microSeconds / 1000;
-        int waited = 0;
-        while (!IsReady(aThis, mode))
+        long deadline = Stopwatch.GetTimestamp() + (Math.Max(timeoutMs, 0) * Stopwatch.Frequency / 1000);
+
+        // A TCP socket's wait ends on the segment or the timer that changes
+        // its connection; a UDP socket looks again every slice.
+        s_tcpStateMachines.TryGetValue(GetId(aThis), out TcpConnection? sm);
+        sm?.StartWatching();
+        try
         {
-            if (timeoutMs >= 0 && waited >= timeoutMs)
+            while (!IsReady(aThis, mode))
             {
-                return false;
+                if (timeoutMs >= 0 && Stopwatch.GetTimestamp() - deadline >= 0)
+                {
+                    return false;
+                }
+
+                uint slice = timeoutMs < 0 ? WaitSliceMs : TcpConnection.SliceBefore(deadline);
+                if (sm is not null)
+                {
+                    sm.WaitChanged(slice);
+                }
+                else
+                {
+                    // A sleep, not TimerManager.Wait, which halts and keeps
+                    // the CPU from the kit worker that would bring the
+                    // datagram.
+                    TcpConnection.PollTimers();
+                    Thread.Sleep((int)slice);
+                }
             }
 
-            int slice = timeoutMs < 0 ? WaitSliceMs : Math.Min(WaitSliceMs, timeoutMs - waited);
-            TcpConnection.PollTimers();
-            TimerManager.Wait((uint)slice);
-            waited += slice;
+            return true;
         }
-
-        return true;
+        finally
+        {
+            sm?.StopWatching();
+        }
     }
 
     // Whether the socket is ready for mode. Throws once the socket is closed,
@@ -370,7 +391,7 @@ public static class SocketPlug
     // thread closed the socket, as .NET's does on Linux.
     private static TcpConnection WaitAccept(TcpConnection listener)
     {
-        listener.ClearChanged();
+        listener.StartWatching();
         try
         {
             TcpConnection? connection;
@@ -622,6 +643,7 @@ public static class SocketPlug
         int timeout = s_sendTimeouts.TryGetValue(id, out int sendTimeout) ? sendTimeout : 0;
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
         int queued = 0;
+        sm.StartWatching();
         try
         {
             while (queued < data.Length)
@@ -779,50 +801,58 @@ public static class SocketPlug
 
         // Blocks as .NET's Receive does, until bytes arrive or none can any
         // more: every caller takes a zero read for the end of the stream, so
-        // it never stands for "nothing yet". ReceiveTimeout bounds the wait.
+        // it never stands for "nothing yet". ReceiveTimeout bounds the wait,
+        // which ends on the segment that brings the bytes or the FIN.
         int timeout = s_receiveTimeouts.TryGetValue(id, out int receiveTimeout) ? receiveTimeout : 0;
-        int waited = 0;
-        while (true)
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        Status status;
+        int read;
+        sm.StartWatching();
+        try
         {
             // The status is read before the bytes: the receive path appends a
             // segment's bytes before it moves the status on for the FIN that
             // came with them, so a status that says the peer closed its side
             // comes with everything it sent. A zero read here means nothing
             // arrived yet, or another reader on this socket took the bytes.
-            Status status = sm.Status;
-            int read = sm.ReadData(target);
-            if (read > 0)
+            status = sm.Status;
+            read = sm.ReadData(target);
+            while (read == 0 && status == Status.ESTABLISHED)
             {
-                return read;
-            }
-
-            if (status is Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED)
-            {
-                throw new SocketException((int)SocketError.NotConnected);
-            }
-
-            if (status != Status.ESTABLISHED)
-            {
-                // No more bytes will come: the peer closed its side, or the
-                // connection failed, which .NET reports as an error rather
-                // than as the end of the stream.
-                if (sm.Error != SocketError.Success)
+                if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
                 {
-                    throw new SocketException((int)sm.Error);
+                    throw new SocketException((int)SocketError.TimedOut);
                 }
 
-                return 0;
+                sm.WaitChanged(WaitSliceMs);
+                status = sm.Status;
+                read = sm.ReadData(target);
             }
-
-            if (timeout > 0 && waited >= timeout)
-            {
-                throw new SocketException((int)SocketError.TimedOut);
-            }
-
-            TcpConnection.PollTimers();
-            TimerManager.Wait(WaitSliceMs);
-            waited += WaitSliceMs;
         }
+        finally
+        {
+            sm.StopWatching();
+        }
+
+        if (read > 0)
+        {
+            return read;
+        }
+
+        if (status is Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED)
+        {
+            throw new SocketException((int)SocketError.NotConnected);
+        }
+
+        // No more bytes will come: the peer closed its side, or the
+        // connection failed, which .NET reports as an error rather than as
+        // the end of the stream.
+        if (sm.Error != SocketError.Success)
+        {
+            throw new SocketException((int)sm.Error);
+        }
+
+        return 0;
     }
 
     [PlugMember]
