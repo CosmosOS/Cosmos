@@ -33,8 +33,8 @@ public class EthernetPacket
 
     /// <summary>
     /// The source MAC address. The setter (used by the transmit path when
-    /// it stamps the sending device's address) rewrites the buffer and
-    /// re-parses the whole packet.
+    /// it stamps the sending device's address) writes the address into the
+    /// buffer and keeps it; no other field changes.
     /// </summary>
     public MacAddress SourceMac
     {
@@ -42,14 +42,14 @@ public class EthernetPacket
         internal set
         {
             value._bytes.AsSpan().CopyTo(RawData.AsSpan(6));
-            InitializeFields();
+            _srcMAC = value;
         }
     }
 
     /// <summary>
     /// The destination MAC address. The setter (used by the transmit path
-    /// once ARP resolution completes) rewrites the buffer and re-parses the
-    /// whole packet.
+    /// once ARP resolution completes) writes the address into the buffer and
+    /// keeps it; no other field changes.
     /// </summary>
     public MacAddress DestinationMac
     {
@@ -57,7 +57,7 @@ public class EthernetPacket
         internal set
         {
             value._bytes.AsSpan().CopyTo(RawData);
-            InitializeFields();
+            _destMAC = value;
         }
     }
 
@@ -76,6 +76,8 @@ public class EthernetPacket
     public EthernetPacket(byte[] rawData)
     {
         RawData = rawData;
+        _destMAC = new MacAddress(rawData, 0);
+        _srcMAC = new MacAddress(rawData, 6);
         InitializeFields();
     }
 
@@ -101,6 +103,8 @@ public class EthernetPacket
         RawData = new byte[packetSize];
         dest._bytes.AsSpan().CopyTo(RawData);
         src._bytes.AsSpan().CopyTo(RawData.AsSpan(6));
+        _destMAC = dest;
+        _srcMAC = src;
 
         RawData[12] = (byte)(type >> 8);
         RawData[13] = (byte)(type >> 0);
@@ -109,15 +113,14 @@ public class EthernetPacket
 
     /// <summary>
     /// Parses the header fields from <see cref="RawData"/> into the typed
-    /// properties. Runs from the constructors (including the base
-    /// constructor, before derived-type state exists) and again whenever a
-    /// MAC address setter rewrites the buffer.
+    /// properties. Runs from each constructor of the chain, the base
+    /// constructor included, before derived-type state exists. The addresses
+    /// are not parsed here, since each would be a new object on every run:
+    /// a parse constructor reads them from the frame and a build constructor
+    /// keeps the ones it was given, once.
     /// </summary>
-    [MemberNotNull(nameof(_srcMAC), nameof(_destMAC))]
     private protected virtual void InitializeFields()
     {
-        _destMAC = new MacAddress(RawData, 0);
-        _srcMAC = new MacAddress(RawData, 6);
         EthernetType = (ushort)((RawData[12] << 8) | RawData[13]);
     }
 

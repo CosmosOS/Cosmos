@@ -130,6 +130,8 @@ public class IPPacket : InternetPacket
     public IPPacket(byte[] rawData)
         : base(rawData)
     {
+        _sourceIP = new Address4(RawData, 26);
+        _destinationIP = new Address4(RawData, 30);
     }
 
     /// <summary>
@@ -202,6 +204,10 @@ public class IPPacket : InternetPacket
             RawData[26 + b] = source.Parts[b];
             RawData[30 + b] = dest.Parts[b];
         }
+        // An IPv4 address is kept as given; any other was written as its
+        // first four bytes, which are what the header holds.
+        _sourceIP = source as Address4 ?? new Address4(RawData, 26);
+        _destinationIP = dest as Address4 ?? new Address4(RawData, 30);
         IPCRC = CalcIPCrc(20);
         RawData[24] = (byte)((IPCRC >> 8) & 0xFF);
         RawData[25] = (byte)((IPCRC >> 0) & 0xFF);
@@ -249,7 +255,8 @@ public class IPPacket : InternetPacket
 
     /// <summary>
     /// Parses the IPv4 header fields from <see cref="EthernetPacket.RawData"/>,
-    /// in addition to the base fields. No length field is validated.
+    /// in addition to the base fields, except the addresses, which the
+    /// constructors set once. No length field is validated.
     /// </summary>
     private protected override void InitializeFields()
     {
@@ -264,8 +271,6 @@ public class IPPacket : InternetPacket
         TTL = RawData[22];
         Protocol = RawData[23];
         IPCRC = (ushort)((RawData[24] << 8) | RawData[25]);
-        _sourceIP = new Address4(RawData, 26);
-        _destinationIP = new Address4(RawData, 30);
         _dataOffset = (ushort)(14 + HeaderLength);
     }
 

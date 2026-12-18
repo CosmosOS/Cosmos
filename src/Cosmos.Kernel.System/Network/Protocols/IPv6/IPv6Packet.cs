@@ -97,6 +97,8 @@ internal class IPv6Packet : InternetPacket
     public IPv6Packet(byte[] rawData)
         : base(rawData)
     {
+        _sourceIP = new Address6(RawData, SourceOffset);
+        _destinationIP = new Address6(RawData, DestinationOffset);
     }
 
     /// <summary>
@@ -154,6 +156,8 @@ internal class IPv6Packet : InternetPacket
         RawData[21] = hopLimit;
         source.ToBytes().CopyTo(RawData.AsSpan(SourceOffset, 16));
         destination.ToBytes().CopyTo(RawData.AsSpan(DestinationOffset, 16));
+        _sourceIP = source;
+        _destinationIP = destination;
 
         InitializeFields();
     }
@@ -260,7 +264,8 @@ internal class IPv6Packet : InternetPacket
 
     /// <summary>
     /// Parses the header fields from <see cref="EthernetPacket.RawData"/>, in
-    /// addition to the base fields.
+    /// addition to the base fields, except the addresses, which the
+    /// constructors set once.
     /// </summary>
     private protected override void InitializeFields()
     {
@@ -268,8 +273,6 @@ internal class IPv6Packet : InternetPacket
         PayloadLength = (ushort)((RawData[18] << 8) | RawData[19]);
         NextHeader = RawData[20];
         HopLimit = RawData[21];
-        _sourceIP = new Address6(RawData, SourceOffset);
-        _destinationIP = new Address6(RawData, DestinationOffset);
     }
 
     /// <summary>
