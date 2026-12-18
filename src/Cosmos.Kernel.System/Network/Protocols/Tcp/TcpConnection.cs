@@ -131,6 +131,15 @@ internal class TcpConnection : IDisposable
     private const int MaximumTimeWaitConnections = 64;
 
     /// <summary>
+    /// The most connections a listening port holds for a socket to accept:
+    /// handshakes in progress and connections no socket accepted yet, each
+    /// keeping what its peer sent. A listen's backlog is cut to it; .NET's
+    /// <c>TcpListener.Start()</c> and <c>Socket.Listen()</c> ask for
+    /// <see cref="int.MaxValue"/>, which Linux cuts to somaxconn (4096).
+    /// </summary>
+    private const int MaximumBacklog = 64;
+
+    /// <summary>
     /// How often the timers run: the retransmission timeouts and window
     /// probes, 200 ms and longer, and the end of TIME_WAIT.
     /// </summary>
@@ -204,7 +213,8 @@ internal class TcpConnection : IDisposable
     /// Close() already returned but the peer has not finished the FIN
     /// handshake yet. A detached state machine keeps processing packets in
     /// the background and is removed from <see cref="Connections"/> as soon
-    /// as it reaches <see cref="Status.CLOSED"/>.
+    /// as it reaches <see cref="Status.CLOSED"/>. A handshake a listening
+    /// port started that failed is detached too: no socket will own it.
     /// </summary>
     public bool Detached { get; set; }
 
@@ -245,8 +255,26 @@ internal class TcpConnection : IDisposable
     /// </summary>
     private ushort _sendSegmentSize = DefaultSendSegmentSize;
 
-    /// <summary>Whether a SYN from the listening state started the handshake, which a reset or a give-up then takes back to LISTEN.</summary>
-    private bool _passiveOpen;
+    /// <summary>
+    /// The listening connection whose port a peer's SYN opened this one on,
+    /// until a socket accepts it or its handshake fails. Under the stack's
+    /// lock.
+    /// </summary>
+    private TcpConnection? _listener;
+
+    /// <summary>
+    /// On a listening connection, the connections the port's SYNs opened
+    /// that no socket accepted yet, in the order the SYNs came: handshakes
+    /// in progress, and connections <see cref="TryAccept"/> hands out.
+    /// Created by the first SYN. Under the stack's lock.
+    /// </summary>
+    private List<TcpConnection>? _children;
+
+    /// <summary>
+    /// On a listening connection, how many connections
+    /// <see cref="_children"/> holds at most.
+    /// </summary>
+    private int _backlog = MaximumBacklog;
 
     /// <summary>
     /// When the timer expires, a <see cref="Stopwatch"/> timestamp, 0 when it
@@ -677,6 +705,164 @@ internal class TcpConnection : IDisposable
         }
     }
 
+    #region Listen
+
+    /// <summary>
+    /// Puts the connection in LISTEN on its local port. The port holds up to
+    /// <paramref name="backlog"/> connections for <see cref="TryAccept"/>,
+    /// handshakes in progress included, cut to 1 to
+    /// <see cref="MaximumBacklog"/>. Any thread.
+    /// </summary>
+    internal void Listen(int backlog)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            _backlog = Math.Clamp(backlog, 1, MaximumBacklog);
+            Status = Status.LISTEN;
+        }
+    }
+
+    /// <summary>
+    /// Whether a connection whose handshake completed waits on this
+    /// listening connection for a socket to accept it. Any thread.
+    /// </summary>
+    internal bool HasPendingAccept
+    {
+        get
+        {
+            using (NetworkStackLock.Enter())
+            {
+                return FindAcceptable() >= 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes the oldest connection whose handshake completed off this
+    /// listening connection, for a socket to own. One the peer closed or
+    /// reset since is taken too: what it sent before is still to be read.
+    /// Any thread.
+    /// </summary>
+    /// <returns>The connection, or <see langword="null"/> when none waits.</returns>
+    internal TcpConnection? TryAccept()
+    {
+        using (NetworkStackLock.Enter())
+        {
+            int index = FindAcceptable();
+            if (_children is null || index < 0)
+            {
+                return null;
+            }
+
+            TcpConnection connection = _children[index];
+            _children.RemoveAt(index);
+            connection._listener = null;
+            return connection;
+        }
+    }
+
+    /// <summary>
+    /// The index in <see cref="_children"/> of the oldest connection past its
+    /// handshake, -1 when none is. Under the stack's lock.
+    /// </summary>
+    private int FindAcceptable()
+    {
+        if (_children is null)
+        {
+            return -1;
+        }
+
+        for (int i = 0; i < _children.Count; i++)
+        {
+            if (_children[i].Status != Status.SYN_RECEIVED)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Ends a listening connection. The connections it holds that no socket
+    /// accepted get a reset and leave the table, as Linux resets them when
+    /// the listening socket closes, and a thread waiting to accept on it
+    /// finds it CLOSED. Any thread.
+    /// </summary>
+    internal void CloseListener()
+    {
+        using (NetworkStackLock.Enter())
+        {
+            Status = Status.CLOSED;
+            if (_children is not null)
+            {
+                for (int i = 0; i < _children.Count; i++)
+                {
+                    TcpConnection connection = _children[i];
+                    connection._listener = null;
+                    connection.TransmitControl(TcpFlags.RST, connection.TCB.SndNxt);
+                    connection.Status = Status.CLOSED;
+                    RemoveConnection(connection);
+                }
+
+                _children.Clear();
+            }
+
+            RemoveConnection(this);
+            SignalChanged();
+        }
+
+        NetworkStack.Update();
+    }
+
+    /// <summary>
+    /// Opens the connection a peer's SYN asked a listening port for: takes
+    /// the peer's sequence numbers, window and segment size, and answers with
+    /// a SYN|ACK, sent again until the peer acknowledges it. Under the
+    /// stack's lock.
+    /// </summary>
+    private void OpenPassive(TcpPacket packet)
+    {
+        uint sequenceNumber = s_sequenceCounter++;
+
+        TCB.SndUna = sequenceNumber;
+        TCB.SndNxt = sequenceNumber;
+        TCB.SndWnd = packet.WindowSize;
+        TCB.SndUp = 0;
+        TCB.SndWl1 = packet.SequenceNumber;
+        TCB.SndWl2 = 0;
+        TCB.ISS = sequenceNumber;
+
+        TCB.RcvNxt = packet.SequenceNumber + 1;
+        TCB.RcvWnd = TcpWindowSize;
+        TCB.RcvUp = 0;
+        TCB.IRS = packet.SequenceNumber;
+
+        TakePeerSegmentSize(packet);
+        Status = Status.SYN_RECEIVED;
+
+        SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK);
+    }
+
+    /// <summary>
+    /// Drops a connection a listening port's SYN opened, whose handshake the
+    /// peer reset or never completed. The port's listener goes on listening,
+    /// which is what RFC 9293 (section 3.10.7.4) asks of a connection a
+    /// passive open started. This one leaves the listener's connections,
+    /// and the path that ended it takes it out of the table, as it does a
+    /// detached connection. Under the stack's lock.
+    /// </summary>
+    private void DropHandshake()
+    {
+        _listener?._children?.Remove(this);
+        _listener = null;
+        _timerDeadline = 0;
+        Detached = true;
+        Status = Status.CLOSED;
+    }
+
+    #endregion
+
     #region Process Status
 
     /// <summary>
@@ -703,49 +889,36 @@ internal class TcpConnection : IDisposable
         }
         else if (packet._syn)
         {
-            LocalEndPoint.Address = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
-            RemoteEndPoint.Address = packet.SourceIP;
-            RemoteEndPoint.Port = packet.SourcePort;
+            _children ??= [];
+            if (_children.Count >= _backlog)
+            {
+                // The port holds as many connections as its backlog. No
+                // answer, so the peer sends its SYN again a second or more
+                // later, when an accept may have made room, as Linux drops a
+                // SYN its full accept queue has no room for.
+                Serial.WriteString("[TCP] Backlog full, SYN dropped.\n");
+                return;
+            }
 
-            uint sequenceNumber = s_sequenceCounter++;
-
-            TCB.SndUna = sequenceNumber;
-            TCB.SndNxt = sequenceNumber;
-            TCB.SndWnd = packet.WindowSize;
-            TCB.SndUp = 0;
-            TCB.SndWl1 = packet.SequenceNumber;
-            TCB.SndWl2 = 0;
-            TCB.ISS = sequenceNumber;
-
-            TCB.RcvNxt = packet.SequenceNumber + 1;
-            TCB.RcvWnd = TcpWindowSize;
-            TCB.RcvUp = 0;
-            TCB.IRS = packet.SequenceNumber;
-
-            TakePeerSegmentSize(packet);
-            _passiveOpen = true;
-            Status = Status.SYN_RECEIVED;
-
-            SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK);
+            // The listener stays in LISTEN: the SYN opens a connection of
+            // its own, which the port holds until a socket accepts it.
+            Address localAddress = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
+            TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, localAddress, packet.SourceIP);
+            connection._listener = this;
+            _children.Add(connection);
+            connection.OpenPassive(packet);
         }
     }
 
     /// <summary>
     /// Processes a TCP SYN_RECEIVED state packet and updates the connection status accordingly.
-    /// A reset takes a handshake a listener started back to LISTEN (RFC 9293, section 3.10.7.4).
+    /// A reset drops the handshake (<see cref="DropHandshake"/>).
     /// </summary>
     public void ProcessSynReceived(TcpPacket packet)
     {
         if (packet._rst)
         {
-            if (_passiveOpen)
-            {
-                ReturnToListen();
-            }
-            else
-            {
-                Status = Status.CLOSED;
-            }
+            DropHandshake();
         }
         else if (packet._ack)
         {
@@ -768,6 +941,9 @@ internal class TcpConnection : IDisposable
                 {
                     ProcessEstablished(packet);
                 }
+
+                // A socket waiting to accept on the port takes it.
+                _listener?.SignalChanged();
             }
             else
             {
@@ -1357,8 +1533,8 @@ internal class TcpConnection : IDisposable
     /// Acts on the timer once it expired: ends TIME_WAIT, sends the SYN, the
     /// SYN|ACK or the oldest unacknowledged segment again with the timeout
     /// doubled, or probes a closed window. Past
-    /// <see cref="MaximumHandshakeRetransmissions"/> a handshake a listener
-    /// started goes back to LISTEN and a connect is given up; past
+    /// <see cref="MaximumHandshakeRetransmissions"/> a handshake a listening
+    /// port started is dropped and a connect is given up; past
     /// <see cref="MaximumRetransmissions"/> an established connection is
     /// given up. Under the stack's lock.
     /// </summary>
@@ -1374,9 +1550,9 @@ internal class TcpConnection : IDisposable
             case Status.SYN_RECEIVED:
                 if (_retransmissions >= MaximumHandshakeRetransmissions)
                 {
-                    if (_passiveOpen)
+                    if (Status == Status.SYN_RECEIVED)
                     {
-                        ReturnToListen();
+                        DropHandshake();
                     }
                     else
                     {
@@ -1579,26 +1755,6 @@ internal class TcpConnection : IDisposable
         _send = [];
         _sendOffset = 0;
         Volatile.Write(ref _sendLength, 0);
-    }
-
-    /// <summary>
-    /// Takes a connection whose handshake a SYN started back to LISTEN, when
-    /// the peer resets it or never completes it (RFC 9293, section
-    /// 3.10.7.4): the listener waits for the next peer. Under the stack's
-    /// lock.
-    /// </summary>
-    private void ReturnToListen()
-    {
-        Status = Status.LISTEN;
-        _passiveOpen = false;
-        _timerDeadline = 0;
-        _retransmissions = 0;
-        _retransmitTimeoutMs = InitialRetransmissionTimeoutMs;
-        _timingRoundTrip = false;
-        _smoothedRoundTripMs = -1;
-        LocalEndPoint.Address = Address4.Zero;
-        RemoteEndPoint.Address = Address4.Zero;
-        RemoteEndPoint.Port = 0;
     }
 
     /// <summary>

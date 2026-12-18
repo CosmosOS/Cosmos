@@ -42,9 +42,6 @@ public static class SocketPlug
     public static readonly Dictionary<int, IPEndPoint> _localEndPoints = [];
     // Store remote endpoint per socket instance
     public static readonly Dictionary<int, IPEndPoint> _remoteEndPoints = [];
-    // Sockets Listen() was called on: each holds a listening connection, which
-    // a completed handshake turns into the connection Accept() hands out
-    internal static readonly HashSet<int> s_listeningSockets = [];
     // ReceiveTimeout and SendTimeout per socket, in milliseconds, 0 for none
     // as in .NET; a socket without an entry has none
     internal static readonly Dictionary<int, int> s_receiveTimeouts = [];
@@ -249,8 +246,8 @@ public static class SocketPlug
                     // block: data waits, or the peer closed its side and
                     // the read returns 0. A socket is writable while its
                     // send buffer has room.
-                    SelectMode.SelectRead => s_listeningSockets.Contains(id)
-                        ? HasPendingConnection(sm)
+                    SelectMode.SelectRead => sm.Status == Status.LISTEN
+                        ? sm.HasPendingAccept
                         : sm.DataLength > 0 || HasPeerClosed(sm),
                     SelectMode.SelectWrite => (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT) && sm.SendSpace > 0,
                     _ => false,
@@ -277,17 +274,9 @@ public static class SocketPlug
     internal static bool HoldsConnection(Socket socket)
     {
         int id = GetId(socket);
-        return !s_listeningSockets.Contains(id)
-            && s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm)
+        return s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm)
             && sm.Status is not (Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED);
     }
-
-    // Whether a listening connection completed a handshake, which Accept()
-    // hands out even if it has closed since: a listening connection only
-    // reaches CLOSED through ESTABLISHED, and what the peer sent before
-    // closing is still to be read.
-    private static bool HasPendingConnection(TcpConnection sm) =>
-        sm.Status is not (Status.LISTEN or Status.SYN_RECEIVED);
 
     private static bool HasPeerClosed(TcpConnection sm) =>
         sm.Status is Status.CLOSE_WAIT or Status.LAST_ACK or Status.CLOSING or Status.TIME_WAIT or Status.CLOSED;
@@ -317,8 +306,15 @@ public static class SocketPlug
         int id = GetId(aThis);
         if (_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Tcp)
         {
-            StartTcp(aThis);
-            s_listeningSockets.Add(id);
+            // A second Listen sets the backlog of the same listening
+            // connection, as listen(2) does.
+            if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm) || sm.Status != Status.LISTEN)
+            {
+                StartTcp(aThis);
+                sm = s_tcpStateMachines[id];
+            }
+
+            sm.Listen(backlog);
         }
     }
 
@@ -350,29 +346,50 @@ public static class SocketPlug
     {
         int id = GetId(aThis);
 
-        if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
+        if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? listener))
         {
             Log.WriteString("[SocketPlug] TcpListener not started, starting...\n");
             StartTcp(aThis);
-            sm = s_tcpStateMachines[id];
+            listener = s_tcpStateMachines[id];
         }
 
-        while (!HasPendingConnection(sm))
-        {
-            sm.WaitStatus(Status.ESTABLISHED, 10);
-        }
-
-        // The connection goes to a new socket and the listener listens afresh
-        // on a connection of its own, as accept() leaves a BSD listener: the
-        // next peer can connect while this one is served.
+        // The connection goes to a new socket. The listening connection stays
+        // in LISTEN, so the port answers the next peers while this one is
+        // served, up to the backlog.
+        TcpConnection sm = WaitAccept(listener);
         Socket accepted = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         int acceptedId = GetId(accepted);
         s_tcpStateMachines[acceptedId] = sm;
         _remoteEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.RemoteEndPoint.Address.ToBytes()), sm.RemoteEndPoint.Port);
         _localEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
-
-        StartTcp(aThis);
         return accepted;
+    }
+
+    // Blocks as .NET's Accept does, until a connection completed its
+    // handshake on the listening connection's port, and throws once another
+    // thread closed the socket, as .NET's does on Linux.
+    private static TcpConnection WaitAccept(TcpConnection listener)
+    {
+        listener.ClearChanged();
+        try
+        {
+            TcpConnection? connection;
+            while ((connection = listener.TryAccept()) is null)
+            {
+                if (listener.Status != Status.LISTEN)
+                {
+                    throw new SocketException((int)SocketError.OperationAborted);
+                }
+
+                listener.WaitChanged(WaitSliceMs);
+            }
+
+            return connection;
+        }
+        finally
+        {
+            listener.StopWatching();
+        }
     }
 
     [PlugMember]
@@ -868,7 +885,6 @@ public static class SocketPlug
             else
             {
                 CloseTcp(aThis, timeout);
-                s_listeningSockets.Remove(id);
             }
             _protocolTypes.Remove(id);
         }
@@ -937,7 +953,9 @@ public static class SocketPlug
 
         if (sm.Status == Status.LISTEN)
         {
-            TcpConnection.RemoveConnection(sm);
+            // The connections the port holds that no socket accepted get a
+            // reset, and a thread blocked accepting on it throws.
+            sm.CloseListener();
             s_tcpStateMachines.Remove(id);
         }
         else if (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT)

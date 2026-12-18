@@ -287,6 +287,8 @@ listener.Stop();
 
 Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`. An accepted client's stream waits and fails as a client's does ([TCP client](#tcp-client)), with the two ends' roles swapped.
 
+A listening port answers several clients at once. Each client's handshake opens a connection of its own, which waits for `AcceptTcpClient` to hand it out, in the order the clients came, and keeps what its client sent until then. `Start(backlog)` sets how many connections the port holds, handshakes in progress included, 64 at most (`Start()` asks for the most). A client that comes while the port holds that many gets no answer, and its stack tries again a second or more later. `Stop` resets the connections nobody accepted, and an `AcceptTcpClient` blocked on another thread throws a `SocketException`.
+
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host.
 
 For an interactive shell over the network, the [Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet) package's `TelnetServer` gives every client a console session of its own ([Console Sessions and Telnet](sessions.md)).
@@ -559,7 +561,6 @@ The contract the packet types actually implement:
 - An interface the driver kit withdraws leaves the manager's table, but its IP configuration is not removed and `NetworkAdapter` handles stay positional, so a handle taken before the withdrawal may name the device that moved into its slot.
 - On the Cosmos `UdpClient` and `IcmpClient`, `Close()` and `Dispose()` are not the same door. `Close()` stops delivery to the client and an `IcmpClient` reopens with another `Connect()`; `Dispose()` (including the one a `using` block runs) retires the client for good, and every other member throws `ObjectDisposedException` afterwards.
 - TCP has no congestion control, and keeps no segment that arrives out of order. A connection sends as much as the peer says it has room for, however slow the link between them, and drops a segment that arrives after a gap, with every one behind it, for the peer to send again, so each segment a lossy link drops costs the transfer a round trip or more.
-- A listening port takes one connection at a time, whatever backlog `Start` is given: from the moment a client's connection request (its SYN) arrives until `AcceptTcpClient` returns that client, every other client's request gets no answer, and their stacks send it again seconds later. A client whose handshake never completes keeps the port from the others for about a minute.
 
 ## How it works
 
