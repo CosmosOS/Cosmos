@@ -101,6 +101,19 @@ public abstract class InternetPacket : EthernetPacket
     }
 
     /// <summary>
+    /// Initializes a new instance in <paramref name="frame"/>, writing the
+    /// Ethernet header into it.
+    /// </summary>
+    /// <param name="destinationMac">Destination MAC address.</param>
+    /// <param name="sourceMac">Source MAC address.</param>
+    /// <param name="etherType">EtherType of the frame.</param>
+    /// <param name="frame">The frame, zeroed and of the packet's total size.</param>
+    private protected InternetPacket(MacAddress destinationMac, MacAddress sourceMac, ushort etherType, byte[] frame)
+        : base(destinationMac, sourceMac, etherType, frame)
+    {
+    }
+
+    /// <summary>
     /// Computes a transport checksum over the section at
     /// <see cref="DataOffset"/>: the ones' complement of the sum of this
     /// version's pseudo-header and <paramref name="length"/> payload bytes.
@@ -168,6 +181,41 @@ public abstract class InternetPacket : EthernetPacket
         return source is Address6 source6
             ? new IPv6Packet(payloadLength, protocol, TransportHopLimit, source6, (Address6)destination)
             : new IPPacket(payloadLength, protocol, source, destination, FragmentFlags(dontFragment));
+    }
+
+    /// <summary>
+    /// Builds the internet packet that carries a transport section, as
+    /// <see cref="CreateForTransport(Address, Address, byte, ushort, bool)"/>
+    /// does, in a frame <see cref="FramePool"/> lends when the packet fills
+    /// one. The outgoing buffer hands that frame back once the device copied
+    /// it, so the caller queues the packet and keeps no reference to it. A
+    /// shorter packet gets an array of its own.
+    /// </summary>
+    /// <param name="source">Source address.</param>
+    /// <param name="destination">Destination address.</param>
+    /// <param name="protocol">Protocol number of the transport section.</param>
+    /// <param name="payloadLength">Length of the transport section in bytes, header included.</param>
+    /// <param name="dontFragment">Whether to set the IPv4 Don't Fragment flag. Ignored for IPv6, which routers never fragment.</param>
+    /// <returns>The built packet, with the transport section left as zeroes.</returns>
+    /// <exception cref="ArgumentException">The two addresses belong to different versions.</exception>
+    internal static InternetPacket CreateForTransportInLentFrame(Address source, Address destination, byte protocol,
+        ushort payloadLength, bool dontFragment)
+    {
+        // The Ethernet header and the internet header the build constructors
+        // write: 20 bytes for IPv4, which this stack sends without options.
+        int frameLength = (source is Address6 ? IPv6Packet.PayloadOffset : 14 + 20) + payloadLength;
+        if (frameLength != FramePool.FrameLength)
+        {
+            return CreateForTransport(source, destination, protocol, payloadLength, dontFragment);
+        }
+
+        RequireSameFamily(source, destination);
+        byte[] frame = FramePool.Lend();
+        InternetPacket packet = source is Address6 source6
+            ? new IPv6Packet(payloadLength, protocol, TransportHopLimit, source6, (Address6)destination, frame)
+            : new IPPacket(payloadLength, protocol, source, destination, FragmentFlags(dontFragment), frame);
+        packet.FrameLent = true;
+        return packet;
     }
 
     /// <summary>

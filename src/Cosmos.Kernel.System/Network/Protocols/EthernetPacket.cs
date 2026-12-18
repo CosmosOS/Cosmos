@@ -32,6 +32,13 @@ public class EthernetPacket
     public byte[] RawData { get; }
 
     /// <summary>
+    /// True while <see cref="RawData"/> is a frame <see cref="FramePool"/>
+    /// lent, which only a segment a TCP connection builds to send is in:
+    /// <see cref="ReleaseFrame"/> hands it back.
+    /// </summary>
+    internal bool FrameLent { get; private protected set; }
+
+    /// <summary>
     /// The source MAC address. The setter (used by the transmit path when
     /// it stamps the sending device's address) writes the address into the
     /// buffer and keeps it; no other field changes.
@@ -99,8 +106,21 @@ public class EthernetPacket
     /// <param name="type">EtherType of the frame.</param>
     /// <param name="packetSize">Total frame size in bytes; the buffer is allocated here.</param>
     private protected EthernetPacket(MacAddress dest, MacAddress src, ushort type, int packetSize)
+        : this(dest, src, type, new byte[packetSize])
     {
-        RawData = new byte[packetSize];
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="EthernetPacket"/> class in
+    /// <paramref name="frame"/>, writing the Ethernet header into it.
+    /// </summary>
+    /// <param name="dest">Destination MAC address.</param>
+    /// <param name="src">Source MAC address.</param>
+    /// <param name="type">EtherType of the frame.</param>
+    /// <param name="frame">The frame, zeroed and of the packet's total size: a new array, or one <see cref="FramePool"/> lent.</param>
+    private protected EthernetPacket(MacAddress dest, MacAddress src, ushort type, byte[] frame)
+    {
+        RawData = frame;
         dest._bytes.AsSpan().CopyTo(RawData);
         src._bytes.AsSpan().CopyTo(RawData.AsSpan(6));
         _destMAC = dest;
@@ -122,6 +142,21 @@ public class EthernetPacket
     private protected virtual void InitializeFields()
     {
         EthernetType = (ushort)((RawData[12] << 8) | RawData[13]);
+    }
+
+    /// <summary>
+    /// Hands <see cref="RawData"/> back to <see cref="FramePool"/> when it
+    /// lent it, once the packet left the outgoing buffer: the device copied
+    /// the frame, or the packet had no route. Nothing reads the packet after.
+    /// Any other packet keeps its frame.
+    /// </summary>
+    internal void ReleaseFrame()
+    {
+        if (FrameLent)
+        {
+            FrameLent = false;
+            FramePool.Return(RawData);
+        }
     }
 
     /// <inheritdoc/>

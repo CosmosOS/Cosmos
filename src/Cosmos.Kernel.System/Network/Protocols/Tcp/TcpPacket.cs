@@ -318,6 +318,21 @@ public class TcpPacket
     { }
 
     /// <summary>
+    /// Builds a segment as the constructor taking a span does, in a frame
+    /// <see cref="FramePool"/> lends when the segment fills one: the segments
+    /// a connection sends. The outgoing buffer hands the frame back once the
+    /// device copied it, so the caller queues the segment and keeps no
+    /// reference to it.
+    /// </summary>
+    internal static TcpPacket CreateInLentFrame(Address source, Address dest, ushort srcPort, ushort destPort,
+        uint sequenceNumber, uint ackNumber, byte flags, ushort windowSize, ReadOnlySpan<byte> data)
+    {
+        InternetPacket network = InternetPacket.CreateForTransportInLentFrame(source, dest, InternetPacket.ProtocolTcp,
+            (ushort)(TcpHeaderMinimumLength + data.Length), true);
+        return new TcpPacket(network, srcPort, destPort, sequenceNumber, ackNumber, TcpHeaderMinimumLength, flags, windowSize, 0, data);
+    }
+
+    /// <summary>
     /// Writes the bytes that follow the 20 byte header (the payload, or the
     /// options of a longer header), then the TCP header and its checksum, of
     /// a segment being built.

@@ -152,6 +152,22 @@ public class IPPacket : InternetPacket
     }
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="IPPacket"/> class in
+    /// <paramref name="frame"/>, as the constructor without it does in an
+    /// array of its own.
+    /// </summary>
+    /// <param name="dataLength">Length of the IP payload, in bytes.</param>
+    /// <param name="protocol">IP protocol number of the payload.</param>
+    /// <param name="source">Source address.</param>
+    /// <param name="dest">Destination address.</param>
+    /// <param name="flags">Raw value of header byte 20: the 3 flag bits followed by the upper 5 bits of the fragment offset.</param>
+    /// <param name="frame">The frame, zeroed and 34 bytes longer than <paramref name="dataLength"/>.</param>
+    internal IPPacket(ushort dataLength, byte protocol, Address source, Address dest, byte flags, byte[] frame)
+        : this(GetSourceMac(source), MacAddress.None, dataLength, protocol, source, dest, flags, frame)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="IPPacket"/> class with
     /// a known destination MAC (used for broadcast destinations, which skip
     /// ARP resolution).
@@ -181,7 +197,17 @@ public class IPPacket : InternetPacket
     /// <param name="flags">Raw value of header byte 20: the 3 flag bits followed by the upper 5 bits of the fragment offset.</param>
     public IPPacket(MacAddress srcMac, MacAddress destMac, ushort dataLength, byte protocol,
         Address source, Address dest, byte flags)
-        : base(destMac, srcMac, EtherTypeIPv4, dataLength + 14 + 20)
+        : this(srcMac, destMac, dataLength, protocol, source, dest, flags, new byte[dataLength + 14 + 20])
+    {
+    }
+
+    /// <summary>
+    /// Writes the Ethernet header and the complete IPv4 header into
+    /// <paramref name="frame"/>, as the public constructor describes.
+    /// </summary>
+    private IPPacket(MacAddress srcMac, MacAddress destMac, ushort dataLength, byte protocol,
+        Address source, Address dest, byte flags, byte[] frame)
+        : base(destMac, srcMac, EtherTypeIPv4, frame)
     {
         RawData[14] = 0x45;
         RawData[15] = 0;

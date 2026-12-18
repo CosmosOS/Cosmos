@@ -109,7 +109,8 @@ internal static class IPv6OutgoingBuffer
     /// neighbor resolved and solicits the others once. A frame the device
     /// refuses (its transmit ring is full) stays queued and ends the pass,
     /// so nothing queued behind it overtakes it; the next pass hands it to
-    /// the device again. Under the stack's lock.
+    /// the device again. A packet the device took hands back the frame a
+    /// connection's segment was lent. Under the stack's lock.
     /// </summary>
     private static void SendPass()
     {
@@ -132,6 +133,7 @@ internal static class IPv6OutgoingBuffer
                     return;
                 }
 
+                packet.ReleaseFrame();
                 s_queue.RemoveAt(e);
                 continue;
             }

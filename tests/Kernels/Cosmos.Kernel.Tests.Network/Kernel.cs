@@ -103,6 +103,19 @@ public class Kernel : Sys.Kernel
     private const ushort ScriptedPeerWindow = 64240;
     private const ushort ScriptedPeerSegmentSize = 1460;
 
+    // The cells on the frames full segments are lent: their ports, the port
+    // a packet the cell builds itself goes to, the rounds each sends and the
+    // full segments of a round. A round queues its segments at once, so each
+    // holds a frame of its own until the device took them all.
+    private const ushort LentFramesListenPort = 6018;
+    private const ushort LentFramesPeerPort = 40033;
+    private const ushort FrameReuseListenPort = 6019;
+    private const ushort FrameReusePeerPort = 40034;
+    private const ushort CallerPacketPort = 40035;
+    private const int FrameRounds = 4;
+    private const int RoundSegments = 8;
+    private const int FullFrameLength = 1514;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -221,7 +234,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 51);
+        TR.Start("Network Tests", expectedTests: 53);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -280,6 +293,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_CloseWaitAcksRepeatedFin", TestTCPCloseWaitAcksRepeatedFin);
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
+        TR.Run("TCP_LentFramesLeaveIntact", TestTCPLentFramesLeaveIntact);
+        TR.Run("TCP_FullSegmentsReuseFrames", TestTCPFullSegmentsReuseFrames);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -2453,6 +2468,151 @@ public class Kernel : Sys.Kernel
             second.RefuseNext = 0;
             peer.Remove();
             UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPLentFramesLeaveIntact()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, LentFramesListenPort, LentFramesPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // A packet the cell builds fills a frame too: the stack sends it
+            // from the cell's array and lends that array to nothing.
+            byte[] callerPayload = new byte[ScriptedPeerSegmentSize];
+            callerPayload.AsSpan().Fill(0xA5);
+            TcpPacket callerPacket = new(s_secondAddress, s_scriptedPeer, LentFramesListenPort, CallerPacketPort, 1, 1, 20, (byte)TcpFlags.ACK, 8192, 0, callerPayload);
+            Assert.True(NetworkStack.Send(callerPacket.Network), "The packet the cell built should leave through the second adapter");
+            byte[] callerFrame = callerPacket.RawData.AsSpan().ToArray();
+
+            int roundBytes = RoundSegments * ScriptedPeerSegmentSize;
+            byte[] data = new byte[FrameRounds * roundBytes];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)(i % 251);
+            }
+
+            // Each round queues its segments in lent frames, which come back
+            // once the device took them all and go to the next round. In the
+            // second, the device refuses two frames, which stay queued with
+            // their frames and leave on a later pass.
+            int mark = scripted.Peer.Mark;
+            for (int round = 0; round < FrameRounds; round++)
+            {
+                int roundMark = scripted.Peer.Mark;
+                second.RefuseNext = round == 1 ? 2 : 0;
+                scripted.Accepted.Send(data.AsSpan(round * roundBytes, roundBytes).ToArray());
+                List<(TcpPacket Segment, long Time)> sent = WaitForDataSegments(scripted.Peer, roundMark, RoundSegments, 2000);
+                Assert.True(sent.Count >= RoundSegments, "Round " + round + " should send " + RoundSegments + " segments, sent " + sent.Count);
+                scripted.Peer.Send(TcpFlags.ACK);
+            }
+
+            Assert.True(second.Refused == 2, "The device should have refused two frames, refused " + second.Refused);
+
+            // Every segment the device took carries the bytes at its sequence
+            // number and a checksum over them.
+            List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(scripted.Peer, mark);
+            byte[] received = new byte[data.Length];
+            bool[] seen = new bool[data.Length];
+            uint start = segments.Count > 0 ? segments[0].Segment.SequenceNumber : 0;
+            int bad = 0;
+            foreach ((TcpPacket Segment, long Time) sent in segments)
+            {
+                TcpPacket segment = sent.Segment;
+                byte[] payload = segment.TcpData;
+                int offset = (int)(segment.SequenceNumber - start);
+                if (!segment.VerifyChecksum() || offset < 0 || offset + payload.Length > data.Length
+                    || !payload.AsSpan().SequenceEqual(data.AsSpan(offset, payload.Length)))
+                {
+                    bad++;
+                    continue;
+                }
+
+                payload.CopyTo(received, offset);
+                seen.AsSpan(offset, payload.Length).Fill(true);
+            }
+
+            Assert.True(bad == 0, bad + " of " + segments.Count + " segments carried other bytes than the ones at their sequence number, or a checksum over other bytes");
+            Assert.True(!seen.AsSpan().Contains(false) && received.AsSpan().SequenceEqual(data),
+                "The peer should get the " + data.Length + " bytes, in " + segments.Count + " segments");
+            Assert.True(callerPacket.RawData.AsSpan().SequenceEqual(callerFrame),
+                "The frame of a packet the cell built should be left as it was sent");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPFullSegmentsReuseFrames()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FrameReuseListenPort, FrameReusePeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The device keeps the arrays it is handed, not copies: an array
+            // handed twice is a frame the stack used again.
+            int roundBytes = RoundSegments * ScriptedPeerSegmentSize;
+            using (NetworkStackLock.Enter())
+            {
+                second.KeepArrays = true;
+            }
+
+            for (int round = 0; round < FrameRounds; round++)
+            {
+                int roundMark = scripted.Peer.Mark;
+                scripted.Accepted.Send(new byte[roundBytes]);
+                WaitForDataSegments(scripted.Peer, roundMark, RoundSegments, 2000);
+                scripted.Peer.Send(TcpFlags.ACK);
+            }
+
+            int full = 0;
+            List<byte[]> distinct = [];
+            using (NetworkStackLock.Enter())
+            {
+                second.KeepArrays = false;
+                foreach (byte[] array in second.Arrays)
+                {
+                    if (array.Length != FullFrameLength)
+                    {
+                        continue;
+                    }
+
+                    full++;
+                    bool known = false;
+                    foreach (byte[] other in distinct)
+                    {
+                        known |= ReferenceEquals(other, array);
+                    }
+
+                    if (!known)
+                    {
+                        distinct.Add(array);
+                    }
+                }
+            }
+
+            Log.WriteString("[Test] Full frames: " + full + " sent in " + distinct.Count + " arrays\n");
+            Assert.True(full >= FrameRounds * RoundSegments, FrameRounds + " rounds of " + RoundSegments + " full segments should send as many full frames, sent " + full);
+            Assert.True(distinct.Count <= RoundSegments,
+                full + " full frames should go in the " + RoundSegments + " frames one round holds, used again round after round; they went in " + distinct.Count + " arrays");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
         }
     }
 

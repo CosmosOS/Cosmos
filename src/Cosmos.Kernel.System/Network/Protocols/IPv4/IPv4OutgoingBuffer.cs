@@ -140,14 +140,17 @@ internal static class IPv4OutgoingBuffer
     /// next hop resolved and asks ARP for the others. A frame the device
     /// refuses (its transmit ring is full) stays queued with its MAC address
     /// and ends the pass, so nothing queued behind it overtakes it; the next
-    /// pass hands it to the device again. Under the stack's lock.
+    /// pass hands it to the device again. A packet that leaves the queue
+    /// hands back the frame a connection's segment was lent. Under the
+    /// stack's lock.
     /// </summary>
     private static void SendPass()
     {
         int e = 0;
         while (e < s_queue.Count)
         {
-            PassOutcome outcome = Advance(s_queue[e]);
+            BufferEntry entry = s_queue[e];
+            PassOutcome outcome = Advance(entry);
             if (outcome == PassOutcome.Refused)
             {
                 return;
@@ -155,6 +158,7 @@ internal static class IPv4OutgoingBuffer
 
             if (outcome == PassOutcome.Left)
             {
+                entry.Packet.ReleaseFrame();
                 s_queue.RemoveAt(e);
             }
             else
