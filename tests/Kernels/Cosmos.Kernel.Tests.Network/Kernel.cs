@@ -3056,6 +3056,34 @@ public class Kernel : Sys.Kernel
             bool nextBack = ReferenceEquals(next, frame4) || ReferenceEquals(next, frame6);
             Assert.True(firstBack && nextBack && !ReferenceEquals(first, next),
                 "The pool should lend the two frames the buffers gave back next");
+
+            // A buffer refuses a segment whose source address no interface
+            // carries. The segment never enters the queue, so the buffer
+            // hands its frame back as it refuses it.
+            TcpPacket[] unsourced =
+            [
+                TcpPacket.CreateInLentFrame(new Address4(192, 168, 99, 7), s_scriptedPeer, AbandonedQueuePort, AbandonedQueuePeerPort,
+                    1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv4SegmentPayload]),
+                TcpPacket.CreateInLentFrame(Address6.Parse("fe80::99:7")!, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                    1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]),
+            ];
+            foreach (TcpPacket segment in unsourced)
+            {
+                string version = segment.Network is IPv6Packet ? "IPv6" : "IPv4";
+                byte[] refusedFrame = segment.RawData;
+                bool built = segment.Network.FrameLent;
+                bool queued = segment.Network.Enqueue();
+                byte[] afterRefusal;
+                using (NetworkStackLock.Enter())
+                {
+                    afterRefusal = FramePool.Lend();
+                    FramePool.Return(afterRefusal);
+                }
+
+                Assert.True(built && !queued, "The " + version + " buffer should refuse a segment built in a lent frame from an address no interface carries");
+                Assert.True(!segment.Network.FrameLent && ReferenceEquals(afterRefusal, refusedFrame),
+                    "The " + version + " buffer should hand back the frame of a segment it refuses, for the pool to lend next");
+            }
         }
         finally
         {
