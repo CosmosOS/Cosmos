@@ -464,6 +464,22 @@ internal class TcpConnection : IDisposable
     /// </summary>
     public void ProcessSynSent(TcpPacket packet)
     {
+        // A refusal is a reset whose ACK acknowledges our SYN, the RST|ACK a
+        // Linux peer or slirp sends for a port nobody listens on. It is
+        // checked before the ACK, which would take the connection to
+        // ESTABLISHED, and a reset without that ACK is dropped (RFC 9293,
+        // section 3.10.7.3).
+        if (packet._rst)
+        {
+            if (packet._ack && packet.AckNumber == TCB.SndNxt)
+            {
+                Status = Status.CLOSED;
+                Serial.WriteString("[TCP] Connection refused by remote computer.\n");
+            }
+
+            return;
+        }
+
         if (packet._syn)
         {
             TCB.IRS = packet.SequenceNumber;
@@ -511,11 +527,6 @@ internal class TcpConnection : IDisposable
         {
             Status = Status.CLOSED;
             Serial.WriteString("[TCP] Connection closed! (FIN received on SYN_SENT state).\n");
-        }
-        else if (packet._rst)
-        {
-            Status = Status.CLOSED;
-            Serial.WriteString("[TCP] Connection refused by remote computer.\n");
         }
     }
 

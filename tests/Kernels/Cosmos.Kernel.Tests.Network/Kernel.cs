@@ -45,6 +45,7 @@ public class Kernel : Sys.Kernel
     private const ushort TcpServerPort = 5558;  // Kernel listens, test runner connects
     private const ushort TcpLingerPort = 5559;  // Kernel connects, test runner echoes but never closes its side
     private const ushort TcpBannerPort = 5561;  // Kernel connects, test runner sends a banner and closes at once
+    private const ushort TcpClosedPort = 5599;  // Kernel connects, nothing listens on the host: slirp answers the SYN with RST|ACK
 
     // The host request TCP_ServerHalfClose sends once its listener is up:
     // the engine's TcpTestServer connects to TcpServerPort, sends its
@@ -108,7 +109,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 31);
+        TR.Start("Network Tests", expectedTests: 32);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -150,6 +151,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_PeerFinWaitsForClose", TestTCPPeerFinWaitsForClose);
         TR.Run("TCP_ClientPeerClosesFirst", TestTCPClientPeerClosesFirst);
         TR.Run("TCP_ServerHalfClose", TestTCPServerHalfClose);
+        TR.Run("TCP_ConnectRefused", TestTCPConnectRefused);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -1670,6 +1672,53 @@ public class Kernel : Sys.Kernel
             client.Close();
             listener.Stop();
         }
+    }
+
+    private static void TestTCPConnectRefused()
+    {
+        if (!NetworkManager.Ready)
+        {
+            Assert.True(false, "Network device not ready");
+            return;
+        }
+
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        // Nothing listens on the host port, so slirp's own connect is refused
+        // and it answers the SYN with RST|ACK, as a Linux peer does for a
+        // closed port. That reset acknowledges our SYN: taken as an ACK, it
+        // moved the connection to ESTABLISHED and Connect returned.
+        DotNetTcpClient tcpClient = new();
+        int error = 0;
+        try
+        {
+            tcpClient.Connect(IPAddress.Parse("10.0.2.2"), TcpClosedPort);
+        }
+        catch (SocketException ex)
+        {
+            error = (int)ex.SocketErrorCode;
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail("Connect to a closed port threw " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        if (tcpClient.Client?.LocalEndPoint is not IPEndPoint local || tcpClient.Client.RemoteEndPoint is not IPEndPoint remote)
+        {
+            Assert.Fail("The socket should keep its end points after a failed Connect");
+            tcpClient.Close();
+            return;
+        }
+
+        string status = ConnectionStatus(local, remote);
+        tcpClient.Close();
+
+        Assert.True(error == (int)SocketError.ConnectionRefused,
+            "Connect to a closed port should throw SocketException " + (int)SocketError.ConnectionRefused + " (ConnectionRefused), got " + error + " with the connection " + status);
+        Assert.True(FindConnection(local, remote) is null, "The refused connection should leave the stack once the socket closes");
     }
 
     /// <summary>
