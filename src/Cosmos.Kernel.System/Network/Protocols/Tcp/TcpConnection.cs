@@ -848,6 +848,9 @@ internal class TcpConnection : IDisposable
             return;
         }
 
+        // A segment without the ACK flag is dropped once the connection is
+        // synchronized (RFC 9293, section 3.10.7.4), a FIN included: taken,
+        // it ended the peer's stream without the gap test below.
         if (packet._ack)
         {
             // Something not yet sent
@@ -901,10 +904,6 @@ internal class TcpConnection : IDisposable
                 ReceiveFin();
                 return;
             }
-        }
-        else if (packet._fin)
-        {
-            ReceiveFin();
         }
     }
 

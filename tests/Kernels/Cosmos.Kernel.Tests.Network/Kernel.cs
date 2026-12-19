@@ -145,7 +145,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 42);
+        TR.Start("Network Tests", expectedTests: 43);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -186,6 +186,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_HandshakeAnnouncesMss", TestTCPHandshakeAnnouncesMss);
         TR.Run("TCP_PeerFinWaitsForClose", TestTCPPeerFinWaitsForClose);
         TR.Run("TCP_FinAfterGapNotTaken", TestTCPFinAfterGapNotTaken);
+        TR.Run("TCP_FinWithoutAckDropped", TestTCPFinWithoutAckDropped);
         TR.Run("TCP_ResetEndsPassiveClose", TestTCPResetEndsPassiveClose);
         TR.Run("TCP_LastAckWaitsForFinAck", TestTCPLastAckWaitsForFinAck);
         TR.Run("TCP_ClientPeerClosesFirst", TestTCPClientPeerClosesFirst);
@@ -1665,6 +1666,42 @@ public class Kernel : Sys.Kernel
             // The same FIN in order ends the peer's stream.
             peer.Send(TcpFlags.FIN | TcpFlags.ACK);
             Assert.True(connection.Status == Status.CLOSE_WAIT, "The FIN in order should move the connection to CLOSE_WAIT, status " + TcpConnection.Table[(int)connection.Status]);
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPFinWithoutAckDropped()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            peer.Send(TcpFlags.SYN);
+            peer.Send(TcpFlags.ACK);
+            TcpConnection connection = peer.Connection;
+            uint expected = peer.NextSequence;
+
+            // A synchronized connection drops a segment without the ACK
+            // flag (RFC 9293, section 3.10.7.4): a bare FIN neither ends the
+            // peer's stream nor gets an answer.
+            List<TcpPacket> answers = peer.SendAt(TcpFlags.FIN, expected, 0);
+            Assert.True(connection.Status == Status.ESTABLISHED, "A FIN without the ACK flag should be dropped, status " + TcpConnection.Table[(int)connection.Status]);
+            Assert.True(connection.TCB.RcvNxt == expected, "A FIN without the ACK flag should not move RcvNxt from " + expected + ", got " + connection.TCB.RcvNxt);
+            Assert.True(answers.Count == 0, "A FIN without the ACK flag should get nothing back, got " + DescribeSegments(answers));
+
+            // The same FIN with the flag ends the peer's stream.
+            peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            Assert.True(connection.Status == Status.CLOSE_WAIT, "A FIN with the ACK flag should move the connection to CLOSE_WAIT, status " + TcpConnection.Table[(int)connection.Status]);
         }
         finally
         {
