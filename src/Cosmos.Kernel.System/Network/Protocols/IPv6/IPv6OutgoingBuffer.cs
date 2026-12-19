@@ -38,7 +38,8 @@ internal static class IPv6OutgoingBuffer
 
     /// <summary>
     /// Queues a packet, resolving the sending device from the packet's source
-    /// address.
+    /// address. A packet it refuses never enters the queue, so it hands back
+    /// here the frame a connection's segment was lent.
     /// </summary>
     /// <param name="packet">The packet.</param>
     /// <returns>False when no configured interface carries the packet's source address.</returns>
@@ -48,6 +49,7 @@ internal static class IPv6OutgoingBuffer
         {
             if (!NetworkStack.AddressMap.TryGetValue(packet.SourceIP, out INetworkDevice? device))
             {
+                packet.ReleaseFrame();
                 return false;
             }
 
@@ -67,7 +69,8 @@ internal static class IPv6OutgoingBuffer
     /// a segment) keeps it through the wait: a frame the device refused
     /// still leaves as soon as the device sent the one before it, which both
     /// drivers see without the kit worker, but an advertisement does not
-    /// come in meanwhile.
+    /// come in meanwhile. Past the cap it drops what is still queued and
+    /// hands back the frames lent to its segments.
     /// </summary>
     internal static void Send()
     {
@@ -86,6 +89,11 @@ internal static class IPv6OutgoingBuffer
                 if (iterations >= MaxIterations)
                 {
                     Serial.WriteString("[IPv6] Queue abandoned: no neighbor advertisement, or the device kept refusing frames\n");
+                    foreach (Entry entry in s_queue)
+                    {
+                        entry.Packet.ReleaseFrame();
+                    }
+
                     s_queue.Clear();
                     return;
                 }
@@ -109,7 +117,8 @@ internal static class IPv6OutgoingBuffer
     /// neighbor resolved and solicits the others once. A frame the device
     /// refuses (its transmit ring is full) stays queued and ends the pass,
     /// so nothing queued behind it overtakes it; the next pass hands it to
-    /// the device again. Under the stack's lock.
+    /// the device again. A packet the device took hands back the frame a
+    /// connection's segment was lent. Under the stack's lock.
     /// </summary>
     private static void SendPass()
     {
@@ -132,6 +141,7 @@ internal static class IPv6OutgoingBuffer
                     return;
                 }
 
+                packet.ReleaseFrame();
                 s_queue.RemoveAt(e);
                 continue;
             }

@@ -56,7 +56,8 @@ internal static class IPv4OutgoingBuffer
 
     /// <summary>
     /// Adds a packet to the buffer, resolving the sending device from the
-    /// packet's source address.
+    /// packet's source address. A packet it refuses never enters the queue,
+    /// so it hands back here the frame a connection's segment was lent.
     /// </summary>
     /// <param name="packet">The IP packet.</param>
     /// <returns>False when no configured interface matches the packet's source address.</returns>
@@ -67,6 +68,7 @@ internal static class IPv4OutgoingBuffer
             INetworkDevice? device = IPConfig.FindInterface(packet.SourceIP);
             if (device is null)
             {
+                packet.ReleaseFrame();
                 return false;
             }
 
@@ -98,7 +100,8 @@ internal static class IPv4OutgoingBuffer
     /// answers a segment) keeps it through the wait: a frame the device
     /// refused still leaves as soon as the device sent the one before it,
     /// which both drivers see without the kit worker, but an ARP reply does
-    /// not come in meanwhile.
+    /// not come in meanwhile. Past the cap it drops what is still queued
+    /// and hands back the frames lent to its segments.
     /// </summary>
     internal static void Send()
     {
@@ -117,6 +120,11 @@ internal static class IPv4OutgoingBuffer
                 if (iterations >= MaxIterations)
                 {
                     Serial.WriteString("[IPv4OutgoingBuffer] Queue abandoned: no ARP reply, or the device kept refusing frames\n");
+                    foreach (BufferEntry entry in s_queue)
+                    {
+                        entry.Packet.ReleaseFrame();
+                    }
+
                     s_queue.Clear();
                     return;
                 }
@@ -140,14 +148,17 @@ internal static class IPv4OutgoingBuffer
     /// next hop resolved and asks ARP for the others. A frame the device
     /// refuses (its transmit ring is full) stays queued with its MAC address
     /// and ends the pass, so nothing queued behind it overtakes it; the next
-    /// pass hands it to the device again. Under the stack's lock.
+    /// pass hands it to the device again. A packet that leaves the queue
+    /// hands back the frame a connection's segment was lent. Under the
+    /// stack's lock.
     /// </summary>
     private static void SendPass()
     {
         int e = 0;
         while (e < s_queue.Count)
         {
-            PassOutcome outcome = Advance(s_queue[e]);
+            BufferEntry entry = s_queue[e];
+            PassOutcome outcome = Advance(entry);
             if (outcome == PassOutcome.Refused)
             {
                 return;
@@ -155,6 +166,7 @@ internal static class IPv4OutgoingBuffer
 
             if (outcome == PassOutcome.Left)
             {
+                entry.Packet.ReleaseFrame();
                 s_queue.RemoveAt(e);
             }
             else

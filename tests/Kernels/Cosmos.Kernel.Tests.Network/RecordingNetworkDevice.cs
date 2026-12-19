@@ -60,6 +60,26 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
     /// <summary>How many frames <see cref="Send"/> refused.</summary>
     public int Refused { get; private set; }
 
+    /// <summary>
+    /// Run with the array each time <see cref="Send"/> refuses a frame, under
+    /// the stack's lock, which every send holds: a cell sees what the stack
+    /// holds while the packet is still queued. It only reads and counts.
+    /// </summary>
+    public Action<byte[]>? Refusing { get; set; }
+
+    /// <summary>
+    /// While true, <see cref="Send"/> keeps each array it takes in
+    /// <see cref="Arrays"/>. Set and read under the stack's lock.
+    /// </summary>
+    public bool KeepArrays { get; set; }
+
+    /// <summary>
+    /// The arrays themselves <see cref="Send"/> took while
+    /// <see cref="KeepArrays"/> was set, not copies: a cell compares them by
+    /// reference to see an array used for more than one frame.
+    /// </summary>
+    public List<byte[]> Arrays { get; } = [];
+
     public RecordingNetworkDevice(string name, MacAddress mac)
     {
         Name = name;
@@ -84,11 +104,17 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
         {
             RefuseNext--;
             Refused++;
+            Refusing?.Invoke(data);
             return false;
         }
 
         Frames.Add(data.AsSpan(0, length).ToArray());
         _times.Add(Stopwatch.GetTimestamp());
+        if (KeepArrays)
+        {
+            Arrays.Add(data);
+        }
+
         return true;
     }
 

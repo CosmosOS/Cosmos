@@ -1973,12 +1973,13 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// Queues a segment carrying <paramref name="length"/> bytes of the send
     /// buffer from <paramref name="offset"/>, offset 0 being the byte at
-    /// <see cref="TransmissionControlBlock.SndUna"/>. Moves nothing on. Under
-    /// the stack's lock.
+    /// <see cref="TransmissionControlBlock.SndUna"/>. A full segment goes in a
+    /// lent frame, which the outgoing buffer hands back once the device took
+    /// it. Moves nothing on. Under the stack's lock.
     /// </summary>
     private void TransmitData(uint sequenceNumber, int offset, int length, TcpFlags flags)
     {
-        TcpPacket packet = new(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
+        TcpPacket packet = TcpPacket.CreateInLentFrame(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
             sequenceNumber, TCB.RcvNxt, (byte)flags, (ushort)TCB.RcvWnd, _send.AsSpan(_sendOffset + offset, length));
         packet.Network.Enqueue();
     }

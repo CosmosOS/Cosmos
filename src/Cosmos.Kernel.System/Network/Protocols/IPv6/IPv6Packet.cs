@@ -117,6 +117,21 @@ internal class IPv6Packet : InternetPacket
     }
 
     /// <summary>
+    /// Initializes a new instance in <paramref name="frame"/>, as the
+    /// constructor without it does in an array of its own.
+    /// </summary>
+    /// <param name="payloadLength">Length of the payload following the fixed header, in bytes.</param>
+    /// <param name="nextHeader">Protocol of the payload.</param>
+    /// <param name="hopLimit">Hop limit.</param>
+    /// <param name="source">Source address.</param>
+    /// <param name="destination">Destination address.</param>
+    /// <param name="frame">The frame, zeroed and <see cref="PayloadOffset"/> bytes longer than <paramref name="payloadLength"/>.</param>
+    internal IPv6Packet(ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination, byte[] frame)
+        : this(GetSourceMac(source), GetDestinationMac(destination), payloadLength, nextHeader, hopLimit, source, destination, frame)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance with the destination MAC address already
     /// known, which skips Neighbor Discovery, resolving the source MAC
     /// address from the device configured with <paramref name="source"/>.
@@ -144,7 +159,16 @@ internal class IPv6Packet : InternetPacket
     /// <param name="source">Source address.</param>
     /// <param name="destination">Destination address.</param>
     internal IPv6Packet(MacAddress sourceMac, MacAddress destinationMac, ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination)
-        : base(destinationMac, sourceMac, EtherTypeIPv6, PayloadOffset + payloadLength)
+        : this(sourceMac, destinationMac, payloadLength, nextHeader, hopLimit, source, destination, new byte[PayloadOffset + payloadLength])
+    {
+    }
+
+    /// <summary>
+    /// Writes the Ethernet header and the complete IPv6 header into
+    /// <paramref name="frame"/>, as the constructor without it describes.
+    /// </summary>
+    private IPv6Packet(MacAddress sourceMac, MacAddress destinationMac, ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination, byte[] frame)
+        : base(destinationMac, sourceMac, EtherTypeIPv6, frame)
     {
         RawData[14] = 0x60;
         RawData[15] = 0;

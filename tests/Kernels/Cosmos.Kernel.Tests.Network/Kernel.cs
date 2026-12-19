@@ -6,6 +6,8 @@ using System.Text;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
+using Cosmos.Kernel.System.Network.Protocols;
+using Cosmos.Kernel.System.Network.Protocols.Arp;
 using Cosmos.Kernel.System.Network.Protocols.IPv4;
 using Cosmos.Kernel.System.Network.Protocols.IPv6;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -110,6 +112,27 @@ public class Kernel : Sys.Kernel
     private const ushort ScriptedPeerWindow = 64240;
     private const ushort ScriptedPeerSegmentSize = 1460;
 
+    // The cells on the frames full segments are lent: their ports, the port
+    // a packet the cell builds itself goes to, the rounds each sends and the
+    // full segments of a round. A round queues its segments at once, so each
+    // holds a frame of its own until the device took them all.
+    private const ushort LentFramesListenPort = 6018;
+    private const ushort LentFramesPeerPort = 40033;
+    private const ushort FrameReuseListenPort = 6019;
+    private const ushort FrameReusePeerPort = 40034;
+    private const ushort CallerPacketPort = 40035;
+    private const int FrameRounds = 4;
+    private const int RoundSegments = 8;
+    private const int FullFrameLength = 1514;
+
+    // The cell on the frames of segments an outgoing buffer gives up on: the
+    // ports its segments carry, and the payload that fills a frame behind
+    // the IPv4 headers and behind the IPv6 ones.
+    private const ushort AbandonedQueuePort = 6022;
+    private const ushort AbandonedQueuePeerPort = 40039;
+    private const int FullIPv4SegmentPayload = 1460;
+    private const int FullIPv6SegmentPayload = 1440;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -162,8 +185,8 @@ public class Kernel : Sys.Kernel
 
     // TCP_CloseWakesBlockedReceive: its ports, the peers connecting from
     // consecutive ones, one per round, as a close ends its connection.
-    private const ushort CloseReceiveListenPort = 6018;
-    private const ushort CloseReceivePeerPort = 40033;
+    private const ushort CloseReceiveListenPort = 6035;
+    private const ushort CloseReceivePeerPort = 40054;
 
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
@@ -243,7 +266,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 62);
+        TR.Start("Network Tests", expectedTests: 65);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -311,6 +334,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
         TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
+        TR.Run("TCP_LentFramesLeaveIntact", TestTCPLentFramesLeaveIntact);
+        TR.Run("TCP_FullSegmentsReuseFrames", TestTCPFullSegmentsReuseFrames);
+        TR.Run("TCP_AbandonedQueueReturnsFrames", TestTCPAbandonedQueueReturnsFrames);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -2918,6 +2944,336 @@ public class Kernel : Sys.Kernel
             second.RefuseNext = 0;
             peer.Remove();
             UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPLentFramesLeaveIntact()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, LentFramesListenPort, LentFramesPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // A packet the cell builds fills a frame too: the stack sends it
+            // from the cell's array and lends that array to nothing.
+            byte[] callerPayload = new byte[ScriptedPeerSegmentSize];
+            callerPayload.AsSpan().Fill(0xA5);
+            TcpPacket callerPacket = new(s_secondAddress, s_scriptedPeer, LentFramesListenPort, CallerPacketPort, 1, 1, 20, (byte)TcpFlags.ACK, 8192, 0, callerPayload);
+            Assert.True(NetworkStack.Send(callerPacket.Network), "The packet the cell built should leave through the second adapter");
+            byte[] callerFrame = callerPacket.RawData.AsSpan().ToArray();
+
+            int roundBytes = RoundSegments * ScriptedPeerSegmentSize;
+            byte[] data = new byte[FrameRounds * roundBytes];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)(i % 251);
+            }
+
+            // Each round queues its segments in lent frames, which come back
+            // once the device took them all and go to the next round. In the
+            // second, the device refuses two frames, which stay queued with
+            // their frames and leave on a later pass.
+            int mark = scripted.Peer.Mark;
+            for (int round = 0; round < FrameRounds; round++)
+            {
+                int roundMark = scripted.Peer.Mark;
+                second.RefuseNext = round == 1 ? 2 : 0;
+                scripted.Accepted.Send(data.AsSpan(round * roundBytes, roundBytes).ToArray());
+                List<(TcpPacket Segment, long Time)> sent = WaitForDataSegments(scripted.Peer, roundMark, RoundSegments, 2000);
+                Assert.True(sent.Count >= RoundSegments, "Round " + round + " should send " + RoundSegments + " segments, sent " + sent.Count);
+                scripted.Peer.Send(TcpFlags.ACK);
+            }
+
+            Assert.True(second.Refused == 2, "The device should have refused two frames, refused " + second.Refused);
+
+            // Every segment the device took carries the bytes at its sequence
+            // number and a checksum over them.
+            List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(scripted.Peer, mark);
+            byte[] received = new byte[data.Length];
+            bool[] seen = new bool[data.Length];
+            uint start = segments.Count > 0 ? segments[0].Segment.SequenceNumber : 0;
+            int bad = 0;
+            foreach ((TcpPacket Segment, long Time) sent in segments)
+            {
+                TcpPacket segment = sent.Segment;
+                byte[] payload = segment.TcpData;
+                int offset = (int)(segment.SequenceNumber - start);
+                if (!segment.VerifyChecksum() || offset < 0 || offset + payload.Length > data.Length
+                    || !payload.AsSpan().SequenceEqual(data.AsSpan(offset, payload.Length)))
+                {
+                    bad++;
+                    continue;
+                }
+
+                payload.CopyTo(received, offset);
+                seen.AsSpan(offset, payload.Length).Fill(true);
+            }
+
+            Assert.True(bad == 0, bad + " of " + segments.Count + " segments carried other bytes than the ones at their sequence number, or a checksum over other bytes");
+            Assert.True(!seen.AsSpan().Contains(false) && received.AsSpan().SequenceEqual(data),
+                "The peer should get the " + data.Length + " bytes, in " + segments.Count + " segments");
+            Assert.True(callerPacket.RawData.AsSpan().SequenceEqual(callerFrame),
+                "The frame of a packet the cell built should be left as it was sent");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPAbandonedQueueReturnsFrames()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        NetworkAdapter adapter = RegisterSecondAdapter(second);
+        if (!adapter.IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            Assert.True(linkLocal is not null, "The second adapter should carry a link-local address");
+            if (linkLocal is null)
+            {
+                return;
+            }
+
+            // A full segment over each version, built in a lent frame and
+            // queued: over IPv4 to the scripted peer, whose MAC address the
+            // cell puts in the ARP cache, and over IPv6 to the all-nodes
+            // address, a multicast one that needs no neighbor. Neither
+            // buffer waits on a resolution, which writes a serial line each
+            // pass, so the device refusing every frame is all that makes
+            // each give up on its queue after its last pass.
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Update(s_scriptedPeer, new MacAddress(s_scriptedPeerMac));
+            }
+
+            TcpPacket overIPv4 = TcpPacket.CreateInLentFrame(s_secondAddress, s_scriptedPeer, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv4SegmentPayload]);
+            TcpPacket overIPv6 = TcpPacket.CreateInLentFrame(linkLocal, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]);
+            byte[] frame4 = overIPv4.RawData;
+            byte[] frame6 = overIPv6.RawData;
+            Assert.True(overIPv4.Network.FrameLent && overIPv6.Network.FrameLent, "Both segments should be built in lent frames");
+            Assert.True(overIPv4.Network.Enqueue() && overIPv6.Network.Enqueue(), "Both segments should be queued on the second adapter");
+
+            // Each refusal leaves its segment queued, so the segment must
+            // still hold its frame then: a frame handed back at a refusal
+            // would go to the next segment built while this one waits for
+            // the device.
+            int refusals = 0;
+            int heldAtRefusal = 0;
+            second.Refusing = array =>
+            {
+                bool ours = ReferenceEquals(array, frame4) || ReferenceEquals(array, frame6);
+                TcpPacket waiting = ReferenceEquals(array, frame4) ? overIPv4 : overIPv6;
+                refusals += ours ? 1 : 0;
+                heldAtRefusal += ours && waiting.Network.FrameLent ? 1 : 0;
+            };
+            second.RefuseNext = int.MaxValue;
+            IPv4OutgoingBuffer.Send();
+            IPv6OutgoingBuffer.Send();
+            second.RefuseNext = 0;
+            second.Refusing = null;
+
+            Log.WriteString("[Test] Abandoned queues: " + refusals + " refusals, the segment held its frame at " + heldAtRefusal + "\n");
+            Assert.True(refusals > 0 && heldAtRefusal == refusals,
+                "A segment the device refuses should keep its frame while it stays queued, it held it at " + heldAtRefusal + " of " + refusals + " refusals");
+            Assert.True(!overIPv4.Network.FrameLent, "The IPv4 buffer should hand back the frame of the segment it gave up on");
+            Assert.True(!overIPv6.Network.FrameLent, "The IPv6 buffer should hand back the frame of the segment it gave up on");
+
+            // The two frames are back in the pool: the next two it lends.
+            byte[] first;
+            byte[] next;
+            using (NetworkStackLock.Enter())
+            {
+                first = FramePool.Lend();
+                next = FramePool.Lend();
+                FramePool.Return(next);
+                FramePool.Return(first);
+            }
+
+            bool firstBack = ReferenceEquals(first, frame4) || ReferenceEquals(first, frame6);
+            bool nextBack = ReferenceEquals(next, frame4) || ReferenceEquals(next, frame6);
+            Assert.True(firstBack && nextBack && !ReferenceEquals(first, next),
+                "The pool should lend the two frames the buffers gave back next");
+
+            // A buffer refuses a segment whose source address no interface
+            // carries. The segment never enters the queue, so the buffer
+            // hands its frame back as it refuses it.
+            TcpPacket[] unsourced =
+            [
+                TcpPacket.CreateInLentFrame(new Address4(192, 168, 99, 7), s_scriptedPeer, AbandonedQueuePort, AbandonedQueuePeerPort,
+                    1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv4SegmentPayload]),
+                TcpPacket.CreateInLentFrame(Address6.Parse("fe80::99:7")!, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                    1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]),
+            ];
+            foreach (TcpPacket segment in unsourced)
+            {
+                string version = segment.Network is IPv6Packet ? "IPv6" : "IPv4";
+                byte[] refusedFrame = segment.RawData;
+                bool built = segment.Network.FrameLent;
+                bool queued = segment.Network.Enqueue();
+                byte[] afterRefusal;
+                using (NetworkStackLock.Enter())
+                {
+                    afterRefusal = FramePool.Lend();
+                    FramePool.Return(afterRefusal);
+                }
+
+                Assert.True(built && !queued, "The " + version + " buffer should refuse a segment built in a lent frame from an address no interface carries");
+                Assert.True(!segment.Network.FrameLent && ReferenceEquals(afterRefusal, refusedFrame),
+                    "The " + version + " buffer should hand back the frame of a segment it refuses, for the pool to lend next");
+            }
+
+            // A segment the device takes hands its frame back as well. The
+            // two cells before this one see that over IPv4, this one over
+            // IPv6.
+            TcpPacket taken = TcpPacket.CreateInLentFrame(linkLocal, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]);
+            byte[] takenFrame = taken.RawData;
+            Assert.True(taken.Network.FrameLent && taken.Network.Enqueue(), "A third segment over IPv6 should be built in a lent frame and queued");
+            IPv6OutgoingBuffer.Send();
+            byte[] afterTaken;
+            using (NetworkStackLock.Enter())
+            {
+                afterTaken = FramePool.Lend();
+                FramePool.Return(afterTaken);
+            }
+
+            Assert.True(!taken.Network.FrameLent && ReferenceEquals(afterTaken, takenFrame),
+                "The IPv6 buffer should hand back the frame of a segment the device took, for the pool to lend next");
+
+            // The pool keeps 22 frames. Of 30 out at once, written over and
+            // handed back, it lends 22 again, zeroed, beside 8 new ones.
+            const int poolKeeps = 22;
+            const int atOnce = poolKeeps + 8;
+            byte[][] handedBack = new byte[atOnce][];
+            byte[][] lentAgain = new byte[atOnce][];
+            int reused = 0;
+            int notZeroed = 0;
+            using (NetworkStackLock.Enter())
+            {
+                for (int i = 0; i < atOnce; i++)
+                {
+                    handedBack[i] = FramePool.Lend();
+                    handedBack[i].AsSpan().Fill(0xEE);
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    FramePool.Return(handedBack[i]);
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    lentAgain[i] = FramePool.Lend();
+                    bool known = false;
+                    for (int j = 0; j < atOnce; j++)
+                    {
+                        known |= ReferenceEquals(lentAgain[i], handedBack[j]);
+                    }
+
+                    bool zeroed = lentAgain[i].Length == FullFrameLength && lentAgain[i].AsSpan().IndexOfAnyExcept((byte)0) < 0;
+                    reused += known ? 1 : 0;
+                    notZeroed += zeroed ? 0 : 1;
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    FramePool.Return(lentAgain[i]);
+                }
+            }
+
+            Log.WriteString("[Test] Frame pool: " + atOnce + " frames handed back, " + reused + " lent again, " + notZeroed + " not zeroed\n");
+            Assert.True(reused == poolKeeps, "The pool should keep " + poolKeeps + " of " + atOnce + " frames handed back, it lent " + reused + " of them again");
+            Assert.True(notZeroed == 0, "Every frame the pool lends should be " + FullFrameLength + " zero bytes, " + notZeroed + " of " + atOnce + " were not");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            second.Refusing = null;
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Cache?.Remove(s_scriptedPeer);
+            }
+
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPFullSegmentsReuseFrames()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FrameReuseListenPort, FrameReusePeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The device keeps the arrays it is handed, not copies: an array
+            // handed twice is a frame the stack used again.
+            int roundBytes = RoundSegments * ScriptedPeerSegmentSize;
+            using (NetworkStackLock.Enter())
+            {
+                second.KeepArrays = true;
+            }
+
+            for (int round = 0; round < FrameRounds; round++)
+            {
+                int roundMark = scripted.Peer.Mark;
+                scripted.Accepted.Send(new byte[roundBytes]);
+                WaitForDataSegments(scripted.Peer, roundMark, RoundSegments, 2000);
+                scripted.Peer.Send(TcpFlags.ACK);
+            }
+
+            int full = 0;
+            List<byte[]> distinct = [];
+            using (NetworkStackLock.Enter())
+            {
+                second.KeepArrays = false;
+                foreach (byte[] array in second.Arrays)
+                {
+                    if (array.Length != FullFrameLength)
+                    {
+                        continue;
+                    }
+
+                    full++;
+                    bool known = false;
+                    foreach (byte[] other in distinct)
+                    {
+                        known |= ReferenceEquals(other, array);
+                    }
+
+                    if (!known)
+                    {
+                        distinct.Add(array);
+                    }
+                }
+            }
+
+            Log.WriteString("[Test] Full frames: " + full + " sent in " + distinct.Count + " arrays\n");
+            Assert.True(full >= FrameRounds * RoundSegments, FrameRounds + " rounds of " + RoundSegments + " full segments should send as many full frames, sent " + full);
+            Assert.True(distinct.Count <= RoundSegments,
+                full + " full frames should go in the " + RoundSegments + " frames one round holds, used again round after round; they went in " + distinct.Count + " arrays");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
         }
     }
 
