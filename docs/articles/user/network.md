@@ -242,6 +242,8 @@ tcpClient.Close();
 
 `Read` waits for data as it does in .NET: it returns once bytes have arrived, and 0 only once the peer has closed the connection, so the `DataAvailable` loop is optional. Set `ReadTimeout` (the socket's `ReceiveTimeout`) to bound the wait, past which `Read` throws an `IOException`.
 
+`Connect` throws a `SocketException` when the server refuses the connection (`SocketError.ConnectionRefused`) or does not answer within 5 seconds (`SocketError.TimedOut`). A server that sends its answer and closes at once, as an HTTP server answering `Connection: close` does, is read the same way: `Read` returns what it sent, then 0. Close the client after that, since the connection ends only when your side closes too.
+
 <!-- screenshot: console showing the TCP echo received back from the host -->
 ![TCP Client](images/network-tcp-client.png)
 
@@ -278,6 +280,8 @@ stream.Write(buffer, 0, bytesRead);
 client.Close();
 listener.Stop();
 ```
+
+Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host.
 
@@ -549,7 +553,6 @@ The contract the packet types actually implement:
 - TLS is not part of the kernel, because the BCL's `SslStream` calls OpenSSL, which a kernel does not have. `https://` goes through the Cosmos.Network.Http package instead ([HTTP and HTTPS](#http-and-https)), which speaks HTTP/1.1 only, checks no certificate revocation, and reaches IPv4 only, as the standard socket classes it is built on do.
 - Several NICs are registered and configured, and outbound packets are routed by matching the source address against each interface's configuration, so `NetworkManager.Primary` decides only where the unrouted helpers (`NetworkManager.Send`, the no-handle `IPConfig.Enable`) go.
 - An interface the driver kit withdraws leaves the manager's table, but its IP configuration is not removed and `NetworkAdapter` handles stay positional, so a handle taken before the withdrawal may name the device that moved into its slot.
-- Half-close is not supported: `Close()` on an established TCP connection expects the peer to answer the FIN handshake within 5 seconds and throws if it keeps the connection open.
 - On the Cosmos `UdpClient` and `IcmpClient`, `Close()` and `Dispose()` are not the same door. `Close()` stops delivery to the client and an `IcmpClient` reopens with another `Connect()`; `Dispose()` (including the one a `using` block runs) retires the client for good, and every other member throws `ObjectDisposedException` afterwards.
 
 ## How it works

@@ -467,9 +467,19 @@ public static class SocketPlug
         sm.Status = Status.SYN_SENT;
         sm.SendEmptyPacket(TcpFlags.SYN);
 
-        if (!sm.WaitStatus(Status.ESTABLISHED, 5000))
+        // The wait is for the handshake to end, not for ESTABLISHED: a peer
+        // that speaks first and closes (a banner, a short reply) sends its
+        // data and its FIN right behind the handshake, and the kit worker
+        // takes them to CLOSE_WAIT while this thread sleeps between looks.
+        if (!sm.WaitLeaveStatus(Status.SYN_SENT, 5000))
         {
-            throw new Exception("Failed to open TCP connection!");
+            throw new SocketException((int)SocketError.TimedOut);
+        }
+
+        if (sm.Status == Status.CLOSED)
+        {
+            // The peer answered the SYN with a reset.
+            throw new SocketException((int)SocketError.ConnectionRefused);
         }
     }
 
@@ -542,7 +552,9 @@ public static class SocketPlug
             Log.WriteString("[SocketPlug] Must establish a default remote host by calling Connect().\n");
             throw new InvalidOperationException("Must establish a default remote host by calling Connect() before using this Send() overload");
         }
-        if (sm.Status != Status.ESTABLISHED)
+        // In CLOSE_WAIT the peer closed its sending side only and still
+        // takes what this end sends, until the socket closes.
+        if (sm.Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT))
         {
             Log.WriteString("[SocketPlug] Client must be connected before sending data.\n");
             throw new Exception("Client must be connected before sending data.");
@@ -897,7 +909,7 @@ public static class SocketPlug
             Log.WriteString("[SocketPlug] CloseTcp: cleanup done\n");
             return;
         }
-        else if (sm.Status == Status.CLOSING || sm.Status == Status.CLOSE_WAIT)
+        else if (sm.Status == Status.CLOSING)
         {
             sm.WaitStatus(Status.CLOSED, timeout);
             if (!RemoveOrDetach(sm))
@@ -919,22 +931,15 @@ public static class SocketPlug
             TcpConnection.RemoveConnection(sm);
             s_tcpStateMachines.Remove(id);
         }
-        else if (sm.Status == Status.ESTABLISHED)
+        else if (sm.Status == Status.ESTABLISHED && TryChangeStatus(sm, Status.ESTABLISHED, Status.FIN_WAIT1))
         {
-            // Set status BEFORE sending the FIN — same race as ConnectTcp:
-            // SendEmptyPacket pumps NetworkStack.Update, which can process the
-            // peer's immediate FIN|ACK inline. Under ESTABLISHED that runs the
-            // passive close all the way to CLOSED, and an assignment after the
-            // send would overwrite CLOSED with FIN_WAIT1 and hang the close.
-            // The check and the assignment are one step under the stack's lock
-            // for the same reason: the kit worker can take the peer's FIN
-            // between them and run the passive close, which sends our FIN
-            // itself, and whose LAST_ACK or CLOSED the assignment would
-            // overwrite.
-            if (TryChangeStatus(sm, Status.ESTABLISHED, Status.FIN_WAIT1))
-            {
-                sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
-            }
+            // The status moves to FIN_WAIT1 before the FIN leaves, and the
+            // check and the move are one step under the stack's lock: the
+            // peer's FIN, taken by the kit worker between a check and a
+            // write, moves the connection to CLOSE_WAIT, which the move
+            // would overwrite. When it came first, the move fails and the
+            // CLOSE_WAIT branch below closes the connection.
+            sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
 
             // Wait for the peer to ACK our FIN. Once it is ACKed the close has
             // succeeded from the caller's point of view — the peer may hold
@@ -952,6 +957,32 @@ public static class SocketPlug
 
             s_tcpStateMachines.Remove(id);
         }
+        else if (sm.Status == Status.CLOSE_WAIT)
+        {
+            // The peer closed first (an HTTP server answering Connection:
+            // close, a client done with its request): our FIN answers its,
+            // and the acknowledgment of ours ends the connection. Moved to
+            // LAST_ACK before the send and under the stack's lock, as the
+            // active close above is. The FIN carries the ACK flag: a peer
+            // drops a segment without it once the connection is
+            // synchronized (RFC 9293, section 3.10.7.4), which left the
+            // connection in LAST_ACK for good, receive buffer included.
+            if (TryChangeStatus(sm, Status.CLOSE_WAIT, Status.LAST_ACK))
+            {
+                sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
+            }
+
+            sm.WaitLeaveStatus(Status.LAST_ACK, timeout);
+
+            if (!RemoveOrDetach(sm))
+            {
+                // The acknowledgment of our FIN has not come: TcpConnection
+                // reaps the connection once it does.
+                Log.WriteString("[SocketPlug] CloseTcp: FIN not acknowledged yet, detaching connection\n");
+            }
+
+            s_tcpStateMachines.Remove(id);
+        }
         else if (sm.Status is Status.SYN_SENT or Status.SYN_RECEIVED)
         {
             // A connect that did not complete: there is nothing to close with the peer.
@@ -960,10 +991,9 @@ public static class SocketPlug
         }
         else
         {
-            // Our FIN is out already: LAST_ACK, where the peer's FIN came with its last data (as
-            // an HTTP server answering Connection: close sends it), FIN_WAIT1, FIN_WAIT2 or
-            // TIME_WAIT. The connection finishes on its own and TcpConnection reaps it once CLOSED; it was
-            // left in the table before, with its receive buffer, once for every such response.
+            // Our FIN is out already: FIN_WAIT1, FIN_WAIT2, TIME_WAIT, or
+            // LAST_ACK from another close of the same socket. The connection
+            // finishes on its own and TcpConnection reaps it once CLOSED.
             RemoveOrDetach(sm);
             s_tcpStateMachines.Remove(id);
         }
