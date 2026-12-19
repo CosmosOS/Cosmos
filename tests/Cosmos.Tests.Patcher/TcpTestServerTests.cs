@@ -38,7 +38,7 @@ public class TcpTestServerTests
         using TcpListener kernel = new(IPAddress.Loopback, connectPort);
         kernel.Start();
 
-        using TcpTestServer server = new(listenPort: FreePort(), connectPort: connectPort, lingerPort: FreePort());
+        using TcpTestServer server = new(listenPort: FreePort(), connectPort: connectPort, lingerPort: FreePort(), bannerPort: FreePort());
         server.Start();
         try
         {
@@ -78,7 +78,7 @@ public class TcpTestServerTests
     [InlineData("tcp-connect now")]
     public void TryDispatch_DeclinesTheMonitorsRequests(string request)
     {
-        using TcpTestServer server = new(listenPort: FreePort(), connectPort: FreePort(), lingerPort: FreePort());
+        using TcpTestServer server = new(listenPort: FreePort(), connectPort: FreePort(), lingerPort: FreePort(), bannerPort: FreePort());
 
         Assert.False(server.TryDispatch(request));
     }
@@ -88,7 +88,7 @@ public class TcpTestServerTests
     [Fact]
     public void TryDispatch_ConnectRequest_WhileStoppedIsTakenAndDropped()
     {
-        using TcpTestServer server = new(listenPort: FreePort(), connectPort: FreePort(), lingerPort: FreePort());
+        using TcpTestServer server = new(listenPort: FreePort(), connectPort: FreePort(), lingerPort: FreePort(), bannerPort: FreePort());
 
         Assert.True(server.TryDispatch(TcpTestServer.ConnectRequest));
         Assert.Null(server.LastEchoFromKernel);
