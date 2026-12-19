@@ -156,14 +156,23 @@ public class Kernel : Sys.Kernel
     private const int LendShareNumerator = 3;
     private const int LendShareDenominator = 4;
 
+    // TCP_CloseWakesBlockedReceive: its ports, the peers connecting from
+    // consecutive ones, one per round, as a close ends its connection.
+    private const ushort CloseReceiveListenPort = 6018;
+    private const ushort CloseReceivePeerPort = 40033;
+
     // What the waiting thread of those cells reports: the Stopwatch
-    // timestamp it left its call at, 0 while it has not, and the bytes it
-    // read, -1 for an exception. The cells run on the kernel's own thread,
-    // the scheduler's idle thread, and wait with Thread.Sleep, whose
-    // idle-thread wait gives the CPU to the thread a segment readied:
-    // TimerManager.Wait halts and keeps it, until the next tick preempts.
+    // timestamp it left its call at, 0 while it has not, the bytes it read,
+    // -1 for an exception, and the error of a SocketException it threw;
+    // and when a close another thread made beside it returned. The cells
+    // run on the kernel's own thread, the scheduler's idle thread, and wait
+    // with Thread.Sleep, whose idle-thread wait gives the CPU to the thread
+    // a segment readied: TimerManager.Wait halts and keeps it, until the
+    // next tick preempts.
     private static long s_wakeReturned;
     private static int s_wakeBytes;
+    private static int s_wakeError;
+    private static long s_closeReturned;
 
     // The threads of Socket_TablesFromThreads, how long they work, and what
     // they report.
@@ -230,7 +239,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 59);
+        TR.Start("Network Tests", expectedTests: 60);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -309,11 +318,12 @@ public class Kernel : Sys.Kernel
 
         // Socket waits that end on the segment they wait for, against a
         // scripted peer: a receive and a Poll on bytes, a close on the
-        // acknowledgment of its FIN, and a blocked receive that leaves the
-        // CPU to the other threads
+        // acknowledgment of its FIN, a blocked receive that leaves the CPU
+        // to the other threads, and one a close on another thread ends
         TR.Run("TCP_ReceiveWakesOnSegment", TestTCPReceiveWakesOnSegment);
         TR.Run("TCP_CloseWakesOnAck", TestTCPCloseWakesOnAck);
         TR.Run("TCP_BlockedReceiveLendsTheCpu", TestTCPBlockedReceiveLendsTheCpu);
+        TR.Run("TCP_CloseWakesBlockedReceive", TestTCPCloseWakesBlockedReceive);
 
         // The socket plugs' tables, from several threads at once
         TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
@@ -3214,8 +3224,9 @@ public class Kernel : Sys.Kernel
     /// <summary>
     /// Waits in <see cref="Socket.Receive(byte[])"/>, or in
     /// <see cref="Socket.Poll"/> then reads, and reports when the wait
-    /// ended in <see cref="s_wakeReturned"/> and what it read in
-    /// <see cref="s_wakeBytes"/>.
+    /// ended in <see cref="s_wakeReturned"/>, what it read in
+    /// <see cref="s_wakeBytes"/>, and the error of a
+    /// <see cref="SocketException"/> in <see cref="s_wakeError"/>.
     /// </summary>
     private static void ReceiveOneByte(Socket socket, bool poll)
     {
@@ -3238,6 +3249,12 @@ public class Kernel : Sys.Kernel
 
             Volatile.Write(ref s_wakeBytes, read);
             Volatile.Write(ref s_wakeReturned, returned);
+        }
+        catch (SocketException e)
+        {
+            Volatile.Write(ref s_wakeError, (int)e.SocketErrorCode);
+            Volatile.Write(ref s_wakeBytes, -1);
+            Volatile.Write(ref s_wakeReturned, Stopwatch.GetTimestamp());
         }
         catch (Exception)
         {
@@ -3378,6 +3395,109 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    private static void TestTCPCloseWakesBlockedReceive()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, CloseReceiveListenPort, WakeRounds);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        List<ScriptedTcpPeer> peers = [];
+        try
+        {
+            // A thread blocks in Receive, then another thread closes the
+            // socket: the receive should end on the close, with the
+            // ConnectionAborted .NET's throws there, while the close still
+            // waits for the acknowledgment of its FIN, which the peer sends
+            // only once the receive returned. A connection per round, as a
+            // close ends it.
+            List<string> late = [];
+            List<string> waits = [];
+            List<string> notAborted = [];
+            for (int round = 0; round < WakeRounds; round++)
+            {
+                int peerPort = CloseReceivePeerPort + round;
+                ScriptedTcpPeer peer = PeerOf(second, CloseReceiveListenPort, peerPort);
+                peers.Add(peer);
+                peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+                peer.Send(TcpFlags.ACK);
+                if (!listener.Poll(1_000_000, SelectMode.SelectRead))
+                {
+                    Assert.Fail("The port should hold peer " + round + "'s connection to accept");
+                    return;
+                }
+
+                Socket socket = listener.Accept();
+                socket.ReceiveTimeout = 2000;
+                Volatile.Write(ref s_wakeReturned, 0);
+                Volatile.Write(ref s_wakeBytes, 0);
+                Volatile.Write(ref s_wakeError, 0);
+                Volatile.Write(ref s_closeReturned, 0);
+                new Thread(() => ReceiveOneByte(socket, poll: false)).Start();
+                Thread.Sleep(WakeSettleMilliseconds + (round * WakeStepMilliseconds));
+
+                int mark = peer.Mark;
+                new Thread(() => CloseBesideReceive(socket)).Start();
+                long fin = FinSentAt(peer, mark, peerPort);
+                if (fin == 0)
+                {
+                    Assert.Fail("Closing the socket should send a FIN to peer " + round);
+                    return;
+                }
+
+                long returned = WaitWakeReturned(fin);
+                if (returned == 0)
+                {
+                    Assert.Fail("Receive in round " + round + " should end on the close, still waiting 2 seconds after its FIN");
+                    return;
+                }
+
+                long waited = (returned - fin) * 1000 / Stopwatch.Frequency;
+                int read = Volatile.Read(ref s_wakeBytes);
+                int error = Volatile.Read(ref s_wakeError);
+                waits.Add(waited + (read < 0 ? " error " + error : " read " + read));
+                if (waited >= WakeLateMilliseconds)
+                {
+                    late.Add(waited + " ms");
+                }
+
+                if (read != -1 || error != (int)SocketError.ConnectionAborted)
+                {
+                    notAborted.Add("round " + round + (read < 0 ? " error " + error : " read " + read));
+                }
+
+                // The close ends on the acknowledgment of its FIN.
+                peer.Send(TcpFlags.ACK, settleMilliseconds: 0);
+                if (!WaitCloseReturned())
+                {
+                    Assert.Fail("Close in round " + round + " should return once its FIN is acknowledged, still waiting 2 seconds later");
+                    return;
+                }
+            }
+
+            Log.WriteString("[Test] TCP_CloseWakesBlockedReceive: from the FIN, waits in ms and outcome " + string.Join(", ", waits) + "\n");
+            Assert.True(late.Count <= WakeLateRoundsAllowed,
+                "A receive should end on a close on another thread, within " + WakeLateMilliseconds + " ms of its FIN in all but "
+                + WakeLateRoundsAllowed + " of " + WakeRounds + " rounds, late in " + late.Count + ": " + string.Join(", ", late));
+            Assert.True(notAborted.Count == 0,
+                "A receive a close on another thread ends should throw ConnectionAborted, as .NET's does: "
+                + string.Join(", ", notAborted));
+        }
+        finally
+        {
+            listener.Close();
+            foreach (ScriptedTcpPeer peer in peers)
+            {
+                peer.Remove();
+            }
+
+            UnregisterSecondAdapter(second);
+        }
+    }
+
     /// <summary>Counts in a loop for <paramref name="milliseconds"/>.</summary>
     /// <returns>How many rounds the loop made.</returns>
     private static long CountFor(int milliseconds)
@@ -3405,8 +3525,47 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    /// <summary>
+    /// Closes <paramref name="socket"/> beside a thread that receives on it,
+    /// and reports when the call ended in <see cref="s_closeReturned"/>.
+    /// </summary>
+    private static void CloseBesideReceive(Socket socket)
+    {
+        try
+        {
+            socket.Close();
+        }
+        finally
+        {
+            Volatile.Write(ref s_closeReturned, Stopwatch.GetTimestamp());
+        }
+    }
+
+    /// <summary>Waits up to two seconds for the closing thread to report in <see cref="s_closeReturned"/>.</summary>
+    /// <returns>Whether it did.</returns>
+    private static bool WaitCloseReturned()
+    {
+        long deadline = Stopwatch.GetTimestamp() + (2 * Stopwatch.Frequency);
+        while (Volatile.Read(ref s_closeReturned) == 0 && Stopwatch.GetTimestamp() < deadline)
+        {
+            Thread.Sleep(1);
+        }
+
+        return Volatile.Read(ref s_closeReturned) != 0;
+    }
+
     /// <summary>Whether a FIN to <paramref name="peerPort"/> reached the device after frame <paramref name="mark"/> within a second.</summary>
     private static bool WaitForFin(ScriptedTcpPeer peer, int mark, int peerPort)
+    {
+        return FinSentAt(peer, mark, peerPort) != 0;
+    }
+
+    /// <summary>
+    /// When a FIN to <paramref name="peerPort"/> reached the device after
+    /// frame <paramref name="mark"/>, waiting up to a second for it.
+    /// </summary>
+    /// <returns>The <see cref="Stopwatch"/> timestamp of its send, 0 when none came.</returns>
+    private static long FinSentAt(ScriptedTcpPeer peer, int mark, int peerPort)
     {
         long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
         while (Stopwatch.GetTimestamp() < deadline)
@@ -3415,14 +3574,14 @@ public class Kernel : Sys.Kernel
             {
                 if (sent.Segment._fin && sent.Segment.DestinationPort == peerPort)
                 {
-                    return true;
+                    return sent.Time;
                 }
             }
 
             Thread.Sleep(1);
         }
 
-        return false;
+        return 0;
     }
 
     /// <summary>
