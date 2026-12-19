@@ -111,7 +111,7 @@ public class Kernel : Sys.Kernel
 
     // How the thread of TCP_AcceptAbortedByClose left Accept, 0 while it has
     // not.
-    private const int AcceptAborted = 1;
+    private const int AcceptInterrupted = 1;
     private const int AcceptFailedOtherwise = 2;
     private const int AcceptReturned = 3;
     private static int s_acceptOutcome;
@@ -2783,8 +2783,8 @@ public class Kernel : Sys.Kernel
             AcceptReturned => "a connection",
             _ => "another exception",
         };
-        Assert.True(outcome == AcceptAborted,
-            "Closing the listening socket should end the Accept another thread blocks in with OperationAborted, got " + how);
+        Assert.True(outcome == AcceptInterrupted,
+            "Closing the listening socket should end the Accept another thread blocks in with Interrupted, got " + how);
     }
 
     /// <summary>Accepts on <paramref name="listener"/>, and records how the call ended in <see cref="s_acceptOutcome"/>.</summary>
@@ -2798,7 +2798,7 @@ public class Kernel : Sys.Kernel
         catch (Exception ex)
         {
             Volatile.Write(ref s_acceptOutcome,
-                ex is SocketException { SocketErrorCode: SocketError.OperationAborted } ? AcceptAborted : AcceptFailedOtherwise);
+                ex is SocketException { SocketErrorCode: SocketError.Interrupted } ? AcceptInterrupted : AcceptFailedOtherwise);
         }
     }
 
