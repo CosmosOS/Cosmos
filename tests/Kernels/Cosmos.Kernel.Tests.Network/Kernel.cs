@@ -14,6 +14,7 @@ using Cosmos.Kernel.System.Timers;
 using Cosmos.TestRunner.Framework;
 using CosmosEndPoint = Cosmos.Kernel.System.Network.EndPoint;
 using CosmosUdpClient = Cosmos.Kernel.System.Network.UdpClient;
+using DotNetAddressFamily = System.Net.Sockets.AddressFamily;
 using DotNetDns = System.Net.Dns;
 using DotNetTcpClient = System.Net.Sockets.TcpClient;
 using DotNetTcpListener = System.Net.Sockets.TcpListener;
@@ -69,6 +70,47 @@ public class Kernel : Sys.Kernel
     private const ushort ScriptedListenPort = 6001;
     private const ushort ScriptedPeerPort = 40001;
 
+    // The scripted cells over a socket: each listens on a port of its own
+    // and its peer connects from one, so a connection a cell leaves closing
+    // never meets the next cell's.
+    private const ushort RetransmitListenPort = 6002;
+    private const ushort RetransmitPeerPort = 40002;
+    private const ushort FastRetransmitListenPort = 6003;
+    private const ushort FastRetransmitPeerPort = 40003;
+    private const ushort WindowListenPort = 6004;
+    private const ushort WindowPeerPort = 40004;
+    private const ushort SegmentSizeListenPort = 6005;
+    private const ushort SegmentSizePeerPort = 40005;
+    private const ushort TimeWaitListenPort = 6006;
+    private const ushort TimeWaitPeerPort = 40006;
+    private const ushort TimeWaitReopenListenPort = 6009;
+    private const ushort TimeWaitReopenPeerPort = 40009;
+
+    // What the scripted peer of a socket offers in its handshake unless a
+    // cell tests either: Linux's first window, and the segment size of a
+    // 1500 byte Ethernet frame.
+    private const ushort ScriptedPeerWindow = 64240;
+    private const ushort ScriptedPeerSegmentSize = 1460;
+
+    // The scripted cell of a listener that gets a stray acknowledgment.
+    private const ushort StrayAckListenPort = 6007;
+    private const ushort StrayAckPeerPort = 40007;
+
+    // The scripted cell of a listener that gets a stray FIN|ACK.
+    private const ushort StrayFinListenPort = 6008;
+    private const ushort StrayFinPeerPort = 40008;
+
+    // The lowest retransmission timeout, and how much earlier a first copy
+    // may reach the device than the timeout says: the original leaves the
+    // queue after the timer is armed.
+    private const int MinimumRetransmitMilliseconds = 200;
+    private const int RetransmitSlackMilliseconds = 20;
+
+    // How long TCP_RetransmitsLostSegment waits for two copies of a segment
+    // nobody acknowledges: the timeout, 600 ms after the scripted handshake,
+    // then twice that.
+    private const int TcpRetransmitWaitMilliseconds = 4000;
+
     // The host request TCP_ServerAccept sends once its listener is up: the
     // engine's TcpTestServer then connects to TcpServerPort and runs the echo
     // exchange. Port 5558 is a QEMU hostfwd, so a connect the engine made on
@@ -109,7 +151,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 35);
+        TR.Start("Network Tests", expectedTests: 45);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -150,11 +192,26 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_HandshakeAnnouncesMss", TestTCPHandshakeAnnouncesMss);
         TR.Run("TCP_PeerFinWaitsForClose", TestTCPPeerFinWaitsForClose);
         TR.Run("TCP_FinAfterGapNotTaken", TestTCPFinAfterGapNotTaken);
+        TR.Run("TCP_FinWithoutAckDropped", TestTCPFinWithoutAckDropped);
         TR.Run("TCP_ResetEndsPassiveClose", TestTCPResetEndsPassiveClose);
         TR.Run("TCP_LastAckWaitsForFinAck", TestTCPLastAckWaitsForFinAck);
         TR.Run("TCP_ClientPeerClosesFirst", TestTCPClientPeerClosesFirst);
         TR.Run("TCP_ServerHalfClose", TestTCPServerHalfClose);
         TR.Run("TCP_ConnectRefused", TestTCPConnectRefused);
+
+        // TCP reliability against a scripted peer, connected to a socket in
+        // all but the last three: retransmission, the peer's window and
+        // segment size, TIME_WAIT, a frame the driver refuses, and stray
+        // segments on a listening port
+        TR.Run("TCP_RetransmitsLostSegment", TestTCPRetransmitsLostSegment);
+        TR.Run("TCP_FastRetransmit", TestTCPFastRetransmit);
+        TR.Run("TCP_RespectsPeerWindow", TestTCPRespectsPeerWindow);
+        TR.Run("TCP_SegmentsAtPeerMss", TestTCPSegmentsAtPeerMss);
+        TR.Run("TCP_TimeWaitAcksRepeatedFin", TestTCPTimeWaitAcksRepeatedFin);
+        TR.Run("TCP_TimeWaitReopenStartsPastOldSequence", TestTCPTimeWaitReopenStartsPastOldSequence);
+        TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
+        TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
+        TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -1451,27 +1508,22 @@ public class Kernel : Sys.Kernel
 
     /// <summary>
     /// Sends <paramref name="answer"/>, then our FIN, from a connection in
-    /// CLOSE_WAIT, as the socket plug's SendTcp and CloseTcp send them: the
-    /// data segment built from the TCB and queued under the stack's lock,
-    /// and the move to LAST_ACK made under the same lock before the FIN|ACK
-    /// leaves.
+    /// CLOSE_WAIT, as the socket plug's Send and Close do: the bytes go
+    /// through the send buffer, and the FIN leaves behind them.
     /// </summary>
     /// <returns>The sequence number that follows the answer, before our FIN.</returns>
     private static uint AnswerAndClose(TcpConnection connection, byte[] answer)
     {
-        uint afterAnswer;
+        uint start;
         using (NetworkStackLock.Enter())
         {
-            TcpPacket data = new(connection.LocalEndPoint.Address, connection.RemoteEndPoint.Address, connection.LocalEndPoint.Port, connection.RemoteEndPoint.Port,
-                connection.TCB.SndNxt, connection.TCB.RcvNxt, 20, (byte)(TcpFlags.PSH | TcpFlags.ACK), (ushort)connection.TCB.RcvWnd, 0, answer);
-            data.Network.Enqueue();
-            connection.TCB.SndNxt += (uint)answer.Length;
-            afterAnswer = connection.TCB.SndNxt;
-            connection.Status = Status.LAST_ACK;
+            start = connection.TCB.SndNxt;
         }
 
-        connection.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
-        return afterAnswer;
+        int queued = connection.QueueSend(answer);
+        Assert.True(queued == answer.Length, "The send buffer should take the whole answer, took " + queued);
+        connection.BeginClose();
+        return start + (uint)answer.Length;
     }
 
     /// <summary>
@@ -1630,6 +1682,42 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    private static void TestTCPFinWithoutAckDropped()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            peer.Send(TcpFlags.SYN);
+            peer.Send(TcpFlags.ACK);
+            TcpConnection connection = peer.Connection;
+            uint expected = peer.NextSequence;
+
+            // A synchronized connection drops a segment without the ACK
+            // flag (RFC 9293, section 3.10.7.4): a bare FIN neither ends the
+            // peer's stream nor gets an answer.
+            List<TcpPacket> answers = peer.SendAt(TcpFlags.FIN, expected, 0);
+            Assert.True(connection.Status == Status.ESTABLISHED, "A FIN without the ACK flag should be dropped, status " + TcpConnection.Table[(int)connection.Status]);
+            Assert.True(connection.TCB.RcvNxt == expected, "A FIN without the ACK flag should not move RcvNxt from " + expected + ", got " + connection.TCB.RcvNxt);
+            Assert.True(answers.Count == 0, "A FIN without the ACK flag should get nothing back, got " + DescribeSegments(answers));
+
+            // The same FIN with the flag ends the peer's stream.
+            peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            Assert.True(connection.Status == Status.CLOSE_WAIT, "A FIN with the ACK flag should move the connection to CLOSE_WAIT, status " + TcpConnection.Table[(int)connection.Status]);
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
     private static void TestTCPResetEndsPassiveClose()
     {
         RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
@@ -1691,7 +1779,8 @@ public class Kernel : Sys.Kernel
             Assert.True(connection.Status == Status.CLOSE_WAIT, "The peer's FIN should move the connection to CLOSE_WAIT, status " + TcpConnection.Table[(int)connection.Status]);
 
             uint afterAnswer = AnswerAndClose(connection, Encoding.ASCII.GetBytes("ANSWER"));
-            uint afterFin = connection.TCB.SndNxt;
+            uint afterFin = afterAnswer + 1;
+            Assert.True(connection.TCB.SndNxt == afterFin, "The answer and our FIN should be out, SndNxt " + connection.TCB.SndNxt + " where " + afterFin + " was expected");
 
             // The peer acknowledges the answer, not yet our FIN: the
             // connection takes the acknowledgment and keeps waiting.
@@ -1876,19 +1965,533 @@ public class Kernel : Sys.Kernel
             Assert.Fail("Connect to a closed port threw " + ex.GetType().Name + ": " + ex.Message);
         }
 
-        if (tcpClient.Client?.LocalEndPoint is not IPEndPoint local || tcpClient.Client.RemoteEndPoint is not IPEndPoint remote)
-        {
-            Assert.Fail("The socket should keep its end points after a failed Connect");
-            tcpClient.Close();
-            return;
-        }
-
-        string status = ConnectionStatus(local, remote);
+        // A failed Connect takes the connection out of the stack's table and
+        // forgets the socket's end points; one that returned still has them.
+        string status = tcpClient.Client?.LocalEndPoint is IPEndPoint local && tcpClient.Client.RemoteEndPoint is IPEndPoint remote
+            ? ConnectionStatus(local, remote)
+            : "forgotten";
         tcpClient.Close();
 
         Assert.True(error == (int)SocketError.ConnectionRefused,
             "Connect to a closed port should throw SocketException " + (int)SocketError.ConnectionRefused + " (ConnectionRefused), got " + error + " with the connection " + status);
-        Assert.True(FindConnection(local, remote) is null, "The refused connection should leave the stack once the socket closes");
+        Assert.True(status == "forgotten", "A refused Connect should leave the stack's table and forget the socket's end points, the connection is " + status);
+    }
+
+    // ==================== TCP reliability ====================
+
+    /// <summary>
+    /// Registers the second adapter, opens a socket listening on
+    /// <paramref name="port"/>, and has a scripted peer on the adapter's
+    /// network connect to it from <paramref name="peerPort"/>, its handshake
+    /// offering <paramref name="window"/> and announcing
+    /// <paramref name="maximumSegmentSize"/>.
+    /// </summary>
+    /// <returns>The peer, the listening socket and the accepted one, or <see langword="null"/> once the cell failed.</returns>
+    private static (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? AcceptScriptedPeer(RecordingNetworkDevice device,
+        ushort port, ushort peerPort, ushort window, ushort maximumSegmentSize)
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        if (!RegisterSecondAdapter(device).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return null;
+        }
+
+        ScriptedTcpPeer peer = new(device, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), port, peerPort, 9000, listen: false);
+        Socket listener = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Any, port));
+        listener.Listen(1);
+
+        peer.Send(TcpFlags.SYN, window: window, maximumSegmentSize: maximumSegmentSize);
+        peer.Send(TcpFlags.ACK, window: window);
+        if (!listener.Poll(2_000_000, SelectMode.SelectRead))
+        {
+            Assert.Fail("The listening socket should have a connection to accept once the handshake ended");
+            listener.Close();
+            peer.Remove();
+            return null;
+        }
+
+        return (peer, listener, listener.Accept());
+    }
+
+    /// <summary>
+    /// Closes the sockets of <see cref="AcceptScriptedPeer"/> without waiting
+    /// for the peer, takes the connections out of the stack's table and the
+    /// second adapter out of the manager.
+    /// </summary>
+    private static void CloseScriptedPeer((ScriptedTcpPeer Peer, Socket Listener, Socket Accepted) scripted, RecordingNetworkDevice device)
+    {
+        scripted.Accepted.Close(0);
+        scripted.Listener.Close();
+        scripted.Peer.Remove();
+        UnregisterSecondAdapter(device);
+    }
+
+    /// <summary>The segments carrying data the second adapter sent from frame <paramref name="mark"/> on.</summary>
+    private static List<(TcpPacket Segment, long Time)> DataSegmentsSince(ScriptedTcpPeer peer, int mark)
+    {
+        List<(TcpPacket Segment, long Time)> segments = [];
+        foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+        {
+            if (sent.Segment.TcpDataLength > 0)
+            {
+                segments.Add(sent);
+            }
+        }
+
+        return segments;
+    }
+
+    /// <summary>
+    /// Waits until the second adapter sent <paramref name="count"/> segments
+    /// carrying data from frame <paramref name="mark"/> on, at most
+    /// <paramref name="timeoutMilliseconds"/>.
+    /// </summary>
+    /// <returns>The segments seen by then.</returns>
+    private static List<(TcpPacket Segment, long Time)> WaitForDataSegments(ScriptedTcpPeer peer, int mark, int count, int timeoutMilliseconds)
+    {
+        long deadline = Stopwatch.GetTimestamp() + (timeoutMilliseconds * Stopwatch.Frequency / 1000);
+        List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(peer, mark);
+        while (segments.Count < count && Stopwatch.GetTimestamp() < deadline)
+        {
+            TimerManager.Wait(50);
+            segments = DataSegmentsSince(peer, mark);
+        }
+
+        return segments;
+    }
+
+    private static int Milliseconds(long ticks)
+    {
+        return (int)(ticks * 1000 / Stopwatch.Frequency);
+    }
+
+    private static int DataBytes(List<(TcpPacket Segment, long Time)> segments)
+    {
+        int bytes = 0;
+        foreach ((TcpPacket Segment, long Time) sent in segments)
+        {
+            bytes += sent.Segment.TcpDataLength;
+        }
+
+        return bytes;
+    }
+
+    private static void TestTCPRetransmitsLostSegment()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, RetransmitListenPort, RetransmitPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = Encoding.ASCII.GetBytes("RETRANSMIT_ME");
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(data);
+
+            // The peer acknowledges nothing: the segment leaves again once
+            // the retransmission timeout expires, and again after twice as
+            // long.
+            List<(TcpPacket Segment, long Time)> copies = WaitForDataSegments(scripted.Peer, mark, 3, TcpRetransmitWaitMilliseconds);
+            Assert.True(copies.Count >= 3, "An unacknowledged segment should be sent again twice within " + TcpRetransmitWaitMilliseconds + " ms, seen " + copies.Count + " copies");
+            if (copies.Count >= 3)
+            {
+                for (int i = 1; i < copies.Count; i++)
+                {
+                    Assert.True(copies[i].Segment.SequenceNumber == copies[0].Segment.SequenceNumber && copies[i].Segment.TcpDataLength == data.Length,
+                        "Each copy should carry the same bytes at the same sequence number");
+                }
+
+                int firstWait = Milliseconds(copies[1].Time - copies[0].Time);
+                int secondWait = Milliseconds(copies[2].Time - copies[1].Time);
+                Assert.True(firstWait >= MinimumRetransmitMilliseconds - RetransmitSlackMilliseconds,
+                    "The first copy should wait for the retransmission timeout, " + MinimumRetransmitMilliseconds + " ms at least, waited " + firstWait + " ms");
+                Assert.True(secondWait * 2 > firstWait * 3, "The timeout should double after each copy, waited " + firstWait + " then " + secondWait + " ms");
+            }
+
+            // Once acknowledged, the segment does not leave again.
+            scripted.Peer.Send(TcpFlags.ACK, settleMilliseconds: 0);
+            int acknowledged = scripted.Peer.Mark;
+            TimerManager.Wait(1500);
+            int later = DataSegmentsSince(scripted.Peer, acknowledged).Count;
+            Assert.True(later == 0, "An acknowledged segment should not be sent again, seen " + later + " copies");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPFastRetransmit()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FastRetransmitListenPort, FastRetransmitPeerPort, ScriptedPeerWindow, 500);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = new byte[2000];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)i;
+            }
+
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(data);
+            List<(TcpPacket Segment, long Time)> sent = WaitForDataSegments(scripted.Peer, mark, 2, 500);
+            Assert.True(sent.Count >= 2, "2000 bytes should leave in several segments, seen " + sent.Count);
+            if (sent.Count < 2)
+            {
+                return;
+            }
+
+            // The peer got the later segments and not the first: each one
+            // it receives is acknowledged at the first's sequence number. The
+            // third such duplicate sends the first again at once, long
+            // before the retransmission timeout. Each gets 50 ms for its
+            // answer to reach the device, well within that timeout.
+            uint first = sent[0].Segment.SequenceNumber;
+            List<TcpPacket> afterOne = scripted.Peer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+            List<TcpPacket> afterTwo = scripted.Peer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+            List<TcpPacket> afterThree = scripted.Peer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+
+            Assert.True(CountAt(afterOne, first) + CountAt(afterTwo, first) == 0, "One or two duplicate acknowledgments should not send the segment again");
+            Assert.True(CountAt(afterThree, first) == 1, "The third duplicate acknowledgment should send the first segment again, seen " + CountAt(afterThree, first));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    /// <summary>How many of <paramref name="segments"/> carry data from sequence number <paramref name="at"/>.</summary>
+    private static int CountAt(List<TcpPacket> segments, uint at)
+    {
+        int count = 0;
+        foreach (TcpPacket segment in segments)
+        {
+            if (segment.TcpDataLength > 0 && segment.SequenceNumber == at)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static void TestTCPRespectsPeerWindow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, WindowListenPort, WindowPeerPort, 1000, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = new byte[3000];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)(i * 7);
+            }
+
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(data);
+            TimerManager.Wait(100);
+            List<(TcpPacket Segment, long Time)> first = DataSegmentsSince(scripted.Peer, mark);
+            Assert.True(DataBytes(first) == 1000, "Before any acknowledgment, what leaves should fit the peer's 1000 byte window, sent " + DataBytes(first));
+
+            // The peer takes them and offers the same window again.
+            int taken = scripted.Peer.Mark;
+            scripted.Peer.Send(TcpFlags.ACK, window: 1000, settleMilliseconds: 100);
+            List<(TcpPacket Segment, long Time)> next = DataSegmentsSince(scripted.Peer, taken);
+            Assert.True(DataBytes(next) == 1000, "An acknowledgment opening 1000 bytes should let 1000 more leave, sent " + DataBytes(next));
+
+            // The peer's window closes: nothing leaves but probes, which the
+            // timer sends to learn when it opens. A probe repeats the last
+            // byte the peer acknowledged, which it answers with its window.
+            int closed = scripted.Peer.Mark;
+            scripted.Peer.Send(TcpFlags.ACK, window: 0, settleMilliseconds: 0);
+            TimerManager.Wait(1500);
+            List<(TcpPacket Segment, long Time)> whileClosed = scripted.Peer.SegmentsSince(closed);
+            Assert.True(DataBytes(whileClosed) == 0, "No data should leave while the peer's window is closed, sent " + DataBytes(whileClosed));
+            uint probeSequence = first.Count > 0 ? first[0].Segment.SequenceNumber + 1999 : 0;
+            int probes = 0;
+            foreach ((TcpPacket Segment, long Time) sent in whileClosed)
+            {
+                if (sent.Segment.TcpDataLength == 0 && sent.Segment.SequenceNumber == probeSequence)
+                {
+                    probes++;
+                }
+            }
+
+            Assert.True(probes >= 1, "A closed window should be probed within 1500 ms, at the last acknowledged byte");
+
+            // The window opens again: the last 1000 bytes leave.
+            int reopened = scripted.Peer.Mark;
+            scripted.Peer.Send(TcpFlags.ACK, window: 4000);
+            List<(TcpPacket Segment, long Time)> rest = DataSegmentsSince(scripted.Peer, reopened);
+            Assert.True(DataBytes(rest) == 1000, "The window opening should let the last 1000 bytes leave, sent " + DataBytes(rest));
+
+            List<(TcpPacket Segment, long Time)> all = DataSegmentsSince(scripted.Peer, mark);
+            byte[] received = new byte[data.Length];
+            int filled = 0;
+            uint start = all.Count > 0 ? all[0].Segment.SequenceNumber : 0;
+            foreach ((TcpPacket Segment, long Time) segment in all)
+            {
+                int offset = (int)(segment.Segment.SequenceNumber - start);
+                byte[] payload = segment.Segment.TcpData;
+                if (offset >= 0 && offset + payload.Length <= received.Length)
+                {
+                    payload.CopyTo(received, offset);
+                    filled = Math.Max(filled, offset + payload.Length);
+                }
+            }
+
+            Assert.True(filled == data.Length && received.AsSpan().SequenceEqual(data), "The peer should get the 3000 bytes in order");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPSegmentsAtPeerMss()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, SegmentSizeListenPort, SegmentSizePeerPort, ScriptedPeerWindow, 1000);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(new byte[2500]);
+            List<(TcpPacket Segment, long Time)> sent = WaitForDataSegments(scripted.Peer, mark, 3, 500);
+
+            // The peer announced 1000 bytes: two full segments and the rest,
+            // where 536 byte segments took five.
+            StringBuilder sizes = new();
+            foreach ((TcpPacket Segment, long Time) segment in sent)
+            {
+                sizes.Append(segment.Segment.TcpDataLength).Append(' ');
+            }
+
+            Assert.True(sent.Count == 3 && sent[0].Segment.TcpDataLength == 1000 && sent[1].Segment.TcpDataLength == 1000 && sent[2].Segment.TcpDataLength == 500,
+                "2500 bytes to a peer announcing 1000 should leave as 1000, 1000 and 500, left as " + sizes.ToString().TrimEnd());
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPTimeWaitAcksRepeatedFin()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, TimeWaitListenPort, TimeWaitPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // This end closes first, without waiting for the peer.
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Close(0);
+            bool finSent = false;
+            foreach ((TcpPacket Segment, long Time) sent in scripted.Peer.SegmentsSince(mark))
+            {
+                finSent |= sent.Segment._fin;
+            }
+
+            Assert.True(finSent, "Closing the socket should send a FIN");
+
+            // The peer acknowledges it and closes its side: the connection
+            // acknowledges the peer's FIN and waits in TIME_WAIT.
+            uint peerFin = scripted.Peer.NextSequence;
+            List<TcpPacket> answers = scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            Assert.True(answers.Count == 1 && answers[0].AckNumber == peerFin + 1, "The peer's FIN should be acknowledged once, got " + answers.Count + " segments");
+
+            TcpConnection? connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.TIME_WAIT,
+                "The connection should wait in TIME_WAIT, status " + (connection is null ? "none" : TcpConnection.Table[(int)connection.Status]));
+
+            // The acknowledgment was lost and the peer sends its FIN again:
+            // TIME_WAIT is there to acknowledge it again.
+            List<TcpPacket> again = scripted.Peer.Repeat();
+            Assert.True(again.Count == 1 && again[0]._ack && again[0].AckNumber == peerFin + 1,
+                "A FIN sent again should be acknowledged again, got " + again.Count + " segments");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPTimeWaitReopenStartsPastOldSequence()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, TimeWaitReopenListenPort, TimeWaitReopenPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // This end sends 3000 bytes, which take its sequence numbers past
+            // the next initial one the stack hands out, then closes first and
+            // waits in TIME_WAIT.
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(new byte[3000]);
+            WaitForDataSegments(scripted.Peer, mark, 3, 500);
+            scripted.Peer.Send(TcpFlags.ACK);
+            scripted.Accepted.Close(0);
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+
+            TcpConnection? old = scripted.Peer.Find();
+            Assert.True(old?.Status == Status.TIME_WAIT,
+                "The connection should wait in TIME_WAIT, status " + (old is null ? "none" : TcpConnection.Table[(int)old.Status]));
+            if (old is null)
+            {
+                return;
+            }
+
+            uint oldEnd;
+            using (NetworkStackLock.Enter())
+            {
+                oldEnd = old.TCB.SndNxt;
+            }
+
+            // The peer connects again from the same port, past the old
+            // connection's numbers: the SYN ends TIME_WAIT, and the new
+            // connection's numbers start past the old one's, so a late
+            // segment of the old connection falls outside it (RFC 1122,
+            // section 4.2.2.13).
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.SYN, scripted.Peer.NextSequence + 100_000, 0);
+            TcpPacket? synAck = null;
+            foreach (TcpPacket answer in answers)
+            {
+                if (answer._syn && answer._ack)
+                {
+                    synAck = answer;
+                }
+            }
+
+            Assert.True(synAck is not null, "A SYN past TIME_WAIT's numbers should open a new connection, got " + DescribeSegments(answers));
+            if (synAck is not null)
+            {
+                Assert.True((int)(synAck.SequenceNumber - oldEnd) > 0,
+                    "The new connection should start after the old one's last number, " + oldEnd + ", started at " + synAck.SequenceNumber);
+            }
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPRefusedFrameSentAgain()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        ScriptedTcpPeer? peer = StartScriptedPeer(second);
+        if (peer is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The driver's transmit ring is full for one frame: the SYN|ACK
+            // stays queued and is handed to the device again.
+            second.RefuseNext = 1;
+            List<TcpPacket> answers = peer.Send(TcpFlags.SYN);
+            Assert.True(second.Refused == 1, "The device should have refused one frame, refused " + second.Refused);
+            Assert.True(answers.Count == 1 && answers[0].FlagBits == (byte)(TcpFlags.SYN | TcpFlags.ACK),
+                "The refused SYN|ACK should reach the device on a later try, got " + answers.Count + " segments");
+        }
+        finally
+        {
+            second.RefuseNext = 0;
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPListenerResetsStrayAck()
+    {
+        CheckListenerResetsStray(TcpFlags.ACK, StrayAckListenPort, StrayAckPeerPort, "acknowledgment");
+    }
+
+    private static void TestTCPListenerResetsStrayFinAck()
+    {
+        // The peer sends its FIN again, its acknowledgment lost, after the
+        // connection left the table (TIME_WAIT ended early, or this end gave
+        // up). It acknowledges something too, so it gets the same reset, and
+        // the peer drops its side instead of sending the FIN until it gives
+        // up in turn.
+        CheckListenerResetsStray(TcpFlags.FIN | TcpFlags.ACK, StrayFinListenPort, StrayFinPeerPort, "FIN|ACK");
+    }
+
+    /// <summary>
+    /// Sends a late segment of a connection that ended, with
+    /// <paramref name="flags"/>, to the listener of <paramref name="listenPort"/>:
+    /// it gets one reset at the number it acknowledged, and the listener
+    /// keeps listening for the next client.
+    /// </summary>
+    private static void CheckListenerResetsStray(TcpFlags flags, ushort listenPort, ushort peerPort, string segmentName)
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer peer = new(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), listenPort, peerPort, 7000);
+        try
+        {
+            const uint acknowledged = 123456;
+            List<TcpPacket> answers = peer.Send(flags, acknowledgment: acknowledged);
+            Assert.True(answers.Count == 1 && answers[0]._rst && answers[0].SequenceNumber == acknowledged,
+                "A stray " + segmentName + " should get one reset at the number it acknowledged, got " + answers.Count + " segments");
+            Assert.True(peer.Connection.Status == Status.LISTEN,
+                "The listener should keep listening, status " + TcpConnection.Table[(int)peer.Connection.Status]);
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
     }
 
     /// <summary>

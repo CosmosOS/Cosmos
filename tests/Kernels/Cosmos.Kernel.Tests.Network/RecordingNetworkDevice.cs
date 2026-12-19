@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network;
 
@@ -24,11 +25,40 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
 
     public PacketReceivedHandler? OnPacketReceived { get; set; }
 
-    /// <summary>How many frames the stack handed to <see cref="Send"/>.</summary>
-    public int FramesSent => Frames.Count;
+    /// <summary>
+    /// How many frames the stack handed to <see cref="Send"/>, read under the
+    /// stack's lock, which every send holds.
+    /// </summary>
+    public int FramesSent
+    {
+        get
+        {
+            using (NetworkStackLock.Enter())
+            {
+                return Frames.Count;
+            }
+        }
+    }
 
-    /// <summary>A copy of each frame the stack handed to <see cref="Send"/>, in order.</summary>
+    /// <summary>
+    /// A copy of each frame the stack handed to <see cref="Send"/>, in order.
+    /// The stack sends under its lock, from the cell's thread or from the TCP
+    /// timers' thread: a cell that may race the timers reads through
+    /// <see cref="FramesSince"/>.
+    /// </summary>
     public List<byte[]> Frames { get; } = [];
+
+    /// <summary>When each frame of <see cref="Frames"/> was sent, a <see cref="Stopwatch"/> timestamp.</summary>
+    private readonly List<long> _times = [];
+
+    /// <summary>
+    /// How many of the next frames to refuse, as a driver whose transmit ring
+    /// is full does: <see cref="Send"/> returns false and keeps no copy.
+    /// </summary>
+    public int RefuseNext { get; set; }
+
+    /// <summary>How many frames <see cref="Send"/> refused.</summary>
+    public int Refused { get; private set; }
 
     public RecordingNetworkDevice(string name, MacAddress mac)
     {
@@ -50,7 +80,33 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
 
     public bool Send(byte[] data, int length)
     {
+        if (RefuseNext > 0)
+        {
+            RefuseNext--;
+            Refused++;
+            return false;
+        }
+
         Frames.Add(data.AsSpan(0, length).ToArray());
+        _times.Add(Stopwatch.GetTimestamp());
         return true;
+    }
+
+    /// <summary>
+    /// The frames sent from index <paramref name="start"/> on, with their
+    /// timestamps, copied under the stack's lock, which every send holds.
+    /// </summary>
+    public List<(byte[] Frame, long Time)> FramesSince(int start)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            List<(byte[] Frame, long Time)> frames = [];
+            for (int i = start; i < Frames.Count; i++)
+            {
+                frames.Add((Frames[i], _times[i]));
+            }
+
+            return frames;
+        }
     }
 }

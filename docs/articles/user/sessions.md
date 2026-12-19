@@ -144,7 +144,6 @@ With plain QEMU, the forward is an option of the user-mode NIC: `-nic user,model
 
 - There is no login: a Telnet client gets a shell as soon as it connects.
 - There is no SSH yet. Telnet is a first transport over the same sessions; SSH needs a key exchange, a cipher and a random source the kernel does not have.
-- The TCP stack does not retransmit. On QEMU's user network nothing is lost, but on a real network a lost segment stalls the session.
 - A session's screen lives on the display's canvas, so a kernel without a display has no sessions, remote ones included.
 - Ctrl+C reaches the session as a key; nothing interrupts a running command.
 

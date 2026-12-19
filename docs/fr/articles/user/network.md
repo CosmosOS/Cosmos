@@ -1,5 +1,5 @@
 ---
-source_hash: 0800229b52009e4e4150fb322e5a0fe66f2aeaa7
+source_hash: 8962dcbde1492dd4f4732f3bc9094f9afe8f218e
 ---
 <a id="network"></a>
 
@@ -261,7 +261,11 @@ tcpClient.Close();
 
 `Read` attend les données comme dans .NET : il rend la main dès que des octets sont arrivés, et ne renvoie 0 qu'une fois que le pair a fermé la connexion, si bien que la boucle sur `DataAvailable` est facultative. Définissez `ReadTimeout` (le `ReceiveTimeout` du socket) pour borner l'attente, au-delà de laquelle `Read` lève une `IOException`.
 
+`Write` rend la main dès que les octets sont dans le tampon d'envoi de la connexion, et non quand le serveur les a reçus. Ce tampon contient 32 Kio : la connexion y puise aussi vite que le serveur dit pouvoir accepter les octets, et renvoie tout ce que le réseau perd. Quand le tampon est plein, `Write` attend que le serveur fasse de la place. Un serveur qui cesse de lire le garde plein aussi longtemps qu'il le veut sans que la connexion échoue : définissez donc `WriteTimeout` (le `SendTimeout` du socket) pour borner l'appel entier, au-delà duquel `Write` lève une `IOException`. Les octets déjà mis en file partent quand même. `Close` garde lui aussi ce que le tampon contient encore : les octets partent avant la fin de la connexion, et `Close` attend jusqu'à 5 secondes que le serveur en accuse réception, puis laisse le reste à la pile.
+
 `Connect` lève une `SocketException` quand le serveur refuse la connexion (`SocketError.ConnectionRefused`) ou ne répond pas dans les 5 secondes (`SocketError.TimedOut`). Un serveur qui envoie sa réponse et ferme aussitôt, comme le fait un serveur HTTP qui répond à `Connection: close`, se lit de la même façon : `Read` renvoie ce qu'il a envoyé, puis 0. Fermez ensuite le client, car la connexion ne prend fin que lorsque votre côté ferme aussi.
+
+Une fois connectée, la connexion échoue quand le serveur la réinitialise, ou cesse d'accuser réception des octets que vous avez écrits pendant une centaine de secondes sur un réseau local (davantage sur un lien lent). Dès lors `Write` lève une `IOException`, et `Read` renvoie ce qui était déjà arrivé, puis en lève une aussi. Une connexion qui n'a rien à envoyer ne remarque pas qu'un serveur a disparu : définissez `ReadTimeout` pour borner un `Read` qui l'attend. Une boucle sur `DataAvailable` comme celle ci-dessus ne se termine jamais sur une connexion qui a échoué, puisque plus rien n'arrive : appelez `Read` pour apprendre l'échec.
 
 <!-- screenshot: la console affiche l'écho TCP renvoyé par l'hôte -->
 ![Client TCP](images/network-tcp-client.png)
@@ -302,7 +306,7 @@ client.Close();
 listener.Stop();
 ```
 
-Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`.
+Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`. Le flux d'un client accepté attend et échoue comme celui d'un client ([Client TCP](#tcp-client)), les rôles des deux bouts étant inversés.
 
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte.
 
@@ -579,6 +583,8 @@ Le contrat que les types de paquets implémentent réellement :
 - Plusieurs cartes réseau sont enregistrées et configurées, et les paquets sortants sont routés en comparant l'adresse source à la configuration de chaque interface, si bien que `NetworkManager.Primary` ne décide que de la destination des fonctions d'aide non routées (`NetworkManager.Send`, le `IPConfig.Enable` sans handle).
 - Une interface que le kit de pilotes retire quitte la table du gestionnaire, mais sa configuration IP n'est pas supprimée et les handles `NetworkAdapter` restent positionnels, si bien qu'un handle obtenu avant le retrait peut désigner le périphérique qui a pris sa place.
 - Sur les `UdpClient` et `IcmpClient` de Cosmos, `Close()` et `Dispose()` ne sont pas la même porte. `Close()` arrête la remise au client, et un `IcmpClient` se rouvre avec un nouveau `Connect()` ; `Dispose()` (y compris celui qu'exécute un bloc `using`) met le client hors service définitivement, et tous les autres membres lèvent ensuite `ObjectDisposedException`.
+- TCP n'a pas de contrôle de congestion et ne garde aucun segment arrivé dans le désordre. Une connexion envoie autant que le pair dit pouvoir en accueillir, quelle que soit la lenteur du lien entre eux, et jette un segment qui arrive après un trou, ainsi que tous ceux qui le suivent, pour que le pair les renvoie : chaque segment qu'un lien instable perd coûte donc au transfert un aller-retour ou plus.
+- Un port en écoute prend une connexion à la fois, quel que soit le backlog passé à `Start` : entre l'arrivée de la demande de connexion d'un client (son SYN) et le moment où `AcceptTcpClient` rend ce client, la demande de tout autre client reste sans réponse, et sa pile la renvoie quelques secondes plus tard. Un client dont le handshake n'aboutit jamais prive les autres du port pendant environ une minute.
 
 <a id="how-it-works"></a>
 

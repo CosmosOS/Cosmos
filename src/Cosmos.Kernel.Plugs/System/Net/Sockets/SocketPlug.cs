@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -174,9 +175,8 @@ public static class SocketPlug
     }
 
     // The timeouts are .NET's SO_RCVTIMEO and SO_SNDTIMEO: 0 for none, and
-    // -1 is taken for 0. ReceiveTimeout bounds a TCP receive; SendTimeout is
-    // kept for reading back only, as a send waits for nothing longer than
-    // the acknowledgement of each segment.
+    // -1 is taken for 0. ReceiveTimeout bounds a TCP receive, SendTimeout a
+    // TCP send's wait for room in the connection's send buffer.
     [PlugMember("get_ReceiveTimeout")]
     public static int get_ReceiveTimeout(Socket aThis)
     {
@@ -219,6 +219,7 @@ public static class SocketPlug
             }
 
             int slice = timeoutMs < 0 ? WaitSliceMs : Math.Min(WaitSliceMs, timeoutMs - waited);
+            TcpConnection.PollTimers();
             TimerManager.Wait((uint)slice);
             waited += slice;
         }
@@ -246,11 +247,12 @@ public static class SocketPlug
                     // A listener is readable once a connection waits to be
                     // accepted, a connected socket once a read would not
                     // block: data waits, or the peer closed its side and
-                    // the read returns 0.
+                    // the read returns 0. A socket is writable while its
+                    // send buffer has room.
                     SelectMode.SelectRead => s_listeningSockets.Contains(id)
                         ? HasPendingConnection(sm)
                         : sm.DataLength > 0 || HasPeerClosed(sm),
-                    SelectMode.SelectWrite => sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT,
+                    SelectMode.SelectWrite => (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT) && sm.SendSpace > 0,
                     _ => false,
                 };
             }
@@ -463,7 +465,7 @@ public static class SocketPlug
         sm.TCB.IRS = 0;
 
         // Set status BEFORE sending packet to avoid race condition
-        // (SendEmptyPacket calls NetworkStack.Update which can process incoming packets)
+        // (the kit worker may deliver the SYN|ACK as soon as the SYN leaves)
         sm.Status = Status.SYN_SENT;
         sm.SendEmptyPacket(TcpFlags.SYN);
 
@@ -473,14 +475,30 @@ public static class SocketPlug
         // takes them to CLOSE_WAIT while this thread sleeps between looks.
         if (!sm.WaitLeaveStatus(Status.SYN_SENT, 5000))
         {
+            // The connection leaves the table: it would go on sending its
+            // SYN, and a late answer would establish it with no owner.
+            ForgetTcp(id, sm);
             throw new SocketException((int)SocketError.TimedOut);
         }
 
         if (sm.Status == Status.CLOSED)
         {
             // The peer answered the SYN with a reset.
-            throw new SocketException((int)SocketError.ConnectionRefused);
+            ForgetTcp(id, sm);
+            throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.ConnectionRefused : sm.Error));
         }
+    }
+
+    // Takes a connection a failed connect left out of the stack's table and
+    // off the socket, with the end points the connect stored, so the
+    // socket's close finds nothing to close and its end points read null.
+    private static void ForgetTcp(int id, TcpConnection sm)
+    {
+        TcpConnection.RemoveConnection(sm);
+        s_tcpStateMachines.Remove(id);
+        _endpoints.Remove(id);
+        _localEndPoints.Remove(id);
+        _remoteEndPoints.Remove(id);
     }
 
     [PlugMember]
@@ -499,6 +517,13 @@ public static class SocketPlug
     [PlugMember]
     public static int Send(Socket aThis, ReadOnlySpan<byte> buffer, SocketFlags socketFlags)
     {
+        // TCP copies the bytes into the connection's send buffer, so it
+        // needs no array of its own; UDP sends one.
+        if (_protocolTypes.TryGetValue(GetId(aThis), out ProtocolType proto) && proto == ProtocolType.Tcp)
+        {
+            return SendTcp(aThis, buffer);
+        }
+
         return Send(aThis, buffer.ToArray(), 0, buffer.Length, socketFlags);
     }
 
@@ -506,7 +531,7 @@ public static class SocketPlug
     public static int Send(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto))
+        if (!_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
             throw new InvalidOperationException("Socket not initialized");
         }
@@ -517,7 +542,8 @@ public static class SocketPlug
         }
         else
         {
-            return SendTcp(aThis, buffer, offset, size);
+            ThrowIfRangeInvalid(buffer, offset, size);
+            return SendTcp(aThis, buffer.AsSpan(offset, size));
         }
     }
 
@@ -538,7 +564,16 @@ public static class SocketPlug
         return size;
     }
 
-    public static int SendTcp(Socket aThis, byte[] buffer, int offset, int size)
+    /// <summary>
+    /// Queues every byte of <paramref name="data"/> on the connection, as a
+    /// blocking BSD send does: the bytes go to the connection's send buffer,
+    /// and the call waits while the buffer is full, until the peer's
+    /// acknowledgments make room. It returns once the last byte is queued,
+    /// not acknowledged; the connection sends the rest, and sends again what
+    /// the network loses. SendTimeout bounds the wait.
+    /// </summary>
+    /// <exception cref="SocketException">The connection failed before every byte was queued: the peer reset it or stopped acknowledging (<see cref="TcpConnection.Error"/>); this end closed it meanwhile (<see cref="SocketError.Shutdown"/>); or SendTimeout passed.</exception>
+    internal static int SendTcp(Socket aThis, ReadOnlySpan<byte> data)
     {
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
@@ -556,89 +591,53 @@ public static class SocketPlug
         // takes what this end sends, until the socket closes.
         if (sm.Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT))
         {
+            // A connection that failed says why, as a send already waiting
+            // on it hears below.
+            if (sm.Error != SocketError.Success)
+            {
+                throw new SocketException((int)sm.Error);
+            }
+
             Log.WriteString("[SocketPlug] Client must be connected before sending data.\n");
             throw new Exception("Client must be connected before sending data.");
         }
 
-        ThrowIfRangeInvalid(buffer, offset, size);
-
-        int bytesSent = 0;
-
-        if (size > 536)
+        int timeout = s_sendTimeouts.TryGetValue(id, out int sendTimeout) ? sendTimeout : 0;
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        int queued = 0;
+        try
         {
-            byte[] data = new byte[size];
-            buffer.AsSpan(offset, size).CopyTo(data);
-
-            byte[][] chunks = ArraySplit(data, 536);
-
-            for (int i = 0; i < chunks.Length; i++)
+            while (queued < data.Length)
             {
-                // The segment is built from the TCB and queued under the
-                // stack's lock, which the receive path updates the TCB under.
-                using (NetworkStackLock.Enter())
+                // Signals from before the look are dropped first, so the wait
+                // below ends on an acknowledgment that comes after it.
+                sm.ClearChanged();
+                int taken = sm.QueueSend(data[queued..]);
+                if (taken < 0)
                 {
-                    TcpPacket packet = new(sm.LocalEndPoint.Address, sm.RemoteEndPoint.Address, sm.LocalEndPoint.Port, sm.RemoteEndPoint.Port, sm.TCB.SndNxt, sm.TCB.RcvNxt, 20, i == chunks.Length - 1 ? (byte)(TcpFlags.PSH | TcpFlags.ACK) : (byte)TcpFlags.ACK, (ushort)sm.TCB.RcvWnd, 0, chunks[i]);
-                    packet.Network.Enqueue();
-
-                    // Increment SndNxt BEFORE NetworkStack.Update() so incoming packets see the correct value
-                    sm.TCB.SndNxt += (uint)chunks[i].Length;
+                    throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.Shutdown : sm.Error));
                 }
 
-                bytesSent += chunks[i].Length;
+                queued += taken;
+                if (queued == data.Length)
+                {
+                    break;
+                }
 
-                NetworkStack.Update();
+                if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
+                {
+                    throw new SocketException((int)SocketError.TimedOut);
+                }
 
-                WaitAck(sm);
+                sm.WaitChanged(WaitSliceMs);
             }
-
-            bytesSent = size;
         }
-        else
+        finally
         {
-            byte[] data = new byte[size];
-            buffer.AsSpan(offset, size).CopyTo(data);
-
-            // Built and queued under the stack's lock, as each chunk above is.
-            using (NetworkStackLock.Enter())
-            {
-                TcpPacket packet = new(sm.LocalEndPoint.Address, sm.RemoteEndPoint.Address, sm.LocalEndPoint.Port, sm.RemoteEndPoint.Port, sm.TCB.SndNxt, sm.TCB.RcvNxt, 20, (byte)(TcpFlags.PSH | TcpFlags.ACK), (ushort)sm.TCB.RcvWnd, 0, data);
-                packet.Network.Enqueue();
-
-                // Increment SndNxt BEFORE NetworkStack.Update() so incoming packets see the correct value
-                sm.TCB.SndNxt += (uint)size;
-            }
-
-            bytesSent = size;
-
-            NetworkStack.Update();
-
-            // Check if connection was closed during Update (e.g., by FIN from server)
-            if (sm.Status == Status.CLOSED || sm.Status == Status.TIME_WAIT)
-            {
-                Log.WriteString("[SocketPlug] SendTcp: connection closed during send, returning early\n");
-                return bytesSent;
-            }
-
-            WaitAck(sm);
+            sm.StopWatching();
         }
 
-        return bytesSent;
-    }
-
-    internal static void WaitAck(TcpConnection sm)
-    {
-        bool ackReceived = false;
-        uint expectedAckNumber = sm.TCB.SndNxt;
-        int timeout = 0;
-
-        while (!ackReceived && timeout < 100_000)
-        {
-            if (sm.TCB.SndUna >= expectedAckNumber)
-            {
-                ackReceived = true;
-            }
-            timeout++;
-        }
+        return data.Length;
     }
 
     [PlugMember]
@@ -787,8 +786,14 @@ public static class SocketPlug
 
             if (status != Status.ESTABLISHED)
             {
-                // The peer closed its side or reset the connection, or this
-                // socket was closed meanwhile: no more bytes will come.
+                // No more bytes will come: the peer closed its side, or the
+                // connection failed, which .NET reports as an error rather
+                // than as the end of the stream.
+                if (sm.Error != SocketError.Success)
+                {
+                    throw new SocketException((int)sm.Error);
+                }
+
                 return 0;
             }
 
@@ -797,6 +802,7 @@ public static class SocketPlug
                 throw new SocketException((int)SocketError.TimedOut);
             }
 
+            TcpConnection.PollTimers();
             TimerManager.Wait(WaitSliceMs);
             waited += WaitSliceMs;
         }
@@ -911,12 +917,15 @@ public static class SocketPlug
         }
         else if (sm.Status == Status.CLOSING)
         {
-            sm.WaitStatus(Status.CLOSED, timeout);
+            // Both FINs crossed: the acknowledgment of ours moves on to
+            // TIME_WAIT, which the connection then spends on its own.
+            sm.WaitLeaveStatus(Status.CLOSING, timeout);
             if (!RemoveOrDetach(sm))
             {
-                // The final ACK never arrived — detach instead of blocking
-                // forever; TcpConnection reaps the connection once it reaches CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: passive close pending, detaching connection\n");
+                // In TIME_WAIT, or still waiting for the acknowledgment of
+                // our FIN: TcpConnection reaps the connection once it
+                // reaches CLOSED.
+                Log.WriteString("[SocketPlug] CloseTcp: simultaneous close pending, detaching connection\n");
             }
 
             s_tcpStateMachines.Remove(id);
@@ -931,54 +940,32 @@ public static class SocketPlug
             TcpConnection.RemoveConnection(sm);
             s_tcpStateMachines.Remove(id);
         }
-        else if (sm.Status == Status.ESTABLISHED && TryChangeStatus(sm, Status.ESTABLISHED, Status.FIN_WAIT1))
+        else if (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT)
         {
-            // The status moves to FIN_WAIT1 before the FIN leaves, and the
-            // check and the move are one step under the stack's lock: the
-            // peer's FIN, taken by the kit worker between a check and a
-            // write, moves the connection to CLOSE_WAIT, which the move
-            // would overwrite. When it came first, the move fails and the
-            // CLOSE_WAIT branch below closes the connection.
-            sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
-
-            // Wait for the peer to ACK our FIN. Once it is ACKed the close has
-            // succeeded from the caller's point of view — the peer may hold
-            // its half of the connection open for as long as it wants
-            // (issue #369), so Close() must not block on or throw for the
-            // peer's own FIN.
-            sm.WaitLeaveStatus(Status.FIN_WAIT1, timeout);
+            // Our FIN follows the bytes still in the send buffer.
+            // ESTABLISHED moves to FIN_WAIT1, and the wait is for the
+            // acknowledgment of our FIN: once it is acknowledged the close
+            // has succeeded from the caller's point of view, as the peer may
+            // hold its half of the connection open for as long as it wants
+            // (issue #369). CLOSE_WAIT, where the peer closed first (an HTTP
+            // server answering Connection: close, a client done with its
+            // request), moves to LAST_ACK, and the acknowledgment of our FIN
+            // ends the connection. The move and the check are one step under
+            // the stack's lock: a FIN the kit worker takes meanwhile moves
+            // ESTABLISHED to CLOSE_WAIT, which the close then follows.
+            Status closing = sm.BeginClose();
+            if (closing is Status.FIN_WAIT1 or Status.LAST_ACK)
+            {
+                sm.WaitLeaveStatus(closing, timeout);
+            }
 
             if (!RemoveOrDetach(sm))
             {
-                // Half-close: detach the state machine so it finishes the
-                // handshake in the background; TcpConnection reaps it on CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: peer FIN pending, detaching connection\n");
-            }
-
-            s_tcpStateMachines.Remove(id);
-        }
-        else if (sm.Status == Status.CLOSE_WAIT)
-        {
-            // The peer closed first (an HTTP server answering Connection:
-            // close, a client done with its request): our FIN answers its,
-            // and the acknowledgment of ours ends the connection. Moved to
-            // LAST_ACK before the send and under the stack's lock, as the
-            // active close above is. The FIN carries the ACK flag: a peer
-            // drops a segment without it once the connection is
-            // synchronized (RFC 9293, section 3.10.7.4), which left the
-            // connection in LAST_ACK for good, receive buffer included.
-            if (TryChangeStatus(sm, Status.CLOSE_WAIT, Status.LAST_ACK))
-            {
-                sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
-            }
-
-            sm.WaitLeaveStatus(Status.LAST_ACK, timeout);
-
-            if (!RemoveOrDetach(sm))
-            {
-                // The acknowledgment of our FIN has not come: TcpConnection
-                // reaps the connection once it does.
-                Log.WriteString("[SocketPlug] CloseTcp: FIN not acknowledged yet, detaching connection\n");
+                // The peer has not acknowledged our FIN yet, or holds its
+                // half open: the connection finishes in the background, its
+                // FIN sent again until acknowledged, and TcpConnection reaps
+                // it on CLOSED.
+                Log.WriteString("[SocketPlug] CloseTcp: close pending, detaching connection\n");
             }
 
             s_tcpStateMachines.Remove(id);
@@ -1001,24 +988,6 @@ public static class SocketPlug
         _endpoints.Remove(id);
         _localEndPoints.Remove(id);
         _remoteEndPoints.Remove(id);
-    }
-
-    // Moves the connection to status unless the kit worker moved it away from
-    // expected first. One step under the stack's lock: the worker changes the
-    // status from segments, under the same lock, and could otherwise do so
-    // between the check and the write.
-    private static bool TryChangeStatus(TcpConnection sm, Status expected, Status status)
-    {
-        using (NetworkStackLock.Enter())
-        {
-            bool changed = sm.Status == expected;
-            if (changed)
-            {
-                sm.Status = status;
-            }
-
-            return changed;
-        }
     }
 
     // Removes a closed connection, or detaches one still closing for TcpConnection to
@@ -1064,25 +1033,6 @@ public static class SocketPlug
         {
             Close(aThis, DefaultCloseTimeoutMs);
         }
-    }
-
-    /// <summary>
-    /// Splits an array into chunks of the specified size.
-    /// </summary>
-    public static byte[][] ArraySplit(byte[] data, int chunkSize)
-    {
-        int numChunks = (data.Length + chunkSize - 1) / chunkSize;
-        byte[][] result = new byte[numChunks][];
-
-        for (int i = 0; i < numChunks; i++)
-        {
-            int start = i * chunkSize;
-            int length = Math.Min(chunkSize, data.Length - start);
-            result[i] = new byte[length];
-            Buffer.BlockCopy(data, start, result[i], 0, length);
-        }
-
-        return result;
     }
 
     // Every Send and Receive shape takes (buffer, offset, size); the BCL

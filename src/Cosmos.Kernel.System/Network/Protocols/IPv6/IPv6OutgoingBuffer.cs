@@ -63,6 +63,11 @@ internal static class IPv6OutgoingBuffer
     /// cap is reached. Each pass runs under the stack's lock; the wait
     /// between two passes does not, since the advertisements a pass asked
     /// for come in on the kit worker, which needs the lock to deliver them.
+    /// A caller that holds the lock already (the receive path, which answers
+    /// a segment) keeps it through the wait: a frame the device refused
+    /// still leaves as soon as the device sent the one before it, which both
+    /// drivers see without the kit worker, but an advertisement does not
+    /// come in meanwhile.
     /// </summary>
     internal static void Send()
     {
@@ -80,7 +85,7 @@ internal static class IPv6OutgoingBuffer
                 iterations++;
                 if (iterations >= MaxIterations)
                 {
-                    Serial.WriteString("[IPv6] Neighbor resolution timeout\n");
+                    Serial.WriteString("[IPv6] Queue abandoned: no neighbor advertisement, or the device kept refusing frames\n");
                     s_queue.Clear();
                     return;
                 }
@@ -92,34 +97,41 @@ internal static class IPv6OutgoingBuffer
                 }
             }
 
-            // Spin to let the receive path take the neighbor advertisements.
+            // Spin to let the receive path take the neighbor advertisements,
+            // and the device send what its transmit ring holds.
             Thread.SpinWait(10_000);
         }
     }
 
     /// <summary>
-    /// One pass over the queue: sends every packet whose neighbor resolved
-    /// and solicits the others once. Under the stack's lock.
+    /// One pass over the queue, oldest packet first, so the segments of a
+    /// burst leave in the order they were queued: sends every packet whose
+    /// neighbor resolved and solicits the others once. A frame the device
+    /// refuses (its transmit ring is full) stays queued and ends the pass,
+    /// so nothing queued behind it overtakes it; the next pass hands it to
+    /// the device again. Under the stack's lock.
     /// </summary>
     private static void SendPass()
     {
-        for (int e = s_queue.Count - 1; e >= 0; e--)
+        int e = 0;
+        while (e < s_queue.Count)
         {
             Entry entry = s_queue[e];
             IPv6Packet packet = entry.Packet;
 
-            if (packet.DestinationIP.IsMulticast)
+            MacAddress? neighborMac = packet.DestinationIP.IsMulticast ? null : NeighborCache.Resolve(packet.DestinationIP);
+            if (packet.DestinationIP.IsMulticast || neighborMac is not null)
             {
-                entry.Nic.Send(packet.RawData, packet.RawData.Length);
-                s_queue.RemoveAt(e);
-                continue;
-            }
+                if (neighborMac is not null)
+                {
+                    packet.DestinationMac = neighborMac;
+                }
 
-            MacAddress? neighborMac = NeighborCache.Resolve(packet.DestinationIP);
-            if (neighborMac is not null)
-            {
-                packet.DestinationMac = neighborMac;
-                entry.Nic.Send(packet.RawData, packet.RawData.Length);
+                if (!entry.Nic.Send(packet.RawData, packet.RawData.Length))
+                {
+                    return;
+                }
+
                 s_queue.RemoveAt(e);
                 continue;
             }
@@ -130,10 +142,12 @@ internal static class IPv6OutgoingBuffer
                 Serial.WriteString(packet.DestinationIP.ToString());
                 Serial.WriteString("\n");
 
+                // A solicitation the device refuses is sent again on the next pass.
                 NeighborSolicitation solicitation = new(packet.SourceIP, packet.DestinationIP, entry.Nic.MacAddress);
-                entry.Nic.Send(solicitation.RawData, solicitation.RawData.Length);
-                entry.SolicitationSent = true;
+                entry.SolicitationSent = entry.Nic.Send(solicitation.RawData, solicitation.RawData.Length);
             }
+
+            e++;
         }
     }
 }
