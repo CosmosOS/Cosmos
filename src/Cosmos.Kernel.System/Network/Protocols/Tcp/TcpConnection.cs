@@ -730,9 +730,13 @@ internal class TcpConnection : IDisposable
     /// once, a BSD peer, QEMU's user network among them, acknowledges our
     /// FIN with its own FIN again. Such a segment goes to the state's
     /// handler, which takes its acknowledgment but not its bytes or its
-    /// FIN, since they do not start at RcvNxt, and acknowledges it, as Linux
-    /// and BSD do. RFC 9293 (section 3.10.7.4) drops it whole, and our FIN,
-    /// which it acknowledged, went out again at the retransmission timeout.
+    /// FIN, since they do not start at RcvNxt, and acknowledges it. Under
+    /// RFC 9293 (section 3.10.7.4) a segment that ends at RcvNxt is dropped
+    /// whole, and our FIN, which it acknowledged, went out again at the
+    /// retransmission timeout; Linux and BSD take its acknowledgment. A
+    /// segment that goes past RcvNxt is acceptable to the RFC, which takes
+    /// its new bytes, as Linux and BSD do: here they are left for the peer
+    /// to send again from RcvNxt.
     /// A reset or a SYN before RcvNxt is still dropped, and so is any
     /// segment in SYN_RECEIVED, where only the peer's SYN precedes RcvNxt.
     /// </summary>

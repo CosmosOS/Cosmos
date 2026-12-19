@@ -94,6 +94,10 @@ public class Kernel : Sys.Kernel
     private const ushort RepeatedDataPeerPort = 40031;
     private const ushort CloseWaitListenPort = 6017;
     private const ushort CloseWaitPeerPort = 40032;
+    private const ushort LastAckListenPort = 6033;
+    private const ushort LastAckPeerPort = 40052;
+    private const ushort RepeatedResetListenPort = 6034;
+    private const ushort RepeatedResetPeerPort = 40053;
 
     // How long the scripted peer's first segment waits for answers in the
     // cells where it crosses one of ours: far less than the retransmission
@@ -239,7 +243,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 58);
+        TR.Start("Network Tests", expectedTests: 60);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -300,6 +304,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_CrossedFinTakesAck", TestTCPCrossedFinTakesAck);
         TR.Run("TCP_RepeatedDataTakesAck", TestTCPRepeatedDataTakesAck);
         TR.Run("TCP_CloseWaitAcksRepeatedFin", TestTCPCloseWaitAcksRepeatedFin);
+        TR.Run("TCP_LastAckAcksRepeatedFin", TestTCPLastAckAcksRepeatedFin);
+        TR.Run("TCP_RepeatedDataWithResetDropped", TestTCPRepeatedDataWithResetDropped);
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
         TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
@@ -2542,6 +2548,97 @@ public class Kernel : Sys.Kernel
             List<TcpPacket> again = scripted.Peer.Repeat();
             Assert.True(again.Count == 1 && OnlyAcknowledge(again, peerFin + 1),
                 "A FIN sent again in CLOSE_WAIT should get one bare ACK back, got " + DescribeAnswers(again));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPLastAckAcksRepeatedFin()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, LastAckListenPort, LastAckPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The peer closes its side first, then the socket closes: our
+            // FIN leaves, and the connection waits in LAST_ACK for its
+            // acknowledgment.
+            uint peerFin = scripted.Peer.NextSequence;
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            scripted.Accepted.Close(0);
+            TcpConnection? connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.LAST_ACK,
+                "Closing the socket after the peer's FIN should leave the connection in LAST_ACK, status " + StatusName(connection));
+
+            // Our acknowledgment of the peer's FIN was lost and the peer
+            // sends it again as it was, acknowledging nothing new. Our FIN,
+            // not acknowledged yet, may go out again meanwhile, so only the
+            // bare ACKs are counted.
+            List<TcpPacket> again = scripted.Peer.Repeat();
+            int acknowledgments = 0;
+            foreach (TcpPacket answer in again)
+            {
+                acknowledgments += answer.FlagBits == (byte)TcpFlags.ACK && answer.AckNumber == peerFin + 1 && answer.TcpDataLength == 0 ? 1 : 0;
+            }
+
+            connection = scripted.Peer.Find();
+            Assert.True(acknowledgments == 1 && connection?.Status == Status.LAST_ACK,
+                "A FIN sent again in LAST_ACK should get one bare ACK back and change nothing, got " + DescribeAnswers(again) + ", status " + StatusName(connection));
+
+            // The peer then answers our FIN with its own FIN once more, now
+            // acknowledging ours: the connection ends and leaves the table.
+            scripted.Peer.RepeatAcknowledging();
+            connection = scripted.Peer.Find();
+            Assert.True(connection is null,
+                "The peer's FIN sent again with the acknowledgment of ours should end the connection, status " + StatusName(connection));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPRepeatedDataWithResetDropped()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, RepeatedResetListenPort, RepeatedResetPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The connection takes the peer's bytes.
+            byte[] bytes = Encoding.ASCII.GetBytes("PONG");
+            uint peerStart = scripted.Peer.NextSequence;
+            scripted.Peer.Send(TcpFlags.PSH | TcpFlags.ACK, bytes);
+            TcpConnection connection = scripted.Peer.Connection;
+            uint taken = peerStart + (uint)bytes.Length;
+
+            // The same bytes come again at their sequence number with the
+            // RST flag set. The segment reaches RcvNxt as a repeat does, but
+            // a reset that starts before RcvNxt resets nothing: it is
+            // dropped, without an answer.
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.RST | TcpFlags.ACK, peerStart, connection.TCB.SndNxt, bytes);
+            Assert.True(connection.Status == Status.ESTABLISHED && connection.Error == SocketError.Success,
+                "A reset before RcvNxt should leave the connection ESTABLISHED, status " + StatusName(connection) + ", error " + connection.Error);
+            Assert.True(connection.TCB.RcvNxt == taken, "A reset before RcvNxt should move nothing, RcvNxt moved by " + (connection.TCB.RcvNxt - taken));
+            Assert.True(answers.Count == 0, "A reset before RcvNxt should get no answer, got " + DescribeAnswers(answers));
+
+            // The same segment at RcvNxt does reset the connection: the
+            // script's reset is one the stack takes when it is in sequence.
+            scripted.Peer.SendAt(TcpFlags.RST | TcpFlags.ACK, taken, connection.TCB.SndNxt, bytes);
+            Assert.True(connection.Status == Status.CLOSED && connection.Error == SocketError.ConnectionReset,
+                "A reset at RcvNxt should reset the connection, status " + StatusName(connection) + ", error " + connection.Error);
         }
         finally
         {
