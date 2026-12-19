@@ -146,9 +146,9 @@ public class EthernetPacket
 
     /// <summary>
     /// Hands <see cref="RawData"/> back to <see cref="FramePool"/> when it
-    /// lent it, once the packet left the outgoing buffer: the device copied
-    /// the frame, the packet had no route, or the buffer gave up on its
-    /// queue. Nothing reads the packet after.
+    /// lent it, once the outgoing buffer is done with the packet: it refused
+    /// the packet, the device copied the frame, the packet had no route, or
+    /// the buffer gave up on its queue. Nothing reads the packet after.
     /// Any other packet keeps its frame.
     /// </summary>
     internal void ReleaseFrame()
