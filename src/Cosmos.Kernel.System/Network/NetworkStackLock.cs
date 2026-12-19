@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using Cosmos.Kernel.Core.Scheduler;
 using SchedMutex = Cosmos.Kernel.Core.Scheduler.Mutex;
 
 namespace Cosmos.Kernel.System.Network;
@@ -26,8 +27,9 @@ namespace Cosmos.Kernel.System.Network;
 /// other threads use (it queues and sends replies). Never held across a wait:
 /// what the stack waits for (a datagram in a client's queue, the peer's
 /// acknowledgment, an ARP reply) comes from the receive path, which needs the
-/// lock to make progress. Thread context only. Before the scheduler runs the
-/// lock is a no-op, as <see cref="SchedMutex"/> is.
+/// lock to make progress. A wait that looks at the stack under the lock
+/// first lets it go through <see cref="Wait"/>. Thread context only. Before
+/// the scheduler runs the lock is a no-op, as <see cref="SchedMutex"/> is.
 /// </para>
 /// </summary>
 internal static class NetworkStackLock
@@ -40,6 +42,20 @@ internal static class NetworkStackLock
     {
         s_mutex.Acquire();
         return new Scope(true);
+    }
+
+    /// <summary>
+    /// Lets the lock go, waits on <paramref name="condition"/> at most
+    /// <paramref name="timeoutMs"/>, then takes the lock again. The caller
+    /// holds the lock once, through a scope of <see cref="Enter"/>: a
+    /// recursive hold would keep it through the wait. The thread that
+    /// signals holds the lock too, so a change the caller checked for under
+    /// it cannot slip in before the wait. Without a scheduler thread it
+    /// returns at once.
+    /// </summary>
+    public static void Wait(ConditionVariable condition, uint timeoutMs)
+    {
+        condition.WaitTimeout(s_mutex, timeoutMs);
     }
 
     /// <summary>One hold of the stack's lock; disposing it releases that hold.</summary>
