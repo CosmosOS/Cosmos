@@ -5,25 +5,30 @@ using System.Numerics;
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
 /// <summary>
-/// The arrays TCP connections hold the bytes they send in, lent and taken
-/// back instead of allocated for each connection. A connection borrows one
-/// when it is handed bytes to send, a larger one when they outgrow it, and
-/// gives it back once the peer acknowledged them all or the connection
-/// ends: a server that answers each request on a new connection sends from
-/// the same few arrays, and an idle connection holds none. The lengths are
-/// the powers of two from <see cref="SmallestLength"/> to
-/// <see cref="LargestLength"/>, and the pool keeps
-/// <see cref="KeptPerLength"/> of each. An array comes back with the bytes
-/// it last held, as one from <c>ArrayPool</c> does: a connection reads
-/// only the ones it wrote. Takes the stack's lock, which its callers hold
-/// already.
+/// The arrays TCP connections hold the bytes they send and the bytes they
+/// received in, lent and taken back instead of allocated for each
+/// connection. A connection borrows one when it is handed bytes to send or
+/// receives bytes, a larger one when they outgrow it, and gives it back
+/// once the peer acknowledged them all or the application read them all,
+/// or the connection ends: a server that answers each request on a new
+/// connection sends and receives in the same few arrays, and an idle
+/// connection holds none. The lengths are the powers of two from
+/// <see cref="SmallestLength"/> to <see cref="LargestLength"/>, and the
+/// pool keeps <see cref="KeptPerLength"/> of each. An array comes back with
+/// the bytes it last held, as one from <c>ArrayPool</c> does: a connection
+/// reads only the ones it wrote. Takes the stack's lock, which its callers
+/// hold already.
 /// </summary>
-internal static class SendBufferPool
+internal static class TcpBufferPool
 {
     /// <summary>The shortest array the pool lends, for a few queued bytes.</summary>
     internal const int SmallestLength = 1024;
 
-    /// <summary>The longest array the pool lends: a send buffer at its fullest.</summary>
+    /// <summary>
+    /// The longest array the pool lends: a send buffer at its fullest, and a
+    /// receive buffer at its fullest, since <see cref="TcpConnection.TcpWindowSize"/>
+    /// is the same 32 KiB.
+    /// </summary>
     internal const int LargestLength = TcpConnection.SendBufferSize;
 
     /// <summary>
