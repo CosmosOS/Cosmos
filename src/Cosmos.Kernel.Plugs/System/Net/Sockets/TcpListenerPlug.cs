@@ -19,8 +19,6 @@ public static class TcpListenerPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpListener aThis, IPEndPoint localEP)
     {
-        Log.WriteString("[TcpListenerPlug] Ctor(localEP)\n");
-
         ArgumentNullException.ThrowIfNull(localEP);
 
         int id = GetId(aThis);
@@ -31,26 +29,12 @@ public static class TcpListenerPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpListener aThis, IPAddress localaddr, int port)
     {
-        Log.WriteString("[TcpListenerPlug] Ctor(localaddr, port)\n");
-
         ArgumentNullException.ThrowIfNull(localaddr);
 
-        Log.WriteString("[TcpListenerPlug] Getting ID\n");
         int id = GetId(aThis);
-        Log.WriteString("[TcpListenerPlug] ID=");
-        Log.WriteNumber(id);
-        Log.WriteString("\n");
-
-        Log.WriteString("[TcpListenerPlug] Creating IPEndPoint\n");
         var ep = new IPEndPoint(localaddr, port);
-        Log.WriteString("[TcpListenerPlug] IPEndPoint created\n");
-
-        Log.WriteString("[TcpListenerPlug] Storing endpoint\n");
         s_serverSocketEPs[id] = ep;
-
-        Log.WriteString("[TcpListenerPlug] Creating socket\n");
         s_serverSockets[id] = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        Log.WriteString("[TcpListenerPlug] Socket created\n");
     }
 
     [PlugMember("get_Server")]
@@ -74,8 +58,6 @@ public static class TcpListenerPlug
     [PlugMember]
     public static void Start(TcpListener aThis)
     {
-        Log.WriteString("[TcpListenerPlug] Start()\n");
-
         int id = GetId(aThis);
         if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
         {
@@ -93,8 +75,6 @@ public static class TcpListenerPlug
     [PlugMember]
     public static void Start(TcpListener aThis, int backlog)
     {
-        Log.WriteString("[TcpListenerPlug] Start(backlog)\n");
-
         int id = GetId(aThis);
         if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
         {
@@ -112,8 +92,6 @@ public static class TcpListenerPlug
     [PlugMember]
     public static void Stop(TcpListener aThis)
     {
-        Log.WriteString("[TcpListenerPlug] Stop()\n");
-
         int id = GetId(aThis);
         if (s_serverSockets.TryGetValue(id, out var socket))
         {
@@ -138,8 +116,6 @@ public static class TcpListenerPlug
     [PlugMember]
     public static Socket AcceptSocket(TcpListener aThis)
     {
-        Log.WriteString("[TcpListenerPlug] AcceptSocket()\n");
-
         int id = GetId(aThis);
         if (!s_serverSockets.TryGetValue(id, out var socket))
         {
@@ -152,8 +128,6 @@ public static class TcpListenerPlug
     [PlugMember]
     public static TcpClient AcceptTcpClient(TcpListener aThis)
     {
-        Log.WriteString("[TcpListenerPlug] AcceptTcpClient()\n");
-
         int id = GetId(aThis);
         if (!s_serverSockets.TryGetValue(id, out var socket))
         {

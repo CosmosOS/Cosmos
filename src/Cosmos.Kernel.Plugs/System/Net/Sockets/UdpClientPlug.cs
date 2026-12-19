@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using Cosmos.Build.API.Attributes;
-using Cosmos.Kernel.System.Diagnostics;
 
 
 namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
@@ -24,8 +23,6 @@ public static class UdpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(UdpClient aThis, IPEndPoint localEP)
     {
-        Log.WriteString("[UdpClientPlug] Ctor(localEP)\n");
-
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
@@ -37,8 +34,6 @@ public static class UdpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(UdpClient aThis, AddressFamily family)
     {
-        Log.WriteString("[UdpClientPlug] Ctor(family)\n");
-
         var socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
@@ -48,8 +43,6 @@ public static class UdpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(UdpClient aThis, int port, AddressFamily family)
     {
-        Log.WriteString("[UdpClientPlug] Ctor(port, family)\n");
-
         var socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
@@ -65,8 +58,6 @@ public static class UdpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(UdpClient aThis, string hostname, int port)
     {
-        Log.WriteString("[UdpClientPlug] Ctor(hostname, port)\n");
-
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
@@ -140,8 +131,6 @@ public static class UdpClientPlug
     [PlugMember]
     public static int Send(UdpClient aThis, byte[] dgram, int bytes)
     {
-        Log.WriteString("[UdpClientPlug] Send(dgram, bytes)\n");
-
         int id = GetId(aThis);
         if (!s_clientSockets.TryGetValue(id, out var socket))
         {
@@ -158,8 +147,6 @@ public static class UdpClientPlug
     [PlugMember]
     public static int Send(UdpClient aThis, byte[] dgram, int bytes, IPEndPoint endPoint)
     {
-        Log.WriteString("[UdpClientPlug] Send(dgram, bytes, endPoint)\n");
-
         int id = GetId(aThis);
         if (!s_clientSockets.TryGetValue(id, out var socket))
         {
@@ -172,8 +159,6 @@ public static class UdpClientPlug
     [PlugMember]
     public static int Send(UdpClient aThis, byte[] dgram, int bytes, string hostname, int port)
     {
-        Log.WriteString("[UdpClientPlug] Send(dgram, bytes, hostname, port)\n");
-
         IPAddress address = IPAddress.Parse(hostname);
         var endPoint = new IPEndPoint(address, port);
 
@@ -189,8 +174,6 @@ public static class UdpClientPlug
     [PlugMember]
     public static byte[] Receive(UdpClient aThis, ref IPEndPoint remoteEP)
     {
-        Log.WriteString("[UdpClientPlug] Receive()\n");
-
         int id = GetId(aThis);
         if (!s_clientSockets.TryGetValue(id, out var socket))
         {

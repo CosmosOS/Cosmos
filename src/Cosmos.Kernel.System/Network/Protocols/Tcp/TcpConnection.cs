@@ -146,6 +146,13 @@ internal class TcpConnection : IDisposable
     private const int TimerTickMs = 50;
 
     /// <summary>
+    /// The longest a status wait sleeps between two looks when no change
+    /// wakes it. Without the scheduler nothing sleeps: the wait looks again
+    /// at once, and runs the timers at each look.
+    /// </summary>
+    private const int WaitSliceMs = 10;
+
+    /// <summary>
     /// The first port of the dynamic range <see cref="GetDynamicPort"/> hands out.
     /// </summary>
     public const ushort DynamicPortStart = 49152;
@@ -314,18 +321,18 @@ internal class TcpConnection : IDisposable
     private int _roundTripVarianceMs;
 
     /// <summary>
-    /// Signaled when a segment or a timer changes the connection while a
-    /// send watches it (<see cref="_watched"/>), so a thread waiting for room
-    /// in the send buffer looks again.
+    /// Every thread waiting for a change of the connection, woken all at once
+    /// when a segment, a timer or a close changes it: a thread waiting for
+    /// bytes, for room in the send buffer or for a status looks again.
     /// </summary>
-    private readonly InterruptEvent _changed = new();
+    private readonly ConditionVariable _changed = new();
 
     /// <summary>
-    /// Whether a send waits on <see cref="_changed"/>. The event counts its
-    /// signals, so it is signaled only then: one per segment received would
-    /// pile up between two sends.
+    /// How many times the connection changed, moved under the stack's lock
+    /// with the change. A wait passes the count it read before its look, and
+    /// sleeps only while the count is still that one.
     /// </summary>
-    private bool _watched;
+    private int _changes;
 
     /// <summary>
     /// The received data buffer, a plain array the connection owns rather
@@ -628,14 +635,15 @@ internal class TcpConnection : IDisposable
     {
         ReceiveDataInternal(packet);
 
-        // A send waiting for room in the buffer looks again.
+        // A thread waiting on the connection looks again: a receive for
+        // the bytes, a send for room in the buffer, a close for the
+        // acknowledgment of its FIN.
         SignalChanged();
 
         // A detached connection has no owner left to clean it up: reap it
         // from the connection table once the state machine lands on CLOSED.
         if (Detached && Status == Status.CLOSED)
         {
-            Serial.WriteString("[TCP] Detached connection closed, reaping\n");
             RemoveConnection(this);
         }
 
@@ -657,7 +665,6 @@ internal class TcpConnection : IDisposable
         {
             // Connection is closed - just ignore all packets
             // Don't send RST as the connection state may be invalid
-            Serial.WriteString("[TCP] Packet received on CLOSED connection, ignoring\n");
             return;
         }
         else if (Status == Status.TIME_WAIT)
@@ -709,8 +716,6 @@ internal class TcpConnection : IDisposable
                 {
                     SendEmptyPacket(TcpFlags.ACK);
                 }
-
-                Serial.WriteString("[TCP] Sequence number or segment data invalid, packet passed.\n");
             }
         }
     }
@@ -885,9 +890,11 @@ internal class TcpConnection : IDisposable
     {
         if (packet._rst)
         {
-            Serial.WriteString("[TCP] RST received at LISTEN state, packet passed.\n");
+            // Dropped: a reset on a port that only listens resets nothing.
+            return;
         }
-        else if (packet._ack)
+
+        if (packet._ack)
         {
             // An acknowledgment of nothing this listener sent: a late segment
             // of a connection that ended, a FIN the peer sends again
@@ -905,7 +912,6 @@ internal class TcpConnection : IDisposable
                 // answer, so the peer sends its SYN again a second or more
                 // later, when an accept may have made room, as Linux drops a
                 // SYN its full accept queue has no room for.
-                Serial.WriteString("[TCP] Backlog full, SYN dropped.\n");
                 return;
             }
 
@@ -1029,7 +1035,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Abort(SocketError.ConnectionReset);
-            Serial.WriteString("[TCP] Connection reset!\n");
             return;
         }
 
@@ -1041,7 +1046,6 @@ internal class TcpConnection : IDisposable
             // Something not yet sent
             if (SequenceBefore(TCB.SndNxt, packet.AckNumber))
             {
-                Serial.WriteString("[TCP] ACK for unsent data, sending ACK\n");
                 SendEmptyPacket(TcpFlags.ACK);
                 return;
             }
@@ -1159,8 +1163,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Status = Status.CLOSED;
-
-            Serial.WriteString("[TCP] Connection reset in FIN_WAIT2!\n");
         }
         else if (SkipDataAfterClose(packet) && packet._fin)
         {
@@ -1241,7 +1243,6 @@ internal class TcpConnection : IDisposable
         if (packet._rst)
         {
             Abort(SocketError.ConnectionReset);
-            Serial.WriteString("[TCP] Connection reset in CLOSE_WAIT!\n");
         }
         else if (packet._ack)
         {
@@ -1350,6 +1351,10 @@ internal class TcpConnection : IDisposable
             _finQueued = true;
             Output();
             status = Status;
+
+            // A receive another thread blocks in on the socket ends on the
+            // close.
+            SignalChanged();
         }
 
         NetworkStack.Update();
@@ -1357,42 +1362,40 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Starts watching the connection for a send, or drops what was
-    /// signaled since the last look, so the next <see cref="WaitChanged"/>
-    /// waits for a change that comes after the look. Any thread; the send
-    /// ends the watch with <see cref="StopWatching"/>.
+    /// How many times the connection changed. A wait reads it before its
+    /// look at the connection and hands it to <see cref="WaitChanged"/>.
+    /// Any thread.
     /// </summary>
-    internal void ClearChanged()
-    {
-        Volatile.Write(ref _watched, true);
-        while (_changed.TryConsume())
-        {
-        }
-    }
+    internal int ChangeCount => Volatile.Read(ref _changes);
 
-    /// <summary>Ends the watch <see cref="ClearChanged"/> started. Any thread.</summary>
-    internal void StopWatching()
-    {
-        Volatile.Write(ref _watched, false);
-    }
-
-    /// <summary>Signals <see cref="_changed"/> when a send watches the connection.</summary>
+    /// <summary>
+    /// Counts a change and wakes every thread waiting for one. Under the
+    /// stack's lock, which a waiter holds from its check of the count to
+    /// its sleep.
+    /// </summary>
     private void SignalChanged()
     {
-        if (Volatile.Read(ref _watched))
-        {
-            _changed.Signal();
-        }
+        Volatile.Write(ref _changes, _changes + 1);
+        _changed.SignalAll();
     }
 
     /// <summary>
-    /// Waits until a segment or a timer changed the connection, at most
-    /// <paramref name="timeoutMs"/>. Thread context.
+    /// Waits until the connection changed since <paramref name="seen"/>, a
+    /// <see cref="ChangeCount"/> read before the caller's look at it, at most
+    /// <paramref name="timeoutMs"/>. A change between the look and the wait
+    /// ends it at once. Thread context, without the stack's lock: a hold the
+    /// caller kept would last through the wait.
     /// </summary>
-    internal void WaitChanged(uint timeoutMs)
+    internal void WaitChanged(int seen, uint timeoutMs)
     {
         PollTimers();
-        _changed.Wait(timeoutMs);
+        using (NetworkStackLock.Enter())
+        {
+            if (_changes == seen)
+            {
+                NetworkStackLock.Wait(_changed, timeoutMs);
+            }
+        }
     }
 
     /// <summary>
@@ -1805,16 +1808,18 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Waits until the connection reaches <paramref name="status"/>, at most
-    /// <paramref name="timeout"/> milliseconds.
+    /// <paramref name="timeout"/> milliseconds. The wait ends on the segment
+    /// or the timer that moves the status. Thread context.
     /// </summary>
     /// <returns>Whether the connection is in <paramref name="status"/>.</returns>
     public bool WaitStatus(Status status, int timeout)
     {
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        int seen = ChangeCount;
         while (Status != status && Stopwatch.GetTimestamp() - deadline < 0)
         {
-            PollTimers();
-            TimerManager.Wait(10);
+            WaitChanged(seen, SliceBefore(deadline));
+            seen = ChangeCount;
         }
 
         return Status == status;
@@ -1822,19 +1827,32 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Waits until the connection leaves <paramref name="status"/>, at most
-    /// <paramref name="timeout"/> milliseconds.
+    /// <paramref name="timeout"/> milliseconds. The wait ends on the segment
+    /// or the timer that moves the status. Thread context.
     /// </summary>
     /// <returns>Whether the connection left <paramref name="status"/>.</returns>
     public bool WaitLeaveStatus(Status status, int timeout)
     {
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        int seen = ChangeCount;
         while (Status == status && Stopwatch.GetTimestamp() - deadline < 0)
         {
-            PollTimers();
-            TimerManager.Wait(10);
+            WaitChanged(seen, SliceBefore(deadline));
+            seen = ChangeCount;
         }
 
         return Status != status;
+    }
+
+    /// <summary>
+    /// How long a wait sleeps before its next look: a slice, or what is left
+    /// before <paramref name="deadline"/>, a <see cref="Stopwatch"/>
+    /// timestamp, when that is shorter, at least a millisecond.
+    /// </summary>
+    internal static uint SliceBefore(long deadline)
+    {
+        long left = (deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+        return (uint)Math.Clamp(left, 1, WaitSliceMs);
     }
 
     /// <summary>
