@@ -25,9 +25,9 @@ public static class SocketPlug
     private const int DefaultCloseTimeoutMs = 5000;
 
     // The longest a wait sleeps between two looks at the socket. A TCP wait
-    // ends on the segment or the timer that changes the connection, and
-    // sleeps a slice only when no signal comes (no scheduler, or a signal
-    // another thread's look took); a UDP Poll looks again every slice.
+    // ends on the segment, the timer or the close that changes the
+    // connection, and looks again after a slice when none comes; a UDP Poll
+    // looks again every slice.
     private const int WaitSliceMs = 10;
 
     // Store protocol type per socket
@@ -206,37 +206,31 @@ public static class SocketPlug
         // A TCP socket's wait ends on the segment or the timer that changes
         // its connection; a UDP socket looks again every slice.
         s_tcpStateMachines.TryGetValue(GetId(aThis), out TcpConnection? sm);
-        sm?.StartWatching();
-        try
+        int seen = sm?.ChangeCount ?? 0;
+        while (!IsReady(aThis, mode))
         {
-            while (!IsReady(aThis, mode))
+            if (timeoutMs >= 0 && Stopwatch.GetTimestamp() - deadline >= 0)
             {
-                if (timeoutMs >= 0 && Stopwatch.GetTimestamp() - deadline >= 0)
-                {
-                    return false;
-                }
-
-                uint slice = timeoutMs < 0 ? WaitSliceMs : TcpConnection.SliceBefore(deadline);
-                if (sm is not null)
-                {
-                    sm.WaitChanged(slice);
-                }
-                else
-                {
-                    // A sleep, not TimerManager.Wait, which halts and keeps
-                    // the CPU from the kit worker that would bring the
-                    // datagram.
-                    TcpConnection.PollTimers();
-                    Thread.Sleep((int)slice);
-                }
+                return false;
             }
 
-            return true;
+            uint slice = timeoutMs < 0 ? WaitSliceMs : TcpConnection.SliceBefore(deadline);
+            if (sm is not null)
+            {
+                sm.WaitChanged(seen, slice);
+                seen = sm.ChangeCount;
+            }
+            else
+            {
+                // A sleep, not TimerManager.Wait, which halts and keeps
+                // the CPU from the kit worker that would bring the
+                // datagram.
+                TcpConnection.PollTimers();
+                Thread.Sleep((int)slice);
+            }
         }
-        finally
-        {
-            sm?.StopWatching();
-        }
+
+        return true;
     }
 
     // Whether the socket is ready for mode. Throws once the socket is closed,
@@ -382,26 +376,20 @@ public static class SocketPlug
     // does on every platform (OperationAborted is what AcceptAsync throws).
     private static TcpConnection WaitAccept(TcpConnection listener)
     {
-        listener.StartWatching();
-        try
+        TcpConnection? connection;
+        int seen = listener.ChangeCount;
+        while ((connection = listener.TryAccept()) is null)
         {
-            TcpConnection? connection;
-            while ((connection = listener.TryAccept()) is null)
+            if (listener.Status != Status.LISTEN)
             {
-                if (listener.Status != Status.LISTEN)
-                {
-                    throw new SocketException((int)SocketError.Interrupted);
-                }
-
-                listener.WaitChanged(WaitSliceMs);
+                throw new SocketException((int)SocketError.Interrupted);
             }
 
-            return connection;
+            listener.WaitChanged(seen, WaitSliceMs);
+            seen = listener.ChangeCount;
         }
-        finally
-        {
-            listener.StopWatching();
-        }
+
+        return connection;
     }
 
     [PlugMember]
@@ -629,37 +617,29 @@ public static class SocketPlug
         int timeout = s_sendTimeouts.TryGetValue(id, out int sendTimeout) ? sendTimeout : 0;
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
         int queued = 0;
-        sm.StartWatching();
-        try
+        while (queued < data.Length)
         {
-            while (queued < data.Length)
+            // The count is read before the look, so the wait below ends on
+            // an acknowledgment that comes after it.
+            int seen = sm.ChangeCount;
+            int taken = sm.QueueSend(data[queued..]);
+            if (taken < 0)
             {
-                // Signals from before the look are dropped first, so the wait
-                // below ends on an acknowledgment that comes after it.
-                sm.ClearChanged();
-                int taken = sm.QueueSend(data[queued..]);
-                if (taken < 0)
-                {
-                    throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.Shutdown : sm.Error));
-                }
-
-                queued += taken;
-                if (queued == data.Length)
-                {
-                    break;
-                }
-
-                if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
-                {
-                    throw new SocketException((int)SocketError.TimedOut);
-                }
-
-                sm.WaitChanged(WaitSliceMs);
+                throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.Shutdown : sm.Error));
             }
-        }
-        finally
-        {
-            sm.StopWatching();
+
+            queued += taken;
+            if (queued == data.Length)
+            {
+                break;
+            }
+
+            if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
+            {
+                throw new SocketException((int)SocketError.TimedOut);
+            }
+
+            sm.WaitChanged(seen, WaitSliceMs);
         }
 
         return data.Length;
@@ -783,33 +763,25 @@ public static class SocketPlug
         // which ends on the segment that brings the bytes or the FIN.
         int timeout = s_receiveTimeouts.TryGetValue(id, out int receiveTimeout) ? receiveTimeout : 0;
         long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
-        Status status;
-        int read;
-        sm.StartWatching();
-        try
+        // The status is read before the bytes: the receive path appends a
+        // segment's bytes before it moves the status on for the FIN that
+        // came with them, so a status that says the peer closed its side
+        // comes with everything it sent. A zero read here means nothing
+        // arrived yet, or another reader on this socket took the bytes.
+        int seen = sm.ChangeCount;
+        Status status = sm.Status;
+        int read = sm.ReadData(target);
+        while (read == 0 && status == Status.ESTABLISHED)
         {
-            // The status is read before the bytes: the receive path appends a
-            // segment's bytes before it moves the status on for the FIN that
-            // came with them, so a status that says the peer closed its side
-            // comes with everything it sent. A zero read here means nothing
-            // arrived yet, or another reader on this socket took the bytes.
+            if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
+            {
+                throw new SocketException((int)SocketError.TimedOut);
+            }
+
+            sm.WaitChanged(seen, WaitSliceMs);
+            seen = sm.ChangeCount;
             status = sm.Status;
             read = sm.ReadData(target);
-            while (read == 0 && status == Status.ESTABLISHED)
-            {
-                if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
-                {
-                    throw new SocketException((int)SocketError.TimedOut);
-                }
-
-                sm.WaitChanged(WaitSliceMs);
-                status = sm.Status;
-                read = sm.ReadData(target);
-            }
-        }
-        finally
-        {
-            sm.StopWatching();
         }
 
         if (read > 0)
@@ -828,6 +800,14 @@ public static class SocketPlug
         if (sm.Error != SocketError.Success)
         {
             throw new SocketException((int)sm.Error);
+        }
+
+        // This end sent its FIN, which only a close of the socket does here:
+        // a receive the close ended on another thread throws, as .NET's
+        // does for a socket disposed under it.
+        if (status is Status.FIN_WAIT1 or Status.FIN_WAIT2 or Status.CLOSING or Status.TIME_WAIT)
+        {
+            throw new SocketException((int)SocketError.ConnectionAborted);
         }
 
         return 0;
