@@ -442,7 +442,8 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// Hands a received segment to the connection its four-tuple names. A
     /// SYN that opens a new connection between the ends of one in TIME_WAIT,
-    /// past that one's sequence numbers, ends it and goes to the listener
+    /// past that one's sequence numbers, ends it and goes to the listener,
+    /// and the new connection's sequence numbers start past the old one's
     /// (RFC 1122, section 4.2.2.13). Under the stack's lock.
     /// </summary>
     internal static void Deliver(TcpPacket packet)
@@ -451,6 +452,15 @@ internal class TcpConnection : IDisposable
         if (connection is { Status: Status.TIME_WAIT } && packet._syn && !packet._ack
             && !SequenceBefore(packet.SequenceNumber, connection.TCB.RcvNxt))
         {
+            // Past the last number the old connection sent, with the margin
+            // Linux adds (tcp_timewait_state_process): a late segment of the
+            // old connection then falls before the new one's window.
+            uint firstSequence = connection.TCB.SndNxt + ushort.MaxValue + 2;
+            if (SequenceBefore(s_sequenceCounter, firstSequence))
+            {
+                s_sequenceCounter = firstSequence;
+            }
+
             connection.Status = Status.CLOSED;
             connection._timerDeadline = 0;
             RemoveConnection(connection);

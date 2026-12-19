@@ -83,6 +83,8 @@ public class Kernel : Sys.Kernel
     private const ushort SegmentSizePeerPort = 40005;
     private const ushort TimeWaitListenPort = 6006;
     private const ushort TimeWaitPeerPort = 40006;
+    private const ushort TimeWaitReopenListenPort = 6009;
+    private const ushort TimeWaitReopenPeerPort = 40009;
 
     // What the scripted peer of a socket offers in its handshake unless a
     // cell tests either: Linux's first window, and the segment size of a
@@ -149,7 +151,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 44);
+        TR.Start("Network Tests", expectedTests: 45);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -206,6 +208,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_RespectsPeerWindow", TestTCPRespectsPeerWindow);
         TR.Run("TCP_SegmentsAtPeerMss", TestTCPSegmentsAtPeerMss);
         TR.Run("TCP_TimeWaitAcksRepeatedFin", TestTCPTimeWaitAcksRepeatedFin);
+        TR.Run("TCP_TimeWaitReopenStartsPastOldSequence", TestTCPTimeWaitReopenStartsPastOldSequence);
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
         TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
@@ -2339,6 +2342,70 @@ public class Kernel : Sys.Kernel
             List<TcpPacket> again = scripted.Peer.Repeat();
             Assert.True(again.Count == 1 && again[0]._ack && again[0].AckNumber == peerFin + 1,
                 "A FIN sent again should be acknowledged again, got " + again.Count + " segments");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPTimeWaitReopenStartsPastOldSequence()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, TimeWaitReopenListenPort, TimeWaitReopenPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // This end sends 3000 bytes, which take its sequence numbers past
+            // the next initial one the stack hands out, then closes first and
+            // waits in TIME_WAIT.
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(new byte[3000]);
+            WaitForDataSegments(scripted.Peer, mark, 3, 500);
+            scripted.Peer.Send(TcpFlags.ACK);
+            scripted.Accepted.Close(0);
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+
+            TcpConnection? old = scripted.Peer.Find();
+            Assert.True(old?.Status == Status.TIME_WAIT,
+                "The connection should wait in TIME_WAIT, status " + (old is null ? "none" : TcpConnection.Table[(int)old.Status]));
+            if (old is null)
+            {
+                return;
+            }
+
+            uint oldEnd;
+            using (NetworkStackLock.Enter())
+            {
+                oldEnd = old.TCB.SndNxt;
+            }
+
+            // The peer connects again from the same port, past the old
+            // connection's numbers: the SYN ends TIME_WAIT, and the new
+            // connection's numbers start past the old one's, so a late
+            // segment of the old connection falls outside it (RFC 1122,
+            // section 4.2.2.13).
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.SYN, scripted.Peer.NextSequence + 100_000, 0);
+            TcpPacket? synAck = null;
+            foreach (TcpPacket answer in answers)
+            {
+                if (answer._syn && answer._ack)
+                {
+                    synAck = answer;
+                }
+            }
+
+            Assert.True(synAck is not null, "A SYN past TIME_WAIT's numbers should open a new connection, got " + DescribeSegments(answers));
+            if (synAck is not null)
+            {
+                Assert.True((int)(synAck.SequenceNumber - oldEnd) > 0,
+                    "The new connection should start after the old one's last number, " + oldEnd + ", started at " + synAck.SequenceNumber);
+            }
         }
         finally
         {
