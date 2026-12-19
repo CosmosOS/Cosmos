@@ -61,6 +61,13 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
     public int Refused { get; private set; }
 
     /// <summary>
+    /// Run with the array each time <see cref="Send"/> refuses a frame, under
+    /// the stack's lock, which every send holds: a cell sees what the stack
+    /// holds while the packet is still queued. It only reads and counts.
+    /// </summary>
+    public Action<byte[]>? Refusing { get; set; }
+
+    /// <summary>
     /// While true, <see cref="Send"/> keeps each array it takes in
     /// <see cref="Arrays"/>. Set and read under the stack's lock.
     /// </summary>
@@ -104,6 +111,7 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
         {
             RefuseNext--;
             Refused++;
+            Refusing?.Invoke(data);
             return false;
         }
 

@@ -38,7 +38,8 @@ internal static class IPv6OutgoingBuffer
 
     /// <summary>
     /// Queues a packet, resolving the sending device from the packet's source
-    /// address.
+    /// address. A packet it refuses never enters the queue, so it hands back
+    /// here the frame a connection's segment was lent.
     /// </summary>
     /// <param name="packet">The packet.</param>
     /// <returns>False when no configured interface carries the packet's source address.</returns>
@@ -48,6 +49,7 @@ internal static class IPv6OutgoingBuffer
         {
             if (!NetworkStack.AddressMap.TryGetValue(packet.SourceIP, out INetworkDevice? device))
             {
+                packet.ReleaseFrame();
                 return false;
             }
 
