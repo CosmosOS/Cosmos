@@ -191,10 +191,12 @@ public class Kernel : Sys.Kernel
     private const ushort ListenerCloseListenPort = 6010;
     private const ushort ListenerClosePeerPort = 40014;
     private const ushort AcceptAbortListenPort = 6011;
+    private const ushort HandshakeResetListenPort = 6032;
+    private const ushort HandshakeResetPeerPort = 40050;
 
     // How the thread of TCP_AcceptAbortedByClose left Accept, 0 while it has
     // not.
-    private const int AcceptAborted = 1;
+    private const int AcceptInterrupted = 1;
     private const int AcceptFailedOtherwise = 2;
     private const int AcceptReturned = 3;
     private static int s_acceptOutcome;
@@ -306,7 +308,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 71);
+        TR.Start("Network Tests", expectedTests: 72);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -404,6 +406,7 @@ public class Kernel : Sys.Kernel
         // a thread blocked accepting on it
         TR.Run("TCP_AcceptQueue", TestTCPAcceptQueue);
         TR.Run("TCP_BacklogLimit", TestTCPBacklogLimit);
+        TR.Run("TCP_HandshakeResetFreesBacklog", TestTCPHandshakeResetFreesBacklog);
         TR.Run("TCP_ListenerCloseResetsQueued", TestTCPListenerCloseResetsQueued);
         TR.Run("TCP_AcceptAbortedByClose", TestTCPAcceptAbortedByClose);
 
@@ -4089,6 +4092,44 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    private static void TestTCPHandshakeResetFreesBacklog()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, HandshakeResetListenPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer reset = PeerOf(second, HandshakeResetListenPort, HandshakeResetPeerPort);
+        ScriptedTcpPeer next = PeerOf(second, HandshakeResetListenPort, HandshakeResetPeerPort + 1);
+        try
+        {
+            // A handshake in progress fills a backlog of 1: the next peer's
+            // SYN gets no answer.
+            List<TcpPacket> answers = reset.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(answers), "The first SYN should get a SYN|ACK, got " + answers.Count + " segments");
+            List<TcpPacket> refused = next.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(refused.Count == 0, "A SYN past a backlog of 1 should get no answer, got " + refused.Count + " segments");
+
+            // The peer resets its handshake: the connection leaves the table
+            // and gives its place back, so the next peer's SYN, sent again,
+            // gets its SYN|ACK.
+            reset.Send(TcpFlags.RST);
+            Assert.True(reset.Find() is null, "The handshake the peer reset should leave the stack's table");
+            List<TcpPacket> answered = next.Repeat();
+            Assert.True(IsSynAck(answered), "Once the reset handshake gave its place back, the SYN sent again should get a SYN|ACK, got " + answered.Count + " segments");
+        }
+        finally
+        {
+            listener.Close();
+            reset.Remove();
+            next.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
     private static void TestTCPListenerCloseResetsQueued()
     {
         RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
@@ -4174,8 +4215,8 @@ public class Kernel : Sys.Kernel
             AcceptReturned => "a connection",
             _ => "another exception",
         };
-        Assert.True(outcome == AcceptAborted,
-            "Closing the listening socket should end the Accept another thread blocks in with OperationAborted, got " + how);
+        Assert.True(outcome == AcceptInterrupted,
+            "Closing the listening socket should end the Accept another thread blocks in with Interrupted, got " + how);
     }
 
     /// <summary>Accepts on <paramref name="listener"/>, and records how the call ended in <see cref="s_acceptOutcome"/>.</summary>
@@ -4189,7 +4230,7 @@ public class Kernel : Sys.Kernel
         catch (Exception ex)
         {
             Volatile.Write(ref s_acceptOutcome,
-                ex is SocketException { SocketErrorCode: SocketError.OperationAborted } ? AcceptAborted : AcceptFailedOtherwise);
+                ex is SocketException { SocketErrorCode: SocketError.Interrupted } ? AcceptInterrupted : AcceptFailedOtherwise);
         }
     }
 
