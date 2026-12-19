@@ -680,7 +680,10 @@ internal class TcpConnection : IDisposable
     #region Process Status
 
     /// <summary>
-    /// Processes a TCP LISTEN state packet and updates the connection status accordingly.
+    /// Processes a segment that reaches a listening connection (RFC 9293,
+    /// section 3.10.7.2): a reset is ignored, an acknowledgment gets a reset,
+    /// and a SYN starts a handshake. Anything else, a FIN without the ACK
+    /// flag or a SYN|FIN, opens nothing and is dropped, as Linux drops it.
     /// </summary>
     public void ProcessListen(TcpPacket packet)
     {
@@ -688,20 +691,16 @@ internal class TcpConnection : IDisposable
         {
             Serial.WriteString("[TCP] RST received at LISTEN state, packet passed.\n");
         }
-        else if (packet._fin)
-        {
-            Serial.WriteString("[TCP] Connection closed! (FIN received on LISTEN state)\n");
-        }
         else if (packet._ack)
         {
             // An acknowledgment of nothing this listener sent: a late segment
-            // of a connection that ended. It gets a reset, at the
-            // acknowledged sequence number, so the peer drops its side (RFC
-            // 9293, section 3.10.7.2). The listener keeps listening.
+            // of a connection that ended, a FIN the peer sends again
+            // included. It gets a reset, at the acknowledged sequence number,
+            // so the peer drops its side. The listener keeps listening.
             new TcpPacket(packet.DestinationIP, packet.SourceIP, packet.DestinationPort, packet.SourcePort,
                 packet.AckNumber, 0, 20, (byte)TcpFlags.RST, 0, 0).Network.Enqueue();
         }
-        else if (packet._syn)
+        else if (packet._syn && !packet._fin)
         {
             LocalEndPoint.Address = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
             RemoteEndPoint.Address = packet.SourceIP;

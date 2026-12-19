@@ -94,6 +94,10 @@ public class Kernel : Sys.Kernel
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
 
+    // The scripted cell of a listener that gets a stray FIN|ACK.
+    private const ushort StrayFinListenPort = 6008;
+    private const ushort StrayFinPeerPort = 40008;
+
     // The lowest retransmission timeout, and how much earlier a first copy
     // may reach the device than the timeout says: the original leaves the
     // queue after the timer is armed.
@@ -145,7 +149,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 43);
+        TR.Start("Network Tests", expectedTests: 44);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -194,9 +198,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ConnectRefused", TestTCPConnectRefused);
 
         // TCP reliability against a scripted peer, connected to a socket in
-        // all but the last two: retransmission, the peer's window and
-        // segment size, TIME_WAIT, a frame the driver refuses, and a stray
-        // acknowledgment on a listening port
+        // all but the last three: retransmission, the peer's window and
+        // segment size, TIME_WAIT, a frame the driver refuses, and stray
+        // segments on a listening port
         TR.Run("TCP_RetransmitsLostSegment", TestTCPRetransmitsLostSegment);
         TR.Run("TCP_FastRetransmit", TestTCPFastRetransmit);
         TR.Run("TCP_RespectsPeerWindow", TestTCPRespectsPeerWindow);
@@ -204,6 +208,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_TimeWaitAcksRepeatedFin", TestTCPTimeWaitAcksRepeatedFin);
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
+        TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -2371,6 +2376,27 @@ public class Kernel : Sys.Kernel
 
     private static void TestTCPListenerResetsStrayAck()
     {
+        CheckListenerResetsStray(TcpFlags.ACK, StrayAckListenPort, StrayAckPeerPort, "acknowledgment");
+    }
+
+    private static void TestTCPListenerResetsStrayFinAck()
+    {
+        // The peer sends its FIN again, its acknowledgment lost, after the
+        // connection left the table (TIME_WAIT ended early, or this end gave
+        // up). It acknowledges something too, so it gets the same reset, and
+        // the peer drops its side instead of sending the FIN until it gives
+        // up in turn.
+        CheckListenerResetsStray(TcpFlags.FIN | TcpFlags.ACK, StrayFinListenPort, StrayFinPeerPort, "FIN|ACK");
+    }
+
+    /// <summary>
+    /// Sends a late segment of a connection that ended, with
+    /// <paramref name="flags"/>, to the listener of <paramref name="listenPort"/>:
+    /// it gets one reset at the number it acknowledged, and the listener
+    /// keeps listening for the next client.
+    /// </summary>
+    private static void CheckListenerResetsStray(TcpFlags flags, ushort listenPort, ushort peerPort, string segmentName)
+    {
         RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
         if (!s_networkConfigured)
         {
@@ -2384,16 +2410,13 @@ public class Kernel : Sys.Kernel
             return;
         }
 
-        ScriptedTcpPeer peer = new(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), StrayAckListenPort, StrayAckPeerPort, 7000);
+        ScriptedTcpPeer peer = new(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), listenPort, peerPort, 7000);
         try
         {
-            // A late acknowledgment of a connection that ended reaches the
-            // port's listener. It gets a reset at the acknowledged number,
-            // and the listener keeps listening for the next client.
             const uint acknowledged = 123456;
-            List<TcpPacket> answers = peer.Send(TcpFlags.ACK, acknowledgment: acknowledged);
+            List<TcpPacket> answers = peer.Send(flags, acknowledgment: acknowledged);
             Assert.True(answers.Count == 1 && answers[0]._rst && answers[0].SequenceNumber == acknowledged,
-                "A stray acknowledgment should get one reset at the number it acknowledged, got " + answers.Count + " segments");
+                "A stray " + segmentName + " should get one reset at the number it acknowledged, got " + answers.Count + " segments");
             Assert.True(peer.Connection.Status == Status.LISTEN,
                 "The listener should keep listening, status " + TcpConnection.Table[(int)peer.Connection.Status]);
         }
