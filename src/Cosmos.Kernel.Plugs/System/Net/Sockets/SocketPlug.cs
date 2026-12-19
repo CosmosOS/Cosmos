@@ -683,19 +683,11 @@ public static class SocketPlug
         return size;
     }
 
+    // The bytes go straight into the caller's span: ReadData copies and
+    // consumes them in one step, so no array of the span's length stands
+    // between the connection's buffer and the caller.
     [PlugMember]
     public static int Receive(Socket aThis, Span<byte> buffer, SocketFlags socketFlags)
-    {
-        // The bytes land in an array first and are copied back: the read
-        // consumes them, so a dropped copy would lose them.
-        byte[] received = new byte[buffer.Length];
-        int count = Receive(aThis, received, 0, received.Length, socketFlags);
-        received.AsSpan(0, count).CopyTo(buffer);
-        return count;
-    }
-
-    [PlugMember]
-    public static int Receive(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
         int id = GetId(aThis);
         if (!s_protocolTypes.TryGetValue(id, out var proto))
@@ -705,23 +697,28 @@ public static class SocketPlug
 
         if (proto == ProtocolType.Udp)
         {
-            return ReceiveUdp(aThis, buffer, offset, size);
+            return ReceiveUdp(aThis, buffer);
         }
         else
         {
-            return ReceiveTcp(aThis, buffer, offset, size);
+            return ReceiveTcp(aThis, buffer);
         }
     }
 
-    public static int ReceiveUdp(Socket aThis, byte[] buffer, int offset, int size)
+    [PlugMember]
+    public static int Receive(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
+    {
+        ThrowIfRangeInvalid(buffer, offset, size);
+        return Receive(aThis, buffer.AsSpan(offset, size), socketFlags);
+    }
+
+    public static int ReceiveUdp(Socket aThis, Span<byte> target)
     {
         int id = GetId(aThis);
         if (!s_udpClients.TryGetValue(id, out var client))
         {
             throw new InvalidOperationException("UDP socket not initialized");
         }
-
-        ThrowIfRangeInvalid(buffer, offset, size);
 
         KernelEndPoint ep = new(Address4.Zero, 0);
         byte[]? data = client.Receive(ref ep, UdpPollTimeoutMs);
@@ -731,13 +728,13 @@ public static class SocketPlug
             return 0;
         }
 
-        int bytesToCopy = Math.Min(data.Length, size);
-        Buffer.BlockCopy(data, 0, buffer, offset, bytesToCopy);
+        int bytesToCopy = Math.Min(data.Length, target.Length);
+        data.AsSpan(0, bytesToCopy).CopyTo(target);
 
         return bytesToCopy;
     }
 
-    public static int ReceiveTcp(Socket aThis, byte[] buffer, int offset, int size)
+    public static int ReceiveTcp(Socket aThis, Span<byte> target)
     {
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
@@ -746,13 +743,10 @@ public static class SocketPlug
             throw new InvalidOperationException("Must establish a connection before receiving data.");
         }
 
-        ThrowIfRangeInvalid(buffer, offset, size);
-
         // The bytes are taken through ReadData, which copies and consumes
         // them in one step under the stack's lock: the kit worker appends to
         // the same buffer under it.
-        Span<byte> target = buffer.AsSpan(offset, size);
-        if (size == 0)
+        if (target.Length == 0)
         {
             return 0;
         }
