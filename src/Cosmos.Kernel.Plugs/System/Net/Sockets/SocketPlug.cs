@@ -377,8 +377,9 @@ public static class SocketPlug
     }
 
     // Blocks as .NET's Accept does, until a connection completed its
-    // handshake on the listening connection's port, and throws once another
-    // thread closed the socket, as .NET's does on Linux.
+    // handshake on the listening connection's port. Once another thread
+    // closed the socket it throws Interrupted, as .NET's synchronous Accept
+    // does on every platform (OperationAborted is what AcceptAsync throws).
     private static TcpConnection WaitAccept(TcpConnection listener)
     {
         listener.StartWatching();
@@ -389,7 +390,7 @@ public static class SocketPlug
             {
                 if (listener.Status != Status.LISTEN)
                 {
-                    throw new SocketException((int)SocketError.OperationAborted);
+                    throw new SocketException((int)SocketError.Interrupted);
                 }
 
                 listener.WaitChanged(WaitSliceMs);
