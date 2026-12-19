@@ -480,7 +480,8 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// Hands a received segment to the connection its four-tuple names. A
     /// SYN that opens a new connection between the ends of one in TIME_WAIT,
-    /// past that one's sequence numbers, ends it and goes to the listener
+    /// past that one's sequence numbers, ends it and goes to the listener,
+    /// and the new connection's sequence numbers start past the old one's
     /// (RFC 1122, section 4.2.2.13). Under the stack's lock.
     /// </summary>
     internal static void Deliver(TcpPacket packet)
@@ -489,6 +490,15 @@ internal class TcpConnection : IDisposable
         if (connection is { Status: Status.TIME_WAIT } && packet._syn && !packet._ack
             && !SequenceBefore(packet.SequenceNumber, connection.TCB.RcvNxt))
         {
+            // Past the last number the old connection sent, with the margin
+            // Linux adds (tcp_timewait_state_process): a late segment of the
+            // old connection then falls before the new one's window.
+            uint firstSequence = connection.TCB.SndNxt + ushort.MaxValue + 2;
+            if (SequenceBefore(s_sequenceCounter, firstSequence))
+            {
+                s_sequenceCounter = firstSequence;
+            }
+
             connection.Status = Status.CLOSED;
             connection._timerDeadline = 0;
             RemoveConnection(connection);
@@ -872,27 +882,29 @@ internal class TcpConnection : IDisposable
     #region Process Status
 
     /// <summary>
-    /// Processes a TCP LISTEN state packet and updates the connection status accordingly.
+    /// Processes a segment that reaches a listening connection (RFC 9293,
+    /// section 3.10.7.2): a reset is ignored, an acknowledgment gets a reset,
+    /// and a SYN starts a handshake. Anything else, a FIN without the ACK
+    /// flag or a SYN|FIN, opens nothing and is dropped, as Linux drops it.
     /// </summary>
     public void ProcessListen(TcpPacket packet)
     {
-        if (packet._rst || packet._fin)
+        if (packet._rst)
         {
-            // Dropped: a reset on a port that only listens resets nothing,
-            // and a FIN finds no connection to close.
+            // Dropped: a reset on a port that only listens resets nothing.
             return;
         }
 
         if (packet._ack)
         {
             // An acknowledgment of nothing this listener sent: a late segment
-            // of a connection that ended. It gets a reset, at the
-            // acknowledged sequence number, so the peer drops its side (RFC
-            // 9293, section 3.10.7.2). The listener keeps listening.
+            // of a connection that ended, a FIN the peer sends again
+            // included. It gets a reset, at the acknowledged sequence number,
+            // so the peer drops its side. The listener keeps listening.
             new TcpPacket(packet.DestinationIP, packet.SourceIP, packet.DestinationPort, packet.SourcePort,
                 packet.AckNumber, 0, 20, (byte)TcpFlags.RST, 0, 0).Network.Enqueue();
         }
-        else if (packet._syn)
+        else if (packet._syn && !packet._fin)
         {
             _children ??= [];
             if (_children.Count >= _backlog)
@@ -1027,6 +1039,9 @@ internal class TcpConnection : IDisposable
             return;
         }
 
+        // A segment without the ACK flag is dropped once the connection is
+        // synchronized (RFC 9293, section 3.10.7.4), a FIN included: taken,
+        // it ended the peer's stream without the gap test below.
         if (packet._ack)
         {
             // Something not yet sent
@@ -1079,10 +1094,6 @@ internal class TcpConnection : IDisposable
                 ReceiveFin();
                 return;
             }
-        }
-        else if (packet._fin)
-        {
-            ReceiveFin();
         }
     }
 
