@@ -243,7 +243,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 60);
+        TR.Start("Network Tests", expectedTests: 62);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -273,6 +273,8 @@ public class Kernel : Sys.Kernel
         TR.Run("PacketSeam_CraftedEchoRoundTrip", TestPacketSeamCraftedEchoRoundTrip);
         TR.Run("PacketSeam_CraftedUdpRoundTrip", TestPacketSeamCraftedUdpRoundTrip);
         TR.Run("PacketSeam_SendUnroutableReturnsFalse", TestPacketSeamSendUnroutable);
+        TR.Run("PacketSeam_BuildKeepsAddresses", TestPacketSeamBuildKeepsAddresses);
+        TR.Run("PacketSeam_MacSettersAllocateNothing", TestPacketSeamMacSettersAllocateNothing);
 
         // TCP tests
         TR.Run("TCP_ClientConnect", TestTCPClientConnect);
@@ -1291,6 +1293,110 @@ public class Kernel : Sys.Kernel
         Address4 unconfigured = new(192, 168, 250, 250);
         IcmpEchoRequest request = new(unconfigured, new Address4(10, 0, 2, 2), 1, 1);
         Assert.True(!NetworkStack.Send(request), "Send should return false for a source address no interface carries");
+    }
+
+    // A full segment's payload, and what building one may allocate beside
+    // the bytes of its frame: the array's header and the two packet objects,
+    // 174 bytes on 64-bit, with room for a field added to either. Before the
+    // addresses were kept, the build parsed four MAC addresses and four IPv4
+    // addresses back out of the frame, 352 bytes more.
+    private const int FullSegmentPayload = 1460;
+    private const int BuildBytesBesideFrame = 256;
+
+    private static void TestPacketSeamBuildKeepsAddresses()
+    {
+        Address4 source = new(10, 0, 2, 15);
+        Address4 destination = new(10, 0, 2, 2);
+        byte[] payload = new byte[FullSegmentPayload];
+
+        // The first build runs what runs once; the ones measured after it
+        // allocate their frame and their two packet objects, and parse no
+        // address back out of the frame they wrote.
+        TcpPacket segment = new(source, destination, 6100, 40100, 1, 1, (byte)TcpFlags.ACK, 8192, payload.AsSpan());
+        const int Builds = 16;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < Builds; i++)
+        {
+            segment = new TcpPacket(source, destination, 6100, 40100, 1, 1, (byte)TcpFlags.ACK, 8192, payload.AsSpan());
+        }
+
+        long perBuild = (GC.GetAllocatedBytesForCurrentThread() - before) / Builds;
+        int frame = segment.Network.RawData.Length;
+        Log.WriteString("[Test] Segment build: " + perBuild + " bytes for a " + frame + "-byte frame\n");
+        Assert.True(perBuild - frame <= BuildBytesBesideFrame,
+            "Building a segment should allocate its " + frame + "-byte frame and its two packet objects, it allocated "
+            + (perBuild - frame) + " bytes beside the frame");
+        Assert.True(segment.SourceIP.Equals(source) && segment.DestinationIP.Equals(destination),
+            "A built segment should report the addresses it was built with, got " + segment.SourceIP + " to " + segment.DestinationIP);
+
+        // The same over IPv6, whose packet keeps the two addresses it was
+        // given as the IPv4 one does: 238 bytes beside the frame on 64-bit,
+        // 64 more than over IPv4, the two 16-byte arrays Address6.ToBytes
+        // hands the build being 80 and the packet object 16 smaller. The
+        // IPv6 header is 20 bytes longer, so a full segment carries 20 less.
+        // Before the addresses were kept, the build parsed four MAC
+        // addresses and four IPv6 addresses back out of the frame, 384
+        // bytes more, 128 of them the IPv6 addresses.
+        Address6 source6 = new(0xFE80_0000, 0, 0x5054_00FF, 0xFE12_3456);
+        Address6 destination6 = new(0xFE80_0000, 0, 0, 2);
+        byte[] payload6 = new byte[FullSegmentPayload - 20];
+        TcpPacket segment6 = new(source6, destination6, 6100, 40100, 1, 1, (byte)TcpFlags.ACK, 8192, payload6.AsSpan());
+        long before6 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < Builds; i++)
+        {
+            segment6 = new TcpPacket(source6, destination6, 6100, 40100, 1, 1, (byte)TcpFlags.ACK, 8192, payload6.AsSpan());
+        }
+
+        long perBuild6 = (GC.GetAllocatedBytesForCurrentThread() - before6) / Builds;
+        int frame6 = segment6.Network.RawData.Length;
+        Log.WriteString("[Test] Segment build over IPv6: " + perBuild6 + " bytes for a " + frame6 + "-byte frame\n");
+        Assert.True(perBuild6 - frame6 <= BuildBytesBesideFrame + 64,
+            "Building a segment over IPv6 should allocate its " + frame6 + "-byte frame, its two packet objects and two 16-byte arrays, it allocated "
+            + (perBuild6 - frame6) + " bytes beside the frame");
+        Assert.True(segment6.SourceIP.Equals(source6) && segment6.DestinationIP.Equals(destination6),
+            "A segment built over IPv6 should report the addresses it was built with, got " + segment6.SourceIP + " to " + segment6.DestinationIP);
+    }
+
+    private static void TestPacketSeamMacSettersAllocateNothing()
+    {
+        Address4 source = new(10, 0, 2, 15);
+        Address4 destination = new(10, 0, 2, 2);
+        byte[] payload = new byte[16];
+        TcpPacket segment = new(source, destination, 6100, 40100, 1, 1, (byte)TcpFlags.ACK, 8192, payload.AsSpan());
+
+        // Not the address of the suite's own device: the build looked that
+        // one up from the source address, so the frame holds it before any
+        // write and a setter that did nothing would go unseen.
+        byte[] deviceBytes = [0x02, 0x00, 0x00, 0xAA, 0xBB, 0x01];
+        byte[] gatewayBytes = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02];
+        MacAddress device = new(deviceBytes);
+        MacAddress gateway = new(gatewayBytes);
+        Assert.True(!segment.Network.SourceMac.Equals(device) && !segment.Network.DestinationMac.Equals(gateway),
+            "The packet should not hold the MAC addresses this cell writes before it writes them, it holds "
+            + segment.Network.SourceMac + " to " + segment.Network.DestinationMac);
+
+        // The transmit path writes the sending device's address when it
+        // queues the packet, then the one ARP resolved when it sends it:
+        // each write puts the address in the frame and keeps it.
+        const int Rounds = 16;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < Rounds; i++)
+        {
+            segment.Network.SourceMac = device;
+            segment.Network.DestinationMac = gateway;
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Log.WriteString("[Test] MAC writes: " + allocated + " bytes over " + Rounds + " rounds\n");
+        Assert.True(allocated == 0, "Writing the MAC addresses of a built packet should allocate nothing, " + Rounds + " rounds allocated " + allocated + " bytes");
+
+        byte[] frame = segment.Network.RawData;
+        Assert.True(frame.AsSpan(0, 6).SequenceEqual(gatewayBytes) && frame.AsSpan(6, 6).SequenceEqual(deviceBytes),
+            "The frame should carry the MAC addresses written, destination first");
+        Assert.True(segment.Network.SourceMac.Equals(device) && segment.Network.DestinationMac.Equals(gateway),
+            "The packet should report the MAC addresses written, got " + segment.Network.SourceMac + " to " + segment.Network.DestinationMac);
+        Assert.True(segment.SourceIP.Equals(source) && segment.DestinationIP.Equals(destination),
+            "Writing the MAC addresses should leave the IP addresses alone, got " + segment.SourceIP + " to " + segment.DestinationIP);
     }
 
     // ==================== TCP Tests ====================
