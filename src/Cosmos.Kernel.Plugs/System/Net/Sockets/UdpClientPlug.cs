@@ -11,8 +11,8 @@ namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
 public static class UdpClientPlug
 {
     // Store client socket per instance
-    public static readonly Dictionary<int, Socket> _clientSockets = [];
-    public static readonly Dictionary<int, bool> _active = [];
+    internal static readonly PlugTable<Socket> s_clientSockets = new();
+    internal static readonly PlugTable<bool> s_active = new();
 
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(UdpClient aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -28,8 +28,8 @@ public static class UdpClientPlug
 
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
-        _clientSockets[id] = socket;
-        _active[id] = false;
+        s_clientSockets[id] = socket;
+        s_active[id] = false;
 
         socket.Bind(localEP);
     }
@@ -41,8 +41,8 @@ public static class UdpClientPlug
 
         var socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
-        _clientSockets[id] = socket;
-        _active[id] = false;
+        s_clientSockets[id] = socket;
+        s_active[id] = false;
     }
 
     [PlugMember(".ctor")]
@@ -52,8 +52,8 @@ public static class UdpClientPlug
 
         var socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
-        _clientSockets[id] = socket;
-        _active[id] = false;
+        s_clientSockets[id] = socket;
+        s_active[id] = false;
 
         // Bind to the specified port
         var localEP = family == AddressFamily.InterNetwork
@@ -69,34 +69,34 @@ public static class UdpClientPlug
 
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         int id = GetId(aThis);
-        _clientSockets[id] = socket;
-        _active[id] = false;
+        s_clientSockets[id] = socket;
+        s_active[id] = false;
 
         // Connect to remote endpoint
         IPAddress address = IPAddress.Parse(hostname);
         socket.Connect(address, port);
-        _active[id] = true;
+        s_active[id] = true;
     }
 
     [PlugMember("get_Client")]
     public static Socket? get_Client(UdpClient aThis)
     {
         int id = GetId(aThis);
-        return _clientSockets.TryGetValue(id, out var socket) ? socket : null;
+        return s_clientSockets.TryGetValue(id, out var socket) ? socket : null;
     }
 
     [PlugMember("set_Client")]
     public static void set_Client(UdpClient aThis, Socket value)
     {
         int id = GetId(aThis);
-        _clientSockets[id] = value;
+        s_clientSockets[id] = value;
     }
 
     [PlugMember("get_Available")]
     public static int get_Available(UdpClient aThis)
     {
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             return 0;
         }
@@ -109,26 +109,26 @@ public static class UdpClientPlug
     {
         IPAddress address = IPAddress.Parse(hostname);
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             return;
         }
 
         socket.Connect(address, port);
-        _active[id] = true;
+        s_active[id] = true;
     }
 
     [PlugMember]
     public static void Connect(UdpClient aThis, IPAddress addr, int port)
     {
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             return;
         }
 
         socket.Connect(addr, port);
-        _active[id] = true;
+        s_active[id] = true;
     }
 
     [PlugMember]
@@ -143,11 +143,11 @@ public static class UdpClientPlug
         Log.WriteString("[UdpClientPlug] Send(dgram, bytes)\n");
 
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("UdpClient socket not initialized");
         }
-        if (!_active.TryGetValue(id, out bool active) || !active)
+        if (!s_active.TryGetValue(id, out bool active) || !active)
         {
             throw new InvalidOperationException("UdpClient not connected - use Send with endpoint");
         }
@@ -161,7 +161,7 @@ public static class UdpClientPlug
         Log.WriteString("[UdpClientPlug] Send(dgram, bytes, endPoint)\n");
 
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("UdpClient socket not initialized");
         }
@@ -178,7 +178,7 @@ public static class UdpClientPlug
         var endPoint = new IPEndPoint(address, port);
 
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("UdpClient socket not initialized");
         }
@@ -192,7 +192,7 @@ public static class UdpClientPlug
         Log.WriteString("[UdpClientPlug] Receive()\n");
 
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("UdpClient socket not initialized");
         }
@@ -231,11 +231,11 @@ public static class UdpClientPlug
     public static void Dispose(UdpClient aThis, bool disposing)
     {
         int id = GetId(aThis);
-        if (_clientSockets.TryGetValue(id, out var socket))
+        if (s_clientSockets.TryGetValue(id, out var socket))
         {
-            _clientSockets.Remove(id);
+            s_clientSockets.Remove(id);
             socket.Close();
         }
-        _active.Remove(id);
+        s_active.Remove(id);
     }
 }

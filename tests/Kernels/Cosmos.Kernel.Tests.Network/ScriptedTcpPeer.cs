@@ -38,11 +38,13 @@ internal sealed class ScriptedTcpPeer
     private byte[]? _last;
 
     /// <summary>
-    /// The connection under test, the one the peer put in LISTEN: listening
-    /// until the first SYN. A peer of a socket finds its connection through
-    /// <see cref="Find"/>.
+    /// The connection the peer put in LISTEN, which stays listening: each
+    /// SYN opens a connection of its own (<see cref="Connection"/>).
     /// </summary>
-    public TcpConnection Connection => _listener ?? throw new InvalidOperationException("The peer talks to a socket's connection: use Find");
+    public TcpConnection Listener => _listener ?? throw new InvalidOperationException("The cell's socket listens, not the peer");
+
+    /// <summary>The connection the peer's SYN opened on the local port, from the stack's table.</summary>
+    public TcpConnection Connection => Find() ?? throw new InvalidOperationException("No connection between the peer and the local port");
 
     /// <summary>How many frames the device sent so far, a mark for <see cref="SegmentsSince"/>.</summary>
     public int Mark => _device.FramesSent;
@@ -159,7 +161,10 @@ internal sealed class ScriptedTcpPeer
         List<TcpPacket> answers = [];
         foreach ((TcpPacket Segment, long Time) sent in SegmentsSince(before))
         {
-            answers.Add(sent.Segment);
+            if (sent.Segment.DestinationPort == _peerPort)
+            {
+                answers.Add(sent.Segment);
+            }
         }
 
         Observe();
@@ -167,8 +172,9 @@ internal sealed class ScriptedTcpPeer
     }
 
     /// <summary>
-    /// Reads the segments the connection sent since the last look, so the
-    /// peer's next segment acknowledges them.
+    /// Reads the segments the connection sent to the peer since the last
+    /// look, so the peer's next segment acknowledges them. Segments to
+    /// another port are another peer's.
     /// </summary>
     private void Observe()
     {
@@ -176,6 +182,11 @@ internal sealed class ScriptedTcpPeer
         foreach ((TcpPacket Segment, long Time) sent in SegmentsSince(_seen))
         {
             TcpPacket answer = sent.Segment;
+            if (answer.DestinationPort != _peerPort)
+            {
+                continue;
+            }
+
             uint next = answer.SequenceNumber + answer.TcpDataLength;
             if (answer._syn || answer._fin)
             {
@@ -213,8 +224,8 @@ internal sealed class ScriptedTcpPeer
 
     /// <summary>
     /// The connection between the peer and the local port in the stack's
-    /// table, the one a socket accepted; <see langword="null"/> once it left
-    /// the table.
+    /// table, the one the peer's SYN opened; <see langword="null"/> once it
+    /// left the table.
     /// </summary>
     public TcpConnection? Find()
     {
@@ -229,14 +240,12 @@ internal sealed class ScriptedTcpPeer
 
     /// <summary>
     /// Takes the peer's connections out of the stack's table, the listening
-    /// one and the one a socket accepted, and the peer out of the ARP cache.
+    /// one with the connections it holds and the one a socket accepted, and
+    /// the peer out of the ARP cache.
     /// </summary>
     public void Remove()
     {
-        if (_listener is not null)
-        {
-            TcpConnection.RemoveConnection(_listener);
-        }
+        _listener?.CloseListener();
 
         TcpConnection? accepted = Find();
         if (accepted is not null)

@@ -19,9 +19,12 @@ using DotNetDns = System.Net.Dns;
 using DotNetTcpClient = System.Net.Sockets.TcpClient;
 using DotNetTcpListener = System.Net.Sockets.TcpListener;
 using DotNetUdpClient = System.Net.Sockets.UdpClient;
+using Interlocked = System.Threading.Interlocked;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
+using Thread = System.Threading.Thread;
+using Volatile = System.Threading.Volatile;
 
 namespace Cosmos.Kernel.Tests.Network;
 
@@ -83,8 +86,8 @@ public class Kernel : Sys.Kernel
     private const ushort SegmentSizePeerPort = 40005;
     private const ushort TimeWaitListenPort = 6006;
     private const ushort TimeWaitPeerPort = 40006;
-    private const ushort TimeWaitReopenListenPort = 6009;
-    private const ushort TimeWaitReopenPeerPort = 40009;
+    private const ushort TimeWaitReopenListenPort = 6031;
+    private const ushort TimeWaitReopenPeerPort = 40049;
 
     // What the scripted peer of a socket offers in its handshake unless a
     // cell tests either: Linux's first window, and the segment size of a
@@ -96,9 +99,38 @@ public class Kernel : Sys.Kernel
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
 
+    // The accept queue cells: a listening port each, and the first of the
+    // consecutive ports their scripted peers connect from.
+    private const ushort AcceptQueueListenPort = 6008;
+    private const ushort AcceptQueuePeerPort = 40008;
+    private const ushort BacklogListenPort = 6009;
+    private const ushort BacklogPeerPort = 40011;
+    private const ushort ListenerCloseListenPort = 6010;
+    private const ushort ListenerClosePeerPort = 40014;
+    private const ushort AcceptAbortListenPort = 6011;
+    private const ushort HandshakeResetListenPort = 6032;
+    private const ushort HandshakeResetPeerPort = 40050;
+
+    // How the thread of TCP_AcceptAbortedByClose left Accept, 0 while it has
+    // not.
+    private const int AcceptInterrupted = 1;
+    private const int AcceptFailedOtherwise = 2;
+    private const int AcceptReturned = 3;
+    private static int s_acceptOutcome;
+
+    // The threads of Socket_TablesFromThreads, how long they work, and what
+    // they report.
+    private const int TableThreads = 4;
+    private const int TableChurnMilliseconds = 2000;
+    private const int TableEndPointsPerThread = 50_000;
+    private const int TableEndPointsPerSocket = 256;
+    private static int s_tableErrors;
+    private static int s_tableRounds;
+    private static int s_tableThreadsDone;
+
     // The scripted cell of a listener that gets a stray FIN|ACK.
-    private const ushort StrayFinListenPort = 6008;
-    private const ushort StrayFinPeerPort = 40008;
+    private const ushort StrayFinListenPort = 6030;
+    private const ushort StrayFinPeerPort = 40048;
 
     // The lowest retransmission timeout, and how much earlier a first copy
     // may reach the device than the timeout says: the original leaves the
@@ -151,7 +183,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 45);
+        TR.Start("Network Tests", expectedTests: 51);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -212,6 +244,19 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_RefusedFrameSentAgain", TestTCPRefusedFrameSentAgain);
         TR.Run("TCP_ListenerResetsStrayAck", TestTCPListenerResetsStrayAck);
         TR.Run("TCP_ListenerResetsStrayFinAck", TestTCPListenerResetsStrayFinAck);
+
+        // The accept queue, with scripted peers connecting to a listening
+        // socket in all but the last: handshakes the port holds for Accept,
+        // up to its backlog, and what closing the socket does to them and to
+        // a thread blocked accepting on it
+        TR.Run("TCP_AcceptQueue", TestTCPAcceptQueue);
+        TR.Run("TCP_BacklogLimit", TestTCPBacklogLimit);
+        TR.Run("TCP_HandshakeResetFreesBacklog", TestTCPHandshakeResetFreesBacklog);
+        TR.Run("TCP_ListenerCloseResetsQueued", TestTCPListenerCloseResetsQueued);
+        TR.Run("TCP_AcceptAbortedByClose", TestTCPAcceptAbortedByClose);
+
+        // The socket plugs' tables, from several threads at once
+        TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
 
         // DNS tests
         TR.Run("DNS_ClientCreate", TestDNSClientCreate);
@@ -2484,14 +2529,397 @@ public class Kernel : Sys.Kernel
             List<TcpPacket> answers = peer.Send(flags, acknowledgment: acknowledged);
             Assert.True(answers.Count == 1 && answers[0]._rst && answers[0].SequenceNumber == acknowledged,
                 "A stray " + segmentName + " should get one reset at the number it acknowledged, got " + answers.Count + " segments");
-            Assert.True(peer.Connection.Status == Status.LISTEN,
-                "The listener should keep listening, status " + TcpConnection.Table[(int)peer.Connection.Status]);
+            Assert.True(peer.Listener.Status == Status.LISTEN,
+                "The listener should keep listening, status " + TcpConnection.Table[(int)peer.Listener.Status]);
         }
         finally
         {
             peer.Remove();
             UnregisterSecondAdapter(second);
         }
+    }
+
+    // ==================== TCP accept queue ====================
+
+    /// <summary>
+    /// Registers the second adapter and opens a socket listening on
+    /// <paramref name="port"/> with <paramref name="backlog"/>, for scripted
+    /// peers on the adapter's network to connect to.
+    /// </summary>
+    /// <returns>The listening socket, or <see langword="null"/> once the cell failed: the manager refused the adapter.</returns>
+    private static Socket? ListenOnSecondAdapter(RecordingNetworkDevice device, ushort port, int backlog)
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        if (!RegisterSecondAdapter(device).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return null;
+        }
+
+        Socket listener = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Any, port));
+        listener.Listen(backlog);
+        return listener;
+    }
+
+    /// <summary>A scripted peer that connects from <paramref name="peerPort"/> to the cell's socket listening on <paramref name="port"/>.</summary>
+    private static ScriptedTcpPeer PeerOf(RecordingNetworkDevice device, ushort port, int peerPort)
+    {
+        return new ScriptedTcpPeer(device, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), port, (ushort)peerPort, 9000, listen: false);
+    }
+
+    /// <summary>Whether <paramref name="answers"/> is one SYN|ACK.</summary>
+    private static bool IsSynAck(List<TcpPacket> answers)
+    {
+        return answers.Count == 1 && answers[0]._syn && answers[0]._ack;
+    }
+
+    private static void TestTCPAcceptQueue()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, AcceptQueueListenPort, 4);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        List<ScriptedTcpPeer> peers = [];
+        List<Socket> accepted = [];
+        try
+        {
+            // Three peers start their handshakes before any accept. The port
+            // answers each, where it took one connection at a time and left
+            // the others' SYNs unanswered.
+            for (int i = 0; i < 3; i++)
+            {
+                ScriptedTcpPeer peer = PeerOf(second, AcceptQueueListenPort, AcceptQueuePeerPort + i);
+                peers.Add(peer);
+                List<TcpPacket> answers = peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+                Assert.True(IsSynAck(answers), "Peer " + i + "'s SYN should get a SYN|ACK while the port holds the other handshakes, got " + answers.Count + " segments");
+            }
+
+            foreach (ScriptedTcpPeer peer in peers)
+            {
+                peer.Send(TcpFlags.ACK);
+            }
+
+            // The accepts hand the connections out in the order their
+            // handshakes started.
+            for (int i = 0; i < peers.Count; i++)
+            {
+                if (!listener.Poll(1_000_000, SelectMode.SelectRead))
+                {
+                    Assert.Fail("The port should hold a connection to accept for peer " + i);
+                    break;
+                }
+
+                Socket socket = listener.Accept();
+                accepted.Add(socket);
+                int port = ((IPEndPoint)socket.RemoteEndPoint!).Port;
+                Assert.True(port == AcceptQueuePeerPort + i, "Accept " + i + " should hand out the connection from port " + (AcceptQueuePeerPort + i) + ", got " + port);
+            }
+        }
+        finally
+        {
+            foreach (Socket socket in accepted)
+            {
+                socket.Close(0);
+            }
+
+            listener.Close();
+            foreach (ScriptedTcpPeer peer in peers)
+            {
+                peer.Remove();
+            }
+
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPBacklogLimit()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, BacklogListenPort, 2);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        List<ScriptedTcpPeer> peers = [];
+        Socket? accepted = null;
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                peers.Add(PeerOf(second, BacklogListenPort, BacklogPeerPort + i));
+            }
+
+            // Two handshakes fill a backlog of 2: the third peer's SYN gets
+            // no answer, so its stack sends it again later.
+            for (int i = 0; i < 2; i++)
+            {
+                List<TcpPacket> answers = peers[i].Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+                Assert.True(IsSynAck(answers), "Peer " + i + "'s SYN should get a SYN|ACK within a backlog of 2, got " + answers.Count + " segments");
+            }
+
+            List<TcpPacket> refused = peers[2].Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(refused.Count == 0, "A SYN past a backlog of 2 should get no answer, got " + refused.Count + " segments");
+
+            // A completed handshake keeps its place until a socket accepts it.
+            peers[0].Send(TcpFlags.ACK);
+            peers[1].Send(TcpFlags.ACK);
+            List<TcpPacket> stillRefused = peers[2].Repeat();
+            Assert.True(stillRefused.Count == 0, "A SYN past a backlog of 2 should get no answer while both connections wait to be accepted, got " + stillRefused.Count + " segments");
+
+            if (!listener.Poll(1_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The port should hold a connection to accept");
+                return;
+            }
+
+            // The accept makes room for the third peer's SYN, sent again.
+            accepted = listener.Accept();
+            List<TcpPacket> answered = peers[2].Repeat();
+            Assert.True(IsSynAck(answered), "Once an accept made room, the SYN sent again should get a SYN|ACK, got " + answered.Count + " segments");
+        }
+        finally
+        {
+            accepted?.Close(0);
+            listener.Close();
+            foreach (ScriptedTcpPeer peer in peers)
+            {
+                peer.Remove();
+            }
+
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPHandshakeResetFreesBacklog()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, HandshakeResetListenPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer reset = PeerOf(second, HandshakeResetListenPort, HandshakeResetPeerPort);
+        ScriptedTcpPeer next = PeerOf(second, HandshakeResetListenPort, HandshakeResetPeerPort + 1);
+        try
+        {
+            // A handshake in progress fills a backlog of 1: the next peer's
+            // SYN gets no answer.
+            List<TcpPacket> answers = reset.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(answers), "The first SYN should get a SYN|ACK, got " + answers.Count + " segments");
+            List<TcpPacket> refused = next.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(refused.Count == 0, "A SYN past a backlog of 1 should get no answer, got " + refused.Count + " segments");
+
+            // The peer resets its handshake: the connection leaves the table
+            // and gives its place back, so the next peer's SYN, sent again,
+            // gets its SYN|ACK.
+            reset.Send(TcpFlags.RST);
+            Assert.True(reset.Find() is null, "The handshake the peer reset should leave the stack's table");
+            List<TcpPacket> answered = next.Repeat();
+            Assert.True(IsSynAck(answered), "Once the reset handshake gave its place back, the SYN sent again should get a SYN|ACK, got " + answered.Count + " segments");
+        }
+        finally
+        {
+            listener.Close();
+            reset.Remove();
+            next.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPListenerCloseResetsQueued()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, ListenerCloseListenPort, 2);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer peer = PeerOf(second, ListenerCloseListenPort, ListenerClosePeerPort);
+        bool closed = false;
+        try
+        {
+            peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            peer.Send(TcpFlags.ACK);
+
+            // Nobody accepted the connection: closing the listening socket
+            // resets it, where it closed the connection the listener had
+            // turned into and waited for the peer.
+            int mark = peer.Mark;
+            listener.Close();
+            closed = true;
+
+            int resets = 0;
+            int others = 0;
+            foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+            {
+                if (sent.Segment.DestinationPort != ListenerClosePeerPort)
+                {
+                    continue;
+                }
+
+                if (sent.Segment._rst)
+                {
+                    resets++;
+                }
+                else
+                {
+                    others++;
+                }
+            }
+
+            Assert.True(resets == 1 && others == 0,
+                "Closing the listening socket should reset the connection nobody accepted, got " + resets + " resets and " + others + " other segments");
+            Assert.True(peer.Find() is null, "The reset connection should leave the stack's table");
+        }
+        finally
+        {
+            if (!closed)
+            {
+                listener.Close();
+            }
+
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPAcceptAbortedByClose()
+    {
+        Socket listener = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Any, AcceptAbortListenPort));
+        listener.Listen(1);
+        Volatile.Write(ref s_acceptOutcome, 0);
+        Thread acceptor = new(() => AcceptUntilClosed(listener));
+        acceptor.Start();
+
+        // The other thread is blocked in Accept when the socket closes.
+        TimerManager.Wait(200);
+        listener.Close();
+
+        long deadline = Stopwatch.GetTimestamp() + (2 * Stopwatch.Frequency);
+        while (Volatile.Read(ref s_acceptOutcome) == 0 && Stopwatch.GetTimestamp() < deadline)
+        {
+            TimerManager.Wait(20);
+        }
+
+        int outcome = Volatile.Read(ref s_acceptOutcome);
+        string how = outcome switch
+        {
+            0 => "still blocked 2 seconds later",
+            AcceptReturned => "a connection",
+            _ => "another exception",
+        };
+        Assert.True(outcome == AcceptInterrupted,
+            "Closing the listening socket should end the Accept another thread blocks in with Interrupted, got " + how);
+    }
+
+    /// <summary>Accepts on <paramref name="listener"/>, and records how the call ended in <see cref="s_acceptOutcome"/>.</summary>
+    private static void AcceptUntilClosed(Socket listener)
+    {
+        try
+        {
+            listener.Accept().Close(0);
+            Volatile.Write(ref s_acceptOutcome, AcceptReturned);
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref s_acceptOutcome,
+                ex is SocketException { SocketErrorCode: SocketError.Interrupted } ? AcceptInterrupted : AcceptFailedOtherwise);
+        }
+    }
+
+    // ==================== Socket plug tables ====================
+
+    private static void TestSocketTablesFromThreads()
+    {
+        Volatile.Write(ref s_tableErrors, 0);
+        Volatile.Write(ref s_tableRounds, 0);
+        Volatile.Write(ref s_tableThreadsDone, 0);
+        long until = Stopwatch.GetTimestamp() + (TableChurnMilliseconds * Stopwatch.Frequency / 1000);
+        for (int i = 0; i < TableThreads; i++)
+        {
+            int thread = i;
+            new Thread(() => ChurnSocketTables(thread, until)).Start();
+        }
+
+        // The threads stop at the deadline; one still running seconds later
+        // is stuck in a table whose chain loops.
+        long deadline = until + (3 * Stopwatch.Frequency);
+        while (Volatile.Read(ref s_tableThreadsDone) < TableThreads && Stopwatch.GetTimestamp() < deadline)
+        {
+            TimerManager.Wait(50);
+        }
+
+        int done = Volatile.Read(ref s_tableThreadsDone);
+        int errors = Volatile.Read(ref s_tableErrors);
+        Log.WriteString("[Test] Socket_TablesFromThreads: " + Volatile.Read(ref s_tableRounds) + " rounds, " + done + " threads finished, " + errors + " errors\n");
+        Assert.True(done == TableThreads && errors == 0,
+            TableThreads + " threads creating end points and sockets at once should all finish and read back every value, "
+            + done + " finished, " + errors + " values lost or exceptions");
+    }
+
+    /// <summary>
+    /// Creates end points until <paramref name="until"/>, at most
+    /// <see cref="TableEndPointsPerThread"/>, and a socket every
+    /// <see cref="TableEndPointsPerSocket"/>, and reads back what it stored
+    /// for each: a port in the end point plug's table, a timeout in the
+    /// socket plug's, every socket closed again. What does not come back,
+    /// and an exception, counts in <see cref="s_tableErrors"/>. End points
+    /// make most of the rounds: the socket plug writes a log line to the
+    /// serial port per socket, which would take up the threads' time.
+    /// </summary>
+    private static void ChurnSocketTables(int thread, long until)
+    {
+        int errors = 0;
+        int round = 1;
+        try
+        {
+            for (; round <= TableEndPointsPerThread && Stopwatch.GetTimestamp() < until; round++)
+            {
+                int port = 1 + (thread * 10_000) + (round % 10_000);
+                IPEndPoint endPoint = new(IPAddress.Loopback, port);
+                if (endPoint.Port != port)
+                {
+                    errors++;
+                }
+
+                if (round % TableEndPointsPerSocket == 0)
+                {
+                    int timeout = (thread * 1_000_000) + round;
+                    Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    socket.ReceiveTimeout = timeout;
+                    if (socket.ReceiveTimeout != timeout)
+                    {
+                        errors++;
+                    }
+
+                    socket.Close();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            errors++;
+        }
+
+        Interlocked.Add(ref s_tableErrors, errors);
+        Interlocked.Add(ref s_tableRounds, round - 1);
+        Interlocked.Increment(ref s_tableThreadsDone);
     }
 
     /// <summary>

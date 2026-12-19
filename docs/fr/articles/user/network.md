@@ -1,5 +1,5 @@
 ---
-source_hash: 8962dcbde1492dd4f4732f3bc9094f9afe8f218e
+source_hash: 7ea6728986bd82c179f227e7ddc0f2c64a72247d
 ---
 <a id="network"></a>
 
@@ -308,6 +308,8 @@ listener.Stop();
 
 Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`. Le flux d'un client accepté attend et échoue comme celui d'un client ([Client TCP](#tcp-client)), les rôles des deux bouts étant inversés.
 
+Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
+
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte.
 
 Pour un shell interactif sur le réseau, le `TelnetServer` du paquet [Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet) donne à chaque client sa propre session de console ([Sessions de console et Telnet](sessions.md)).
@@ -584,7 +586,6 @@ Le contrat que les types de paquets implémentent réellement :
 - Une interface que le kit de pilotes retire quitte la table du gestionnaire, mais sa configuration IP n'est pas supprimée et les handles `NetworkAdapter` restent positionnels, si bien qu'un handle obtenu avant le retrait peut désigner le périphérique qui a pris sa place.
 - Sur les `UdpClient` et `IcmpClient` de Cosmos, `Close()` et `Dispose()` ne sont pas la même porte. `Close()` arrête la remise au client, et un `IcmpClient` se rouvre avec un nouveau `Connect()` ; `Dispose()` (y compris celui qu'exécute un bloc `using`) met le client hors service définitivement, et tous les autres membres lèvent ensuite `ObjectDisposedException`.
 - TCP n'a pas de contrôle de congestion et ne garde aucun segment arrivé dans le désordre. Une connexion envoie autant que le pair dit pouvoir en accueillir, quelle que soit la lenteur du lien entre eux, et jette un segment qui arrive après un trou, ainsi que tous ceux qui le suivent, pour que le pair les renvoie : chaque segment qu'un lien instable perd coûte donc au transfert un aller-retour ou plus.
-- Un port en écoute prend une connexion à la fois, quel que soit le backlog passé à `Start` : entre l'arrivée de la demande de connexion d'un client (son SYN) et le moment où `AcceptTcpClient` rend ce client, la demande de tout autre client reste sans réponse, et sa pile la renvoie quelques secondes plus tard. Un client dont le handshake n'aboutit jamais prive les autres du port pendant environ une minute.
 
 <a id="how-it-works"></a>
 

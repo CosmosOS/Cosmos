@@ -9,8 +9,8 @@ namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
 public static class TcpClientPlug
 {
     // Store client socket and data stream per instance
-    public static readonly Dictionary<int, Socket> _clientSockets = [];
-    public static readonly Dictionary<int, NetworkStream> _dataStreams = [];
+    internal static readonly PlugTable<Socket> s_clientSockets = new();
+    internal static readonly PlugTable<NetworkStream> s_dataStreams = new();
 
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(TcpClient aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -33,28 +33,28 @@ public static class TcpClientPlug
         // Create socket with specified address family
         var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
         int id = GetId(aThis);
-        _clientSockets[id] = socket;
+        s_clientSockets[id] = socket;
     }
 
     [PlugMember("set_Client")]
     public static void set_Client(TcpClient aThis, Socket value)
     {
         int id = GetId(aThis);
-        _clientSockets[id] = value;
+        s_clientSockets[id] = value;
     }
 
     [PlugMember("get_Client")]
     public static Socket? get_Client(TcpClient aThis)
     {
         int id = GetId(aThis);
-        return _clientSockets.TryGetValue(id, out var socket) ? socket : null;
+        return s_clientSockets.TryGetValue(id, out var socket) ? socket : null;
     }
 
     [PlugMember("get_Connected")]
     public static bool get_Connected(TcpClient aThis)
     {
         int id = GetId(aThis);
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             return false;
         }
@@ -93,10 +93,10 @@ public static class TcpClientPlug
         int id = GetId(aThis);
 
         // Create socket if not exists
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            _clientSockets[id] = socket;
+            s_clientSockets[id] = socket;
         }
 
         socket.Connect(address, port);
@@ -108,10 +108,10 @@ public static class TcpClientPlug
         int id = GetId(aThis);
 
         // Create socket if not exists
-        if (!_clientSockets.TryGetValue(id, out var socket))
+        if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            _clientSockets[id] = socket;
+            s_clientSockets[id] = socket;
         }
 
         socket.Connect(address, port);
@@ -128,19 +128,19 @@ public static class TcpClientPlug
     {
         int id = GetId(aThis);
 
-        if (!_clientSockets.TryGetValue(id, out Socket? socket))
+        if (!s_clientSockets.TryGetValue(id, out Socket? socket))
         {
             throw new InvalidOperationException("TcpClient is not connected");
         }
 
-        if (_dataStreams.TryGetValue(id, out NetworkStream? stream))
+        if (s_dataStreams.TryGetValue(id, out NetworkStream? stream))
         {
             return stream;
         }
 
         // Create stream
         stream = new NetworkStream(socket, true);
-        _dataStreams[id] = stream;
+        s_dataStreams[id] = stream;
 
         return stream;
     }
@@ -164,15 +164,15 @@ public static class TcpClientPlug
         NetworkStream? stream = null;
         Socket? socket = null;
 
-        if (_dataStreams.TryGetValue(id, out stream))
+        if (s_dataStreams.TryGetValue(id, out stream))
         {
-            _dataStreams.Remove(id);
+            s_dataStreams.Remove(id);
         }
-        else if (_clientSockets.TryGetValue(id, out socket))
+        else if (s_clientSockets.TryGetValue(id, out socket))
         {
             // Only get socket if no stream (stream owns socket)
         }
-        _clientSockets.Remove(id);
+        s_clientSockets.Remove(id);
 
         if (stream is not null)
         {
