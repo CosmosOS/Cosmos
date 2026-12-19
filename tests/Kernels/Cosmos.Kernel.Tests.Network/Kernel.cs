@@ -3159,12 +3159,14 @@ public class Kernel : Sys.Kernel
         try
         {
             // A thread blocks in Receive, then another thread closes the
-            // socket: the receive should end on the close, while the close
-            // still waits for the acknowledgment of its FIN, which the peer
-            // sends only once the receive returned. A connection per round,
-            // as a close ends it.
+            // socket: the receive should end on the close, with the
+            // ConnectionAborted .NET's throws there, while the close still
+            // waits for the acknowledgment of its FIN, which the peer sends
+            // only once the receive returned. A connection per round, as a
+            // close ends it.
             List<string> late = [];
             List<string> waits = [];
+            List<string> notAborted = [];
             for (int round = 0; round < WakeRounds; round++)
             {
                 int peerPort = CloseReceivePeerPort + round;
@@ -3212,6 +3214,11 @@ public class Kernel : Sys.Kernel
                     late.Add(waited + " ms");
                 }
 
+                if (read != -1 || error != (int)SocketError.ConnectionAborted)
+                {
+                    notAborted.Add("round " + round + (read < 0 ? " error " + error : " read " + read));
+                }
+
                 // The close ends on the acknowledgment of its FIN.
                 peer.Send(TcpFlags.ACK, settleMilliseconds: 0);
                 if (!WaitCloseReturned())
@@ -3225,6 +3232,9 @@ public class Kernel : Sys.Kernel
             Assert.True(late.Count <= WakeLateRoundsAllowed,
                 "A receive should end on a close on another thread, within " + WakeLateMilliseconds + " ms of its FIN in all but "
                 + WakeLateRoundsAllowed + " of " + WakeRounds + " rounds, late in " + late.Count + ": " + string.Join(", ", late));
+            Assert.True(notAborted.Count == 0,
+                "A receive a close on another thread ends should throw ConnectionAborted, as .NET's does: "
+                + string.Join(", ", notAborted));
         }
         finally
         {

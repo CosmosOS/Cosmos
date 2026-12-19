@@ -802,6 +802,14 @@ public static class SocketPlug
             throw new SocketException((int)sm.Error);
         }
 
+        // This end sent its FIN, which only a close of the socket does here:
+        // a receive the close ended on another thread throws, as .NET's
+        // does for a socket disposed under it.
+        if (status is Status.FIN_WAIT1 or Status.FIN_WAIT2 or Status.CLOSING or Status.TIME_WAIT)
+        {
+            throw new SocketException((int)SocketError.ConnectionAborted);
+        }
+
         return 0;
     }
 
