@@ -146,6 +146,20 @@ internal sealed class ScriptedTcpPeer
     }
 
     /// <summary>
+    /// Sends one segment with the numbers given, without moving the peer's
+    /// own sequence: a segment after a gap, or an acknowledgment of part of
+    /// what the connection sent.
+    /// </summary>
+    /// <returns>The segments the connection sent in answer, in order.</returns>
+    public List<TcpPacket> SendAt(TcpFlags flags, uint sequence, uint acknowledgment)
+    {
+        Observe();
+        TcpPacket segment = new(_peerAddress, _localAddress, _peerPort, _localPort, sequence, acknowledgment, 20, (byte)flags, DefaultWindow, 0);
+        _last = (byte[])segment.RawData.Clone();
+        return Inject(segment, AnswerSettleMilliseconds);
+    }
+
+    /// <summary>
     /// Sends the last segment again, byte for byte, as a peer whose segment
     /// went unacknowledged does.
     /// </summary>
