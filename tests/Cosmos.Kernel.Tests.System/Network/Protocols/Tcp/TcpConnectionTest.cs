@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Runtime.CompilerServices;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
 using NUnit.Framework;
@@ -81,7 +82,33 @@ public class TcpConnectionTest
 
             Assert.That(_target.Data.ToArray(), Is.EqualTo(new byte[] { 3, 4 }));
         }
+
+        [Test]
+        public void WhenOtherWouldTakeTheBufferPastTheWindow_ItThrows_AndDataDoesNotChange()
+        {
+            _target.AppendToData(new byte[TcpConnection.TcpWindowSize - 1]);
+
+            Assert.Throws<InvalidOperationException>(() => _target.AppendToData([0, 1]));
+            Assert.That(_target.Data.Length, Is.EqualTo(TcpConnection.TcpWindowSize - 1));
+        }
+
+        [Test]
+        public void WhenTheBufferGrows_ItStaysWithinTheWindow()
+        {
+            for (int i = 0; i < 22; i++)
+            {
+                _target.AppendToData(new byte[1460]);
+            }
+
+            _target.AppendToData(new byte[TcpConnection.TcpWindowSize - (22 * 1460)]);
+
+            Assert.That(_target.Data.Length, Is.EqualTo(TcpConnection.TcpWindowSize));
+            Assert.That(ReceiveBuffer(_target).Length, Is.EqualTo(TcpConnection.TcpWindowSize));
+        }
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_data")]
+    private static extern ref byte[] ReceiveBuffer(TcpConnection connection);
 
     [TestFixture]
     public class AdvanceDataOffset : TcpConnectionTest

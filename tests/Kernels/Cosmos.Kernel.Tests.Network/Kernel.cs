@@ -159,9 +159,17 @@ public class Kernel : Sys.Kernel
     private const int SlirpFrameLength = 1494;
     private const int MinimumFrameLength = 60;
 
-    // The cells on the receive window: their ports.
+    // The cells on the receive window: their ports, and the reads that
+    // free less than a segment of the buffer.
     private const ushort FillingSegmentListenPort = 6025;
     private const ushort FillingSegmentPeerPort = 40042;
+    private const ushort WindowFollowsListenPort = 6026;
+    private const ushort WindowFollowsPeerPort = 40043;
+    private const ushort WindowReopensListenPort = 6027;
+    private const ushort WindowReopensPeerPort = 40044;
+    private const ushort ClosedWindowListenPort = 6028;
+    private const ushort ClosedWindowPeerPort = 40045;
+    private const int SmallReadBytes = 100;
 
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
@@ -287,7 +295,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 60);
+        TR.Start("Network Tests", expectedTests: 63);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -360,8 +368,13 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ReceivedFramesInKeptArrays", TestTCPReceivedFramesInKeptArrays);
         TR.Run("TCP_SpanReceiveAllocatesNothing", TestTCPSpanReceiveAllocatesNothing);
 
-        // The receive window: a segment that fills it is taken
+        // The receive window: a segment that fills it is taken, it
+        // announces the room the buffer has left, a read opens it again,
+        // and an acknowledgment is taken while it is shut
         TR.Run("TCP_SegmentFillingWindowTaken", TestTCPSegmentFillingWindowTaken);
+        TR.Run("TCP_ReceiveWindowFollowsBuffer", TestTCPReceiveWindowFollowsBuffer);
+        TR.Run("TCP_ReadReopensWindow", TestTCPReadReopensWindow);
+        TR.Run("TCP_AcknowledgmentTakenUnderClosedWindow", TestTCPAcknowledgmentTakenUnderClosedWindow);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -3167,6 +3180,38 @@ public class Kernel : Sys.Kernel
         return got;
     }
 
+    // The segments the connection sent to peerPort from frame mark on.
+    private static List<TcpPacket> AnswersSince(ScriptedTcpPeer peer, ushort peerPort, int mark)
+    {
+        List<TcpPacket> answers = [];
+        foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+        {
+            if (sent.Segment.DestinationPort == peerPort)
+            {
+                answers.Add(sent.Segment);
+            }
+        }
+
+        return answers;
+    }
+
+    // Sends a window's worth of the pattern from seed, 32,768 bytes, in full
+    // segments, while the socket does not read: the receive buffer fills.
+    // Returns the bytes and the segments the connection answered with.
+    private static (byte[] Sent, List<TcpPacket> Answers) FillReceiveWindow(ScriptedTcpPeer peer, ushort peerPort, int seed)
+    {
+        byte[] sent = ReceivePattern(TcpConnection.TcpWindowSize, seed);
+        int mark = peer.Mark;
+        for (int offset = 0; offset < sent.Length; offset += ScriptedPeerSegmentSize)
+        {
+            int length = Math.Min(ScriptedPeerSegmentSize, sent.Length - offset);
+            bool last = offset + length == sent.Length;
+            peer.Send(TcpFlags.ACK | TcpFlags.PSH, sent.AsSpan(offset, length).ToArray(), settleMilliseconds: last ? 200u : 0u);
+        }
+
+        return (sent, AnswersSince(peer, peerPort, mark));
+    }
+
     private static void TestTCPSegmentFillingWindowTaken()
     {
         RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
@@ -3192,6 +3237,191 @@ public class Kernel : Sys.Kernel
             Assert.True(acknowledged == sent.Length,
                 "A segment whose last byte is the window's last should be taken, " + acknowledged + " of its " + sent.Length + " bytes were acknowledged");
             Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the segment's " + sent.Length + " bytes, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPReceiveWindowFollowsBuffer()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, WindowFollowsListenPort, WindowFollowsPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The peer sends a window's worth the socket does not read: each
+            // acknowledgment announces the room the buffer has left, the
+            // window less what it acknowledges, down to none.
+            uint start = scripted.Peer.NextSequence;
+            (byte[] sent, List<TcpPacket> answers) = FillReceiveWindow(scripted.Peer, WindowFollowsPeerPort, 2);
+            bool followed = answers.Count > 0;
+            foreach (TcpPacket answer in answers)
+            {
+                followed &= answer.WindowSize == TcpConnection.TcpWindowSize - (answer.AckNumber - start);
+            }
+
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            int lastWindow = answers.Count > 0 ? answers[^1].WindowSize : -1;
+
+            // One segment more has no room: it is dropped, and answered with
+            // the same acknowledgment and no window.
+            List<TcpPacket> beyond = scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, ReceivePattern(ScriptedPeerSegmentSize, 3));
+            uint beyondAcknowledged = beyond.Count > 0 ? beyond[^1].AckNumber - start : 0;
+            int beyondWindow = beyond.Count > 0 ? beyond[^1].WindowSize : -1;
+            int waiting = scripted.Peer.Connection.DataLength;
+            byte[] read = ReadBytes(scripted.Accepted, sent.Length);
+
+            Log.WriteString("[Test] Receive window: " + answers.Count + " acknowledgments, the last of " + acknowledged + " bytes with a window of "
+                + lastWindow + "; past it " + beyondAcknowledged + " bytes acknowledged, window " + beyondWindow + ", " + waiting + " bytes waiting\n");
+            Assert.True(acknowledged == sent.Length && lastWindow == 0,
+                "Once the peer sent a window's worth, the acknowledgment should cover all " + sent.Length + " bytes and announce no window; it covered "
+                + acknowledged + " with a window of " + lastWindow);
+            Assert.True(followed, "Each acknowledgment should announce the room the buffer has left, the window less the bytes it acknowledges");
+            Assert.True(beyondAcknowledged == sent.Length && beyondWindow == 0 && waiting == sent.Length,
+                "A segment past the window should be dropped and answered with the same acknowledgment and no window; acknowledged "
+                + beyondAcknowledged + ", window " + beyondWindow + ", " + waiting + " bytes waiting");
+            Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the window's " + sent.Length + " bytes in order, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPReadReopensWindow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, WindowReopensListenPort, WindowReopensPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            (byte[] first, _) = FillReceiveWindow(scripted.Peer, WindowReopensPeerPort, 4);
+            byte[] more = ReceivePattern(TcpConnection.TcpWindowSize / 2, 5);
+            byte[] read = new byte[first.Length + more.Length];
+            int got = 0;
+
+            // Reads of 100 bytes free less than a segment: the window stays
+            // shut (RFC 9293, section 3.8.6.2.2), and nothing is sent.
+            int smallReads = ScriptedPeerSegmentSize / SmallReadBytes;
+            int mark = scripted.Peer.Mark;
+            for (int i = 0; i < smallReads; i++)
+            {
+                got += ReadInto(scripted.Accepted, read, got, SmallReadBytes);
+            }
+
+            TimerManager.Wait(100);
+            int whileShut = AnswersSince(scripted.Peer, WindowReopensPeerPort, mark).Count;
+
+            // One more frees more than a segment: an acknowledgment
+            // announces the room, without the peer sending anything.
+            mark = scripted.Peer.Mark;
+            got += ReadInto(scripted.Accepted, read, got, SmallReadBytes);
+            TimerManager.Wait(100);
+            List<TcpPacket> opened = AnswersSince(scripted.Peer, WindowReopensPeerPort, mark);
+            int openedWindow = opened.Count > 0 ? opened[^1].WindowSize : -1;
+
+            // The socket reads the rest: the window opens whole.
+            mark = scripted.Peer.Mark;
+            got += ReadInto(scripted.Accepted, read, got, first.Length - got);
+            TimerManager.Wait(100);
+            List<TcpPacket> reopened = AnswersSince(scripted.Peer, WindowReopensPeerPort, mark);
+            int reopenedWindow = reopened.Count > 0 ? reopened[^1].WindowSize : -1;
+
+            // The peer sends half a window more, which the socket reads.
+            for (int offset = 0; offset < more.Length; offset += ScriptedPeerSegmentSize)
+            {
+                int length = Math.Min(ScriptedPeerSegmentSize, more.Length - offset);
+                scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, more.AsSpan(offset, length).ToArray(), settleMilliseconds: 0);
+            }
+
+            got += ReadInto(scripted.Accepted, read, got, read.Length - got);
+
+            int freed = (smallReads + 1) * SmallReadBytes;
+            Log.WriteString("[Test] Window reopened: " + whileShut + " segments after " + smallReads + " reads of " + SmallReadBytes + " bytes, "
+                + opened.Count + " with a window of " + openedWindow + " after one more, " + reopened.Count + " with a window of "
+                + reopenedWindow + " after the rest; " + got + " bytes read\n");
+            Assert.True(whileShut == 0, "Reads that free less than a segment should send nothing, sent " + whileShut + " segments");
+            Assert.True(opened.Count == 1 && openedWindow == freed,
+                "The read that frees more than a segment should announce the " + freed + " bytes of room in one acknowledgment; sent "
+                + opened.Count + ", the last with a window of " + openedWindow);
+            Assert.True(reopenedWindow == TcpConnection.TcpWindowSize,
+                "Reading the rest should open the whole window, announced " + reopenedWindow);
+            Assert.True(got == read.Length && read.AsSpan(0, first.Length).SequenceEqual(first) && read.AsSpan(first.Length).SequenceEqual(more),
+                "The socket should read the " + read.Length + " bytes the peer sent, in order; read " + got);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPAcknowledgmentTakenUnderClosedWindow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ClosedWindowListenPort, ClosedWindowPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            uint start = scripted.Peer.NextSequence;
+            FillReceiveWindow(scripted.Peer, ClosedWindowPeerPort, 6);
+            TcpConnection connection = scripted.Peer.Connection;
+
+            // The socket sends while its window is shut, and the peer
+            // acknowledges with a bare segment, which takes no room (RFC
+            // 9293, section 3.10.7.4).
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(ReceivePattern(1000, 7));
+            int firstSent = DataBytes(WaitForDataSegments(scripted.Peer, mark, 1, 2000));
+            scripted.Peer.Send(TcpFlags.ACK);
+            bool bareTaken;
+            using (NetworkStackLock.Enter())
+            {
+                bareTaken = connection.TCB.SndUna == connection.TCB.SndNxt;
+            }
+
+            // Again, acknowledged this time on a segment whose bytes the
+            // window has no room for: the bytes are dropped, the
+            // acknowledgment is taken.
+            mark = scripted.Peer.Mark;
+            scripted.Accepted.Send(ReceivePattern(500, 8));
+            int secondSent = DataBytes(WaitForDataSegments(scripted.Peer, mark, 1, 2000));
+            List<TcpPacket> answers = scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, ReceivePattern(ScriptedPeerSegmentSize, 9));
+            bool carriedTaken;
+            using (NetworkStackLock.Enter())
+            {
+                carriedTaken = connection.TCB.SndUna == connection.TCB.SndNxt;
+            }
+
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            int window = answers.Count > 0 ? answers[^1].WindowSize : -1;
+            int waiting = connection.DataLength;
+
+            Log.WriteString("[Test] Closed window: sent " + firstSent + " and " + secondSent + " bytes, bare acknowledgment taken " + bareTaken
+                + ", acknowledgment on refused bytes taken " + carriedTaken + "; answered " + acknowledged + " bytes acknowledged, window " + window
+                + ", " + waiting + " bytes waiting\n");
+            Assert.True(firstSent == 1000 && secondSent == 500, "The socket should send while its receive window is shut, sent " + firstSent + " and " + secondSent + " bytes");
+            Assert.True(bareTaken, "A bare acknowledgment should be taken while the receive window is shut");
+            Assert.True(carriedTaken, "The acknowledgment a segment carries should be taken when its bytes have no room");
+            Assert.True(acknowledged == TcpConnection.TcpWindowSize && window == 0 && waiting == TcpConnection.TcpWindowSize,
+                "The bytes without room should be dropped and answered with the same acknowledgment and no window; acknowledged "
+                + acknowledged + ", window " + window + ", " + waiting + " bytes waiting");
         }
         finally
         {

@@ -1,5 +1,5 @@
 ---
-source_hash: 7ea6728986bd82c179f227e7ddc0f2c64a72247d
+source_hash: b0dade804fec75cfae479427edd14b747f2bc969
 ---
 <a id="network"></a>
 
@@ -260,6 +260,8 @@ tcpClient.Close();
 ```
 
 `Read` attend les données comme dans .NET : il rend la main dès que des octets sont arrivés, et ne renvoie 0 qu'une fois que le pair a fermé la connexion, si bien que la boucle sur `DataAvailable` est facultative. Définissez `ReadTimeout` (le `ReceiveTimeout` du socket) pour borner l'attente, au-delà de laquelle `Read` lève une `IOException`.
+
+Les octets envoyés par le serveur attendent dans le tampon de réception de la connexion que `Read` les prenne. Ce tampon contient 32 Kio, la taille que renvoie `ReceiveBufferSize`, et la connexion indique au serveur la place qui y reste : une connexion ne garde donc jamais plus de 32 Kio d'octets non lus, quelle que soit la vitesse du serveur. Une fois le tampon plein, le serveur attend, puis reprend l'envoi dès que `Read` a libéré la place d'un segment complet, environ 1,4 Kio. Rien n'est perdu pendant cette attente.
 
 `Write` rend la main dès que les octets sont dans le tampon d'envoi de la connexion, et non quand le serveur les a reçus. Ce tampon contient 32 Kio : la connexion y puise aussi vite que le serveur dit pouvoir accepter les octets, et renvoie tout ce que le réseau perd. Quand le tampon est plein, `Write` attend que le serveur fasse de la place. Un serveur qui cesse de lire le garde plein aussi longtemps qu'il le veut sans que la connexion échoue : définissez donc `WriteTimeout` (le `SendTimeout` du socket) pour borner l'appel entier, au-delà duquel `Write` lève une `IOException`. Les octets déjà mis en file partent quand même. `Close` garde lui aussi ce que le tampon contient encore : les octets partent avant la fin de la connexion, et `Close` attend jusqu'à 5 secondes que le serveur en accuse réception, puis laisse le reste à la pile.
 

@@ -26,11 +26,12 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 internal class TcpConnection : IDisposable
 {
     /// <summary>
-    /// The TCP window size: how much the peer may send before it waits for an
-    /// acknowledgment. 32 KiB (23 full segments) fits the 32 receive
-    /// descriptors of an e1000 between two drains, where the controller's
-    /// interrupt does not reach the kernel and a timer drains it; at 8 KiB a
-    /// download ran at 8 KiB per round trip.
+    /// The TCP window size, which bounds the receive buffer too: the peer may
+    /// send this much past the bytes the application read before it waits
+    /// for the window to open again. 32 KiB (23 full segments) fits the 32
+    /// receive descriptors of an e1000 between two drains, where the
+    /// controller's interrupt does not reach the kernel and a timer drains
+    /// it; at 8 KiB a download ran at 8 KiB per round trip.
     /// </summary>
     public const ushort TcpWindowSize = 32768;
 
@@ -343,7 +344,9 @@ internal class TcpConnection : IDisposable
     /// The received data buffer, a plain array the connection owns rather
     /// than one from <see cref="ArrayPool{T}.Shared"/>. The receive path grows
     /// it on the kit worker under the stack's lock (<see cref="NetworkStackLock"/>),
-    /// and every other access takes the same lock.
+    /// and every other access takes the same lock. It holds at most
+    /// <see cref="TcpWindowSize"/> bytes, which the window the connection
+    /// announces keeps the peer within.
     /// </summary>
     private byte[] _data = [];
     /// <summary>
@@ -352,6 +355,14 @@ internal class TcpConnection : IDisposable
     private int _dataLength;
 
     private int _dataOffset;
+
+    /// <summary>
+    /// The right edge of the window the last segment sent announced,
+    /// RCV.NXT+RCV.WND in RFC 9293: the sequence number past the last byte
+    /// the peer may send. Set once RcvNxt is known, moved on by
+    /// <see cref="AnnounceWindow"/> and never back. Under the stack's lock.
+    /// </summary>
+    private uint _receiveEdge;
 
     /// <summary>
     /// The received bytes not consumed yet, unsynchronized: the receive path
@@ -676,8 +687,8 @@ internal class TcpConnection : IDisposable
             // section 3.10.7.4), or one that repeats what came before
             // RcvNxt. Any other is acknowledged and dropped.
             uint end = packet.SequenceNumber + packet.TcpDataLength;
-            if (!SequenceBefore(TCB.RcvNxt + TCB.RcvWnd, end)
-                && (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) || IsRepeat(packet)))
+            bool fits = !SequenceBefore(TCB.RcvNxt + ReceiveWindow, end);
+            if (fits && (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) || IsRepeat(packet)))
             {
                 switch (Status)
                 {
@@ -711,6 +722,19 @@ internal class TcpConnection : IDisposable
             {
                 if (!packet._rst)
                 {
+                    // Bytes at RcvNxt the window has no room for, the peer's
+                    // probe of a closed window among them: dropped, but the
+                    // acknowledgment they carry is as valid as a bare one's,
+                    // which the RFC takes under a closed window (section
+                    // 3.10.7.4). Taken in the states that send data, so a
+                    // peer that acknowledges on its own segments does not
+                    // stall this end's sending while its window is shut.
+                    if (!fits && packet.SequenceNumber == TCB.RcvNxt && packet._ack && !packet._syn
+                        && Status is Status.ESTABLISHED or Status.CLOSE_WAIT)
+                    {
+                        AcknowledgeSent(packet);
+                    }
+
                     SendEmptyPacket(TcpFlags.ACK);
                 }
             }
@@ -869,6 +893,7 @@ internal class TcpConnection : IDisposable
         TCB.RcvWnd = TcpWindowSize;
         TCB.RcvUp = 0;
         TCB.IRS = packet.SequenceNumber;
+        _receiveEdge = TCB.RcvNxt + TCB.RcvWnd;
 
         TakePeerSegmentSize(packet);
         Status = Status.SYN_RECEIVED;
@@ -1020,6 +1045,9 @@ internal class TcpConnection : IDisposable
         TCB.IRS = packet.SequenceNumber;
         TCB.RcvNxt = packet.SequenceNumber + 1;
 
+        // The window our SYN announced starts after the peer's SYN.
+        _receiveEdge = TCB.RcvNxt + TCB.RcvWnd;
+
         if (packet._ack)
         {
             TCB.SndUna = packet.AckNumber;
@@ -1078,9 +1106,10 @@ internal class TcpConnection : IDisposable
                     return;
                 }
 
-                TCB.RcvNxt += packet.TcpDataLength;
-
+                // Appended before RcvNxt moves on, so bytes the buffer has
+                // no room for, which throw, move nothing on.
                 AppendToData(packet.TcpData);
+                TCB.RcvNxt += packet.TcpDataLength;
 
                 if (packet._fin)
                 {
@@ -2004,11 +2033,12 @@ internal class TcpConnection : IDisposable
     /// </summary>
     private void TransmitControl(TcpFlags flags, uint sequenceNumber)
     {
+        ushort window = AnnounceWindow();
         TcpPacket packet = (flags & TcpFlags.SYN) != 0
             ? new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                sequenceNumber, TCB.RcvNxt, (byte)flags, (ushort)TCB.RcvWnd, MaximumSegmentSize)
+                sequenceNumber, TCB.RcvNxt, (byte)flags, window, MaximumSegmentSize)
             : new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-                sequenceNumber, TCB.RcvNxt, 20, (byte)flags, (ushort)TCB.RcvWnd, 0);
+                sequenceNumber, TCB.RcvNxt, 20, (byte)flags, window, 0);
         packet.Network.Enqueue();
     }
 
@@ -2022,8 +2052,82 @@ internal class TcpConnection : IDisposable
     private void TransmitData(uint sequenceNumber, int offset, int length, TcpFlags flags)
     {
         TcpPacket packet = TcpPacket.CreateInLentFrame(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
-            sequenceNumber, TCB.RcvNxt, (byte)flags, (ushort)TCB.RcvWnd, _send.AsSpan(_sendOffset + offset, length));
+            sequenceNumber, TCB.RcvNxt, (byte)flags, AnnounceWindow(), _send.AsSpan(_sendOffset + offset, length));
         packet.Network.Enqueue();
+    }
+
+    /// <summary>
+    /// What is left of the window the last segment sent announced: RCV.WND
+    /// in RFC 9293, whose right edge RCV.NXT+RCV.WND stays put while the
+    /// bytes it covers arrive (section 3.8.6.2.2). Zero once they all
+    /// arrived. Under the stack's lock.
+    /// </summary>
+    private uint ReceiveWindow => SequenceBefore(TCB.RcvNxt, _receiveEdge) ? _receiveEdge - TCB.RcvNxt : 0;
+
+    /// <summary>
+    /// The room the receive buffer has past RcvNxt, RCV.BUFF - RCV.USER in
+    /// RFC 9293: <see cref="TcpWindowSize"/> less the bytes waiting to be
+    /// read. Once this end closed (FIN_WAIT1, FIN_WAIT2) the bytes that
+    /// arrive are skipped rather than kept, so the room is the whole buffer
+    /// and the peer is never held back on its way to its FIN. Under the
+    /// stack's lock.
+    /// </summary>
+    private uint ReceiveRoom => Status is Status.FIN_WAIT1 or Status.FIN_WAIT2 ? TcpWindowSize : (uint)(TcpWindowSize - _dataLength);
+
+    /// <summary>
+    /// The window the next segment announces, after the receiver's silly
+    /// window syndrome avoidance (RFC 9293, section 3.8.6.2.2): the right
+    /// edge moves on only once the room past it reaches min(half the
+    /// buffer, Eff.snd.MSS), the segment size this end sends, so a reader
+    /// that takes a few bytes at a time does not have the peer send a few
+    /// bytes at a time. It never moves back, which section 3.8.6 strongly
+    /// discourages. Under the stack's lock.
+    /// </summary>
+    private uint SelectWindow()
+    {
+        uint window = ReceiveWindow;
+        uint room = ReceiveRoom;
+        return room >= window + Math.Min(TcpWindowSize / 2u, _sendSegmentSize) ? room : window;
+    }
+
+    /// <summary>
+    /// Takes the window <see cref="SelectWindow"/> gives for a segment about
+    /// to be sent: moves the right edge to it and keeps it in
+    /// <see cref="TransmissionControlBlock.RcvWnd"/>. Under the stack's lock.
+    /// </summary>
+    /// <returns>The window the segment announces.</returns>
+    private ushort AnnounceWindow()
+    {
+        uint window = SelectWindow();
+        _receiveEdge = TCB.RcvNxt + window;
+        TCB.RcvWnd = window;
+        return (ushort)window;
+    }
+
+    /// <summary>
+    /// Whether a read freed enough of the receive buffer to announce the
+    /// window at once rather than with the next segment, as Linux's
+    /// __tcp_cleanup_rbuf does: what is left of the window announced is at
+    /// most half the buffer, and the window <see cref="SelectWindow"/> gives
+    /// is not zero and at least twice that. A peer that filled the window
+    /// otherwise waits for its persist timer to learn it opened. Only while
+    /// the peer may still send bytes this end keeps. Under the stack's lock.
+    /// </summary>
+    private bool WindowWorthAnnouncing()
+    {
+        if (Status != Status.ESTABLISHED)
+        {
+            return false;
+        }
+
+        uint window = ReceiveWindow;
+        if (2 * window > TcpWindowSize)
+        {
+            return false;
+        }
+
+        uint next = SelectWindow();
+        return next != 0 && next >= 2 * window;
     }
 
     /// <summary>
@@ -2031,23 +2135,39 @@ internal class TcpConnection : IDisposable
     /// bytes into it and consumes them, as one step under the stack's lock.
     /// The receive path appends on the kit worker, under the same lock: a
     /// copy and a consume made apart could read a buffer the worker just
-    /// moved, or race its append and lose acknowledged bytes. Any thread.
+    /// moved, or race its append and lose acknowledged bytes. A read that
+    /// opened the window enough (<see cref="WindowWorthAnnouncing"/>)
+    /// announces it with an acknowledgment, queued under the lock and
+    /// pumped once it is let go. Any thread.
     /// </summary>
     /// <param name="destination">Where the bytes go.</param>
     /// <returns>How many bytes were copied; zero when none are waiting.</returns>
     public int ReadData(Span<byte> destination)
     {
+        int count;
+        bool announce = false;
         using (NetworkStackLock.Enter())
         {
-            int count = Math.Min(_dataLength, destination.Length);
+            count = Math.Min(_dataLength, destination.Length);
             if (count > 0)
             {
                 _data.AsSpan(_dataOffset, count).CopyTo(destination);
                 ConsumeData(count);
-            }
 
-            return count;
+                announce = WindowWorthAnnouncing();
+                if (announce)
+                {
+                    TransmitControl(TcpFlags.ACK, TCB.SndNxt);
+                }
+            }
         }
+
+        if (announce)
+        {
+            NetworkStack.Update();
+        }
+
+        return count;
     }
 
     /// <summary>
@@ -2085,13 +2205,20 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// Appends bytes to <see cref="_data"/>. Called by the receive path, under
     /// the stack's lock, so a reader's <see cref="ReadData"/> never sees it
-    /// half-done.
+    /// half-done. At most <see cref="TcpWindowSize"/> bytes wait: the window
+    /// the connection announces never lets the peer past that.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The bytes would take the buffer past <see cref="TcpWindowSize"/>; nothing is appended.</exception>
     internal void AppendToData(ReadOnlySpan<byte> other)
     {
         if (other.Length == 0)
         {
             return;
+        }
+
+        if (_dataLength + other.Length > TcpWindowSize)
+        {
+            throw new InvalidOperationException("The receive buffer holds at most TcpWindowSize bytes");
         }
 
         Span<byte> target;
@@ -2113,7 +2240,7 @@ internal class TcpConnection : IDisposable
         int requiredLength = _dataLength + other.Length;
         byte[] result = requiredLength <= _data.Length
             ? _data
-            : new byte[Math.Max(requiredLength, _data.Length * 2)];
+            : new byte[Math.Min(Math.Max(requiredLength, _data.Length * 2), TcpWindowSize)];
         _data.AsSpan(_dataOffset, _dataLength).CopyTo(result);
         target = result.AsSpan(_dataLength);
         other.CopyTo(target);
