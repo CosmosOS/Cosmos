@@ -150,6 +150,12 @@ public class Kernel : Sys.Kernel
     private const int ReceiveRoundSegments = 16;
     private const int ReceivedSegmentBytes = 768;
 
+    // The received frames' lengths beside a full one: QEMU's user network
+    // sends 1,440 byte segments, and the shortest Ethernet frame carries an
+    // acknowledgment.
+    private const int SlirpFrameLength = 1494;
+    private const int MinimumFrameLength = 60;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -257,6 +263,12 @@ public class Kernel : Sys.Kernel
     private static volatile bool s_handlerReached;
     private static volatile bool s_handlerEntered;
 
+    // TCP_ReceivedFramesInKeptArrays: the array its receive handler was
+    // handed last, and whether it held the frame the cell delivered.
+    private static byte[]? s_deliveredFrame;
+    private static byte[]? s_expectedFrame;
+    private static bool s_deliveredIntact;
+
     protected override void BeforeRun()
     {
         Log.WriteString("[Network Tests] Starting test suite\n");
@@ -268,7 +280,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 57);
+        TR.Start("Network Tests", expectedTests: 58);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -334,8 +346,10 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
 
         // The receive path's copies: a segment's bytes reach the
-        // connection's buffer in one copy
+        // connection's buffer in one copy, and a TCP frame is received in a
+        // kept array of its length
         TR.Run("TCP_ReceivedSegmentsCopiedOnce", TestTCPReceivedSegmentsCopiedOnce);
+        TR.Run("TCP_ReceivedFramesInKeptArrays", TestTCPReceivedFramesInKeptArrays);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -2945,6 +2959,97 @@ public class Kernel : Sys.Kernel
         {
             CloseScriptedPeer(scripted, second);
         }
+    }
+
+    private static void RecordDeliveredFrame(byte[] data, int length)
+    {
+        s_deliveredFrame = data;
+        s_deliveredIntact = s_expectedFrame is not null && data.AsSpan(0, length).SequenceEqual(s_expectedFrame);
+    }
+
+    // A frame of the given length and EtherType whose protocol field, at
+    // protocolOffset, holds protocol; the other bytes are a pattern.
+    private static byte[] TestFrame(int length, ushort etherType, int protocolOffset, byte protocol)
+    {
+        byte[] frame = new byte[length];
+        for (int i = 0; i < frame.Length; i++)
+        {
+            frame[i] = (byte)((i * 13) + 5);
+        }
+
+        frame[12] = (byte)(etherType >> 8);
+        frame[13] = (byte)etherType;
+        frame[protocolOffset] = protocol;
+        return frame;
+    }
+
+    // Hands a frame to the kit consumer's delivery, as a driver's receive
+    // does, with the recording handler.
+    private static long DeliverFrame(byte[] frame, PacketReceivedHandler handler)
+    {
+        s_expectedFrame = frame;
+        s_deliveredFrame = null;
+        s_deliveredIntact = false;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        KitNetworkConsumer.Deliver(frame, handler);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    // Delivers a frame twice and returns what the second delivery
+    // allocated: the first may find no array kept at the frame's length,
+    // the second finds the one the first handed back. Clears intact when
+    // either delivery handed the handler other bytes.
+    private static long DeliverTwice(byte[] frame, PacketReceivedHandler handler, ref bool intact)
+    {
+        DeliverFrame(frame, handler);
+        intact &= s_deliveredIntact;
+        long allocated = DeliverFrame(frame, handler);
+        intact &= s_deliveredIntact;
+        return allocated;
+    }
+
+    private static void TestTCPReceivedFramesInKeptArrays()
+    {
+        PacketReceivedHandler handler = RecordDeliveredFrame;
+        bool intact = true;
+
+        // Full frames over IPv4, then over IPv6: the same length, so the
+        // same kept array.
+        long full4Bytes = DeliverTwice(TestFrame(FullFrameLength, 0x0800, 23, InternetPacket.ProtocolTcp), handler, ref intact);
+        byte[]? full4Array = s_deliveredFrame;
+        long full6Bytes = DeliverFrame(TestFrame(FullFrameLength, 0x86DD, 20, InternetPacket.ProtocolTcp), handler);
+        intact &= s_deliveredIntact;
+        bool fullShared = full4Array is not null && ReferenceEquals(s_deliveredFrame, full4Array);
+
+        // The frames of QEMU's user network, which sends 1,440 byte
+        // segments, and an acknowledgment's, each in an array of its length.
+        long slirpBytes = DeliverTwice(TestFrame(SlirpFrameLength, 0x0800, 23, InternetPacket.ProtocolTcp), handler, ref intact);
+        bool slirpLength = s_deliveredFrame?.Length == SlirpFrameLength;
+        long ackBytes = DeliverTwice(TestFrame(MinimumFrameLength, 0x0800, 23, InternetPacket.ProtocolTcp), handler, ref intact);
+        bool ackLength = s_deliveredFrame?.Length == MinimumFrameLength;
+
+        // A UDP datagram waits in its client's queue as the packet parsed
+        // from the array, so each one gets an array of its own.
+        byte[] udp4 = TestFrame(FullFrameLength, 0x0800, 23, InternetPacket.ProtocolUdp);
+        long udpBytes = DeliverFrame(udp4, handler);
+        intact &= s_deliveredIntact;
+        byte[]? udpArray = s_deliveredFrame;
+        long udpAgainBytes = DeliverFrame(udp4, handler);
+        intact &= s_deliveredIntact;
+        bool udpOwn = udpArray is not null && s_deliveredFrame is not null && !ReferenceEquals(udpArray, s_deliveredFrame)
+            && !ReferenceEquals(udpArray, full4Array);
+
+        Log.WriteString("[Test] Received frames: TCP " + FullFrameLength + " bytes over IPv4 " + full4Bytes + ", over IPv6 "
+            + full6Bytes + ", " + SlirpFrameLength + " bytes " + slirpBytes + ", " + MinimumFrameLength + " bytes " + ackBytes
+            + "; UDP " + udpBytes + " and " + udpAgainBytes + " bytes allocated\n");
+        Assert.True(intact, "The handler should be handed each frame's bytes");
+        Assert.True(full4Bytes == 0 && full6Bytes == 0 && slirpBytes == 0 && ackBytes == 0,
+            "A TCP frame should be copied into a kept array of its length; the deliveries allocated " + full4Bytes + ", "
+            + full6Bytes + ", " + slirpBytes + " and " + ackBytes + " bytes");
+        Assert.True(fullShared && slirpLength && ackLength,
+            "Each TCP frame should be handed an array of its exact length, the same one for frames of the same length");
+        Assert.True(udpOwn && udpBytes >= FullFrameLength && udpAgainBytes >= FullFrameLength,
+            "Each UDP frame should get an array of its own, allocated " + udpBytes + " and " + udpAgainBytes + " bytes");
     }
 
     // Waits until the data segments sent since mark reach bytes past the
