@@ -678,9 +678,12 @@ internal class TcpConnection : IDisposable
         }
         else
         {
-            // Check sequence number and segment data.
+            // Taken: a segment from RcvNxt on that ends within the window,
+            // or one that repeats what came before RcvNxt. Any other is
+            // acknowledged and dropped.
             uint end = packet.SequenceNumber + packet.TcpDataLength;
-            if (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) && SequenceBefore(end, TCB.RcvNxt + TCB.RcvWnd))
+            if (SequenceBefore(end, TCB.RcvNxt + TCB.RcvWnd)
+                && (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) || IsRepeat(packet)))
             {
                 switch (Status)
                 {
@@ -718,6 +721,30 @@ internal class TcpConnection : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a segment starts before RcvNxt and reaches it, its FIN
+    /// counted: the peer sends again bytes or a FIN this end took, and the
+    /// acknowledgment it carries may be newer. When both ends close at
+    /// once, a BSD peer, QEMU's user network among them, acknowledges our
+    /// FIN with its own FIN again. Such a segment goes to the state's
+    /// handler, which takes its acknowledgment but not its bytes or its
+    /// FIN, since they do not start at RcvNxt, and acknowledges it. Under
+    /// RFC 9293 (section 3.10.7.4) a segment that ends at RcvNxt is dropped
+    /// whole, and our FIN, which it acknowledged, went out again at the
+    /// retransmission timeout; Linux and BSD take its acknowledgment. A
+    /// segment that goes past RcvNxt is acceptable to the RFC, which takes
+    /// its new bytes, as Linux and BSD do: here they are left for the peer
+    /// to send again from RcvNxt.
+    /// A reset or a SYN before RcvNxt is still dropped, and so is any
+    /// segment in SYN_RECEIVED, where only the peer's SYN precedes RcvNxt.
+    /// </summary>
+    private bool IsRepeat(TcpPacket packet)
+    {
+        uint end = packet.SequenceNumber + packet.TcpDataLength + (packet._fin ? 1u : 0u);
+        return packet._ack && !packet._rst && !packet._syn && Status != Status.SYN_RECEIVED
+            && SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) && !SequenceBefore(end, TCB.RcvNxt);
     }
 
     #region Listen
@@ -1202,7 +1229,8 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Process CLOSING Status: both FINs crossed, and the acknowledgment of
-    /// ours moves on to TIME_WAIT.
+    /// ours moves on to TIME_WAIT, from the peer's FIN sent again as well
+    /// (<see cref="IsRepeat"/>).
     /// </summary>
     public void ProcessClosing(TcpPacket packet)
     {
@@ -1213,6 +1241,7 @@ internal class TcpConnection : IDisposable
         else if (packet._ack)
         {
             AcknowledgeSent(packet);
+            AcknowledgeRepeat(packet);
             if (TCB.SndUna == TCB.SndNxt)
             {
                 EnterTimeWait();
@@ -1247,6 +1276,7 @@ internal class TcpConnection : IDisposable
         else if (packet._ack)
         {
             AcknowledgeSent(packet);
+            AcknowledgeRepeat(packet);
         }
     }
 
@@ -1268,6 +1298,24 @@ internal class TcpConnection : IDisposable
             {
                 Status = Status.CLOSED;
             }
+            else
+            {
+                AcknowledgeRepeat(packet);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Acknowledges a segment that carries bytes or a FIN once the peer's
+    /// FIN was taken, in CLOSE_WAIT, CLOSING and LAST_ACK: it can only
+    /// repeat what the peer sent, our acknowledgment of it lost. Under the
+    /// stack's lock.
+    /// </summary>
+    private void AcknowledgeRepeat(TcpPacket packet)
+    {
+        if (packet.TcpDataLength > 0 || packet._fin)
+        {
+            SendEmptyPacket(TcpFlags.ACK);
         }
     }
 
