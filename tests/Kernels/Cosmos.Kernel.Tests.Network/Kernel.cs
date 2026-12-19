@@ -159,6 +159,10 @@ public class Kernel : Sys.Kernel
     private const int SlirpFrameLength = 1494;
     private const int MinimumFrameLength = 60;
 
+    // The cells on the receive window: their ports.
+    private const ushort FillingSegmentListenPort = 6025;
+    private const ushort FillingSegmentPeerPort = 40042;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -283,7 +287,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 59);
+        TR.Start("Network Tests", expectedTests: 60);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -355,6 +359,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ReceivedSegmentsCopiedOnce", TestTCPReceivedSegmentsCopiedOnce);
         TR.Run("TCP_ReceivedFramesInKeptArrays", TestTCPReceivedFramesInKeptArrays);
         TR.Run("TCP_SpanReceiveAllocatesNothing", TestTCPSpanReceiveAllocatesNothing);
+
+        // The receive window: a segment that fills it is taken
+        TR.Run("TCP_SegmentFillingWindowTaken", TestTCPSegmentFillingWindowTaken);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -3103,6 +3110,88 @@ public class Kernel : Sys.Kernel
             Assert.True(got == sent.Length && read.AsSpan().SequenceEqual(sent),
                 "The socket should read the " + sent.Length + " bytes the peer sent, in order; read " + got);
             Assert.True(allocated == 0, "A read through a span should copy straight into it; the reads allocated " + allocated + " bytes");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    // A pattern of length bytes the cells on the receive window send, from
+    // seed on, so a byte out of place shows.
+    private static byte[] ReceivePattern(int length, int seed)
+    {
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = (byte)((i * 7) + (i >> 9) + seed);
+        }
+
+        return bytes;
+    }
+
+    // Reads count bytes from the socket, each read waiting at most 2 s.
+    // Returns the bytes read by then, fewer when the wait ran out.
+    private static byte[] ReadBytes(Socket socket, int count)
+    {
+        byte[] read = new byte[count];
+        int got = ReadInto(socket, read, 0, count);
+        return read.AsSpan(0, got).ToArray();
+    }
+
+    // Reads count bytes from the socket into buffer at offset, each read
+    // waiting at most 2 s. Returns how many it read, fewer when the wait
+    // ran out.
+    private static int ReadInto(Socket socket, byte[] buffer, int offset, int count)
+    {
+        int got = 0;
+        socket.ReceiveTimeout = 2000;
+        try
+        {
+            while (got < count)
+            {
+                int n = socket.Receive(buffer, offset + got, count - got, SocketFlags.None);
+                if (n <= 0)
+                {
+                    break;
+                }
+
+                got += n;
+            }
+        }
+        catch (SocketException)
+        {
+            // The wait ran out: the bytes so far.
+        }
+
+        return got;
+    }
+
+    private static void TestTCPSegmentFillingWindowTaken()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FillingSegmentListenPort, FillingSegmentPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // One segment as long as the window the handshake announced, so
+            // its last byte is the window's last (RFC 9293, section
+            // 3.10.7.4). The scripted peer hands it to the stack whole, past
+            // the link's MTU.
+            byte[] sent = ReceivePattern(TcpConnection.TcpWindowSize, 1);
+            uint start = scripted.Peer.NextSequence;
+            List<TcpPacket> answers = scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, sent);
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            byte[] read = ReadBytes(scripted.Accepted, sent.Length);
+
+            Assert.True(acknowledged == sent.Length,
+                "A segment whose last byte is the window's last should be taken, " + acknowledged + " of its " + sent.Length + " bytes were acknowledged");
+            Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the segment's " + sent.Length + " bytes, read " + read.Length);
         }
         finally
         {

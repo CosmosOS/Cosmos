@@ -671,11 +671,12 @@ internal class TcpConnection : IDisposable
         }
         else
         {
-            // Taken: a segment from RcvNxt on that ends within the window,
-            // or one that repeats what came before RcvNxt. Any other is
-            // acknowledged and dropped.
+            // Taken: a segment from RcvNxt on whose bytes end within the
+            // window, its last byte at RCV.NXT+RCV.WND-1 at most (RFC 9293,
+            // section 3.10.7.4), or one that repeats what came before
+            // RcvNxt. Any other is acknowledged and dropped.
             uint end = packet.SequenceNumber + packet.TcpDataLength;
-            if (SequenceBefore(end, TCB.RcvNxt + TCB.RcvWnd)
+            if (!SequenceBefore(TCB.RcvNxt + TCB.RcvWnd, end)
                 && (!SequenceBefore(packet.SequenceNumber, TCB.RcvNxt) || IsRepeat(packet)))
             {
                 switch (Status)
