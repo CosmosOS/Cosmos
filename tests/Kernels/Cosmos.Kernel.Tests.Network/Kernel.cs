@@ -144,11 +144,14 @@ public class Kernel : Sys.Kernel
     // segments a round delivers, the most a segment may allocate on its way
     // in beside the recording device's copies (its parse and the
     // acknowledgment sent back, far under the 1,460 bytes a copy of its
-    // payload takes).
+    // payload takes), and the piece a read through a span asks for.
     private const ushort ReceiveCopyListenPort = 6023;
     private const ushort ReceiveCopyPeerPort = 40040;
+    private const ushort SpanReceiveListenPort = 6024;
+    private const ushort SpanReceivePeerPort = 40041;
     private const int ReceiveRoundSegments = 16;
     private const int ReceivedSegmentBytes = 768;
+    private const int SpanReadBytes = 1000;
 
     // The received frames' lengths beside a full one: QEMU's user network
     // sends 1,440 byte segments, and the shortest Ethernet frame carries an
@@ -280,7 +283,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 58);
+        TR.Start("Network Tests", expectedTests: 59);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -346,10 +349,12 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
 
         // The receive path's copies: a segment's bytes reach the
-        // connection's buffer in one copy, and a TCP frame is received in a
-        // kept array of its length
+        // connection's buffer in one copy, a TCP frame is received in a kept
+        // array of its length, and a read through a span takes no array of
+        // its own
         TR.Run("TCP_ReceivedSegmentsCopiedOnce", TestTCPReceivedSegmentsCopiedOnce);
         TR.Run("TCP_ReceivedFramesInKeptArrays", TestTCPReceivedFramesInKeptArrays);
+        TR.Run("TCP_SpanReceiveAllocatesNothing", TestTCPSpanReceiveAllocatesNothing);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -3050,6 +3055,59 @@ public class Kernel : Sys.Kernel
             "Each TCP frame should be handed an array of its exact length, the same one for frames of the same length");
         Assert.True(udpOwn && udpBytes >= FullFrameLength && udpAgainBytes >= FullFrameLength,
             "Each UDP frame should get an array of its own, allocated " + udpBytes + " and " + udpAgainBytes + " bytes");
+    }
+
+    private static void TestTCPSpanReceiveAllocatesNothing()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, SpanReceiveListenPort, SpanReceivePeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Four full segments wait in the connection's buffer, then the
+            // socket reads them through a span, a piece at a time.
+            byte[] sent = new byte[4 * ScriptedPeerSegmentSize];
+            for (int i = 0; i < sent.Length; i++)
+            {
+                sent[i] = (byte)((i * 11) + 3);
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, sent.AsSpan(i * ScriptedPeerSegmentSize, ScriptedPeerSegmentSize).ToArray(),
+                    settleMilliseconds: 0);
+            }
+
+            byte[] read = new byte[sent.Length];
+            scripted.Accepted.ReceiveTimeout = 2000;
+            int got = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            while (got < read.Length)
+            {
+                int n = scripted.Accepted.Receive(read.AsSpan(got, Math.Min(SpanReadBytes, read.Length - got)));
+                if (n <= 0)
+                {
+                    break;
+                }
+
+                got += n;
+            }
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Log.WriteString("[Test] Span receive: " + allocated + " bytes allocated for " + got + " bytes read\n");
+            Assert.True(got == sent.Length && read.AsSpan().SequenceEqual(sent),
+                "The socket should read the " + sent.Length + " bytes the peer sent, in order; read " + got);
+            Assert.True(allocated == 0, "A read through a span should copy straight into it; the reads allocated " + allocated + " bytes");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
     }
 
     // Waits until the data segments sent since mark reach bytes past the
