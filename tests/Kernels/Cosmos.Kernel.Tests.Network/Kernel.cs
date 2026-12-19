@@ -3033,11 +3033,28 @@ public class Kernel : Sys.Kernel
             Assert.True(overIPv4.Network.FrameLent && overIPv6.Network.FrameLent, "Both segments should be built in lent frames");
             Assert.True(overIPv4.Network.Enqueue() && overIPv6.Network.Enqueue(), "Both segments should be queued on the second adapter");
 
+            // Each refusal leaves its segment queued, so the segment must
+            // still hold its frame then: a frame handed back at a refusal
+            // would go to the next segment built while this one waits for
+            // the device.
+            int refusals = 0;
+            int heldAtRefusal = 0;
+            second.Refusing = array =>
+            {
+                bool ours = ReferenceEquals(array, frame4) || ReferenceEquals(array, frame6);
+                TcpPacket waiting = ReferenceEquals(array, frame4) ? overIPv4 : overIPv6;
+                refusals += ours ? 1 : 0;
+                heldAtRefusal += ours && waiting.Network.FrameLent ? 1 : 0;
+            };
             second.RefuseNext = int.MaxValue;
             IPv4OutgoingBuffer.Send();
             IPv6OutgoingBuffer.Send();
             second.RefuseNext = 0;
+            second.Refusing = null;
 
+            Log.WriteString("[Test] Abandoned queues: " + refusals + " refusals, the segment held its frame at " + heldAtRefusal + "\n");
+            Assert.True(refusals > 0 && heldAtRefusal == refusals,
+                "A segment the device refuses should keep its frame while it stays queued, it held it at " + heldAtRefusal + " of " + refusals + " refusals");
             Assert.True(!overIPv4.Network.FrameLent, "The IPv4 buffer should hand back the frame of the segment it gave up on");
             Assert.True(!overIPv6.Network.FrameLent, "The IPv6 buffer should hand back the frame of the segment it gave up on");
 
@@ -3084,10 +3101,74 @@ public class Kernel : Sys.Kernel
                 Assert.True(!segment.Network.FrameLent && ReferenceEquals(afterRefusal, refusedFrame),
                     "The " + version + " buffer should hand back the frame of a segment it refuses, for the pool to lend next");
             }
+
+            // A segment the device takes hands its frame back as well. The
+            // two cells before this one see that over IPv4, this one over
+            // IPv6.
+            TcpPacket taken = TcpPacket.CreateInLentFrame(linkLocal, Address6.Parse("ff02::1")!, AbandonedQueuePort, AbandonedQueuePeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]);
+            byte[] takenFrame = taken.RawData;
+            Assert.True(taken.Network.FrameLent && taken.Network.Enqueue(), "A third segment over IPv6 should be built in a lent frame and queued");
+            IPv6OutgoingBuffer.Send();
+            byte[] afterTaken;
+            using (NetworkStackLock.Enter())
+            {
+                afterTaken = FramePool.Lend();
+                FramePool.Return(afterTaken);
+            }
+
+            Assert.True(!taken.Network.FrameLent && ReferenceEquals(afterTaken, takenFrame),
+                "The IPv6 buffer should hand back the frame of a segment the device took, for the pool to lend next");
+
+            // The pool keeps 22 frames. Of 30 out at once, written over and
+            // handed back, it lends 22 again, zeroed, beside 8 new ones.
+            const int poolKeeps = 22;
+            const int atOnce = poolKeeps + 8;
+            byte[][] handedBack = new byte[atOnce][];
+            byte[][] lentAgain = new byte[atOnce][];
+            int reused = 0;
+            int notZeroed = 0;
+            using (NetworkStackLock.Enter())
+            {
+                for (int i = 0; i < atOnce; i++)
+                {
+                    handedBack[i] = FramePool.Lend();
+                    handedBack[i].AsSpan().Fill(0xEE);
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    FramePool.Return(handedBack[i]);
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    lentAgain[i] = FramePool.Lend();
+                    bool known = false;
+                    for (int j = 0; j < atOnce; j++)
+                    {
+                        known |= ReferenceEquals(lentAgain[i], handedBack[j]);
+                    }
+
+                    bool zeroed = lentAgain[i].Length == FullFrameLength && lentAgain[i].AsSpan().IndexOfAnyExcept((byte)0) < 0;
+                    reused += known ? 1 : 0;
+                    notZeroed += zeroed ? 0 : 1;
+                }
+
+                for (int i = 0; i < atOnce; i++)
+                {
+                    FramePool.Return(lentAgain[i]);
+                }
+            }
+
+            Log.WriteString("[Test] Frame pool: " + atOnce + " frames handed back, " + reused + " lent again, " + notZeroed + " not zeroed\n");
+            Assert.True(reused == poolKeeps, "The pool should keep " + poolKeeps + " of " + atOnce + " frames handed back, it lent " + reused + " of them again");
+            Assert.True(notZeroed == 0, "Every frame the pool lends should be " + FullFrameLength + " zero bytes, " + notZeroed + " of " + atOnce + " were not");
         }
         finally
         {
             second.RefuseNext = 0;
+            second.Refusing = null;
             using (NetworkStackLock.Enter())
             {
                 ArpCache.Cache?.Remove(s_scriptedPeer);
