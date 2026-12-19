@@ -61,15 +61,37 @@ internal sealed class ScriptedTcpPeer
     /// <returns>The segments the connection sent in answer, in order.</returns>
     public List<TcpPacket> Send(TcpFlags flags, byte[]? payload = null)
     {
-        TcpPacket segment = payload is null
-            ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, _acknowledgment, 20, (byte)flags, 64240, 0)
-            : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, _acknowledgment, 20, (byte)flags, 64240, 0, payload);
-
+        uint sequence = _sequence;
         _sequence += (uint)(payload?.Length ?? 0);
         if ((flags & (TcpFlags.SYN | TcpFlags.FIN)) != 0)
         {
             _sequence++;
         }
+
+        return Deliver(flags, sequence, _acknowledgment, payload);
+    }
+
+    /// <summary>
+    /// Sends one segment with the numbers given, without moving the peer's
+    /// own sequence: a segment after a gap, or an acknowledgment of part of
+    /// what the connection sent.
+    /// </summary>
+    /// <returns>The segments the connection sent in answer, in order.</returns>
+    public List<TcpPacket> SendAt(TcpFlags flags, uint sequence, uint acknowledgment)
+    {
+        return Deliver(flags, sequence, acknowledgment, null);
+    }
+
+    /// <summary>
+    /// Hands one segment to the stack's TCP handler and reads the answers
+    /// off the recording device, taking their sequence numbers as what the
+    /// peer acknowledges next.
+    /// </summary>
+    private List<TcpPacket> Deliver(TcpFlags flags, uint sequence, uint acknowledgment, byte[]? payload)
+    {
+        TcpPacket segment = payload is null
+            ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, sequence, acknowledgment, 20, (byte)flags, 64240, 0)
+            : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, sequence, acknowledgment, 20, (byte)flags, 64240, 0, payload);
 
         int before = _device.Frames.Count;
         using (NetworkStackLock.Enter())
