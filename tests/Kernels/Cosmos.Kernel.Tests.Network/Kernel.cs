@@ -133,6 +133,20 @@ public class Kernel : Sys.Kernel
     private const int FullIPv4SegmentPayload = 1460;
     private const int FullIPv6SegmentPayload = 1440;
 
+    // The cells on the send buffers connections borrow: their ports, the
+    // page a connection sends, NetBench's, in 12 segments of the scripted
+    // peer's size, and the most the second connection's send of it may
+    // allocate on the cell's thread: its segments' packet objects and the
+    // last one's frame, far under the 16 KiB a buffer of its own takes.
+    private const ushort SendBufferListenPort = 6020;
+    private const ushort SendBufferHolderPeerPort = 40036;
+    private const ushort SendBufferBorrowerPeerPort = 40037;
+    private const ushort SendStreamListenPort = 6021;
+    private const ushort SendStreamPeerPort = 40038;
+    private const int PageBytes = 16384;
+    private const int PageSegments = 12;
+    private const int SendBytesBesideBuffer = 8192;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -266,7 +280,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 65);
+        TR.Start("Network Tests", expectedTests: 67);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -337,6 +351,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_LentFramesLeaveIntact", TestTCPLentFramesLeaveIntact);
         TR.Run("TCP_FullSegmentsReuseFrames", TestTCPFullSegmentsReuseFrames);
         TR.Run("TCP_AbandonedQueueReturnsFrames", TestTCPAbandonedQueueReturnsFrames);
+        TR.Run("TCP_AcknowledgedSendBufferGoesBack", TestTCPAcknowledgedSendBufferGoesBack);
+        TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -3275,6 +3291,181 @@ public class Kernel : Sys.Kernel
         {
             CloseScriptedPeer(scripted, second);
         }
+    }
+
+    private static void TestTCPAcknowledgedSendBufferGoesBack()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, SendBufferListenPort, SendBufferHolderPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } holder)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer? borrowerPeer = null;
+        Socket? borrower = null;
+        try
+        {
+            // The holder sends a page and the peer acknowledges all of it:
+            // the connection stays open, and idle.
+            byte[] page = new byte[PageBytes];
+            int mark = holder.Peer.Mark;
+            holder.Accepted.Send(page);
+            List<(TcpPacket Segment, long Time)> held = WaitForDataSegments(holder.Peer, mark, PageSegments, 2000);
+            Assert.True(held.Count >= PageSegments, "The holder's page should leave in " + PageSegments + " segments, left in " + held.Count);
+            holder.Peer.Send(TcpFlags.ACK);
+
+            borrowerPeer = new ScriptedTcpPeer(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac),
+                SendBufferListenPort, SendBufferBorrowerPeerPort, 9000, listen: false);
+            borrowerPeer.Send(TcpFlags.SYN, window: ScriptedPeerWindow, maximumSegmentSize: ScriptedPeerSegmentSize);
+            borrowerPeer.Send(TcpFlags.ACK, window: ScriptedPeerWindow);
+            if (!holder.Listener.Poll(2_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The listening socket should have a second connection to accept once its handshake ended");
+                return;
+            }
+
+            borrower = holder.Listener.Accept();
+
+            // The count leaves out what the recording device allocates on
+            // this thread to keep its copies of the frames.
+            mark = borrowerPeer.Mark;
+            long copies = second.CopyBytes;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            int queued = borrower.Send(page);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before - (second.CopyBytes - copies);
+
+            List<(TcpPacket Segment, long Time)> sent = WaitForDataSegments(borrowerPeer, mark, PageSegments, 2000);
+            borrowerPeer.Send(TcpFlags.ACK);
+            Log.WriteString("[Test] Page send: " + allocated + " bytes allocated\n");
+            Assert.True(queued == PageBytes, "The second connection should take the whole page, took " + queued + " bytes");
+            Assert.True(DataBytes(sent) >= PageBytes, "The second connection's page should leave, " + DataBytes(sent) + " bytes left");
+            Assert.True(allocated <= SendBytesBesideBuffer,
+                "Sending a page should borrow the buffer the idle connection gave back once the peer acknowledged its page; the send allocated " + allocated + " bytes");
+        }
+        finally
+        {
+            borrower?.Close(0);
+            borrowerPeer?.Remove();
+            CloseScriptedPeer(holder, second);
+        }
+    }
+
+    private static void TestTCPSendStreamAcrossBorrowedBuffers()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, SendStreamListenPort, SendStreamPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Each piece is sent once the ones before it left, and the peer
+            // acknowledges between them so the buffer is given back after the
+            // first, borrowed again for the second, moved to a larger one for
+            // the third, partly acknowledged, compacted in place for the
+            // fourth, and given back at the end. The arrays borrowed hold
+            // other cells' bytes.
+            int[] pieces = [100, 3000, 20000, 12000, 5000];
+            int total = 0;
+            foreach (int piece in pieces)
+            {
+                total += piece;
+            }
+
+            byte[] data = new byte[total];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)((i % 241) ^ 0x5A);
+            }
+
+            int mark = scripted.Peer.Mark;
+            int queued = 0;
+            uint start = 0;
+            for (int p = 0; p < pieces.Length; p++)
+            {
+                int taken = scripted.Accepted.Send(data.AsSpan(queued, pieces[p]).ToArray());
+                Assert.True(taken == pieces[p], "The connection should take piece " + p + "'s " + pieces[p] + " bytes, took " + taken);
+                queued += pieces[p];
+                List<(TcpPacket Segment, long Time)> sent = WaitForStreamEnd(scripted.Peer, mark, queued, 2000);
+                Assert.True(StreamEnd(sent) >= queued, "The first " + queued + " bytes should have left, " + StreamEnd(sent) + " did");
+                if (p == 0)
+                {
+                    start = sent[0].Segment.SequenceNumber;
+                    scripted.Peer.Send(TcpFlags.ACK);
+                }
+                else if (p == 2)
+                {
+                    scripted.Peer.Send(TcpFlags.ACK, acknowledgment: start + (uint)(pieces[0] + 11000));
+                }
+            }
+
+            scripted.Peer.Send(TcpFlags.ACK);
+
+            // Every segment carries the bytes at its sequence number and a
+            // checksum over them, and together they carry the whole stream.
+            List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(scripted.Peer, mark);
+            bool[] seen = new bool[total];
+            int bad = 0;
+            foreach ((TcpPacket Segment, long Time) sent in segments)
+            {
+                TcpPacket segment = sent.Segment;
+                byte[] payload = segment.TcpData;
+                int offset = (int)(segment.SequenceNumber - start);
+                if (!segment.VerifyChecksum() || offset < 0 || offset + payload.Length > total
+                    || !payload.AsSpan().SequenceEqual(data.AsSpan(offset, payload.Length)))
+                {
+                    bad++;
+                    continue;
+                }
+
+                seen.AsSpan(offset, payload.Length).Fill(true);
+            }
+
+            Assert.True(bad == 0, bad + " of " + segments.Count + " segments carried other bytes than the ones at their sequence number, or a checksum over other bytes");
+            Assert.True(!seen.AsSpan().Contains(false), "The peer should get the " + total + " bytes, in " + segments.Count + " segments");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    // Waits until the data segments sent since mark reach bytes past the
+    // first one's sequence number, or the timeout passes.
+    private static List<(TcpPacket Segment, long Time)> WaitForStreamEnd(ScriptedTcpPeer peer, int mark, int bytes, int timeoutMilliseconds)
+    {
+        long deadline = Stopwatch.GetTimestamp() + (timeoutMilliseconds * Stopwatch.Frequency / 1000);
+        List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(peer, mark);
+        while (StreamEnd(segments) < bytes && Stopwatch.GetTimestamp() < deadline)
+        {
+            TimerManager.Wait(50);
+            segments = DataSegmentsSince(peer, mark);
+        }
+
+        return segments;
+    }
+
+    // How far past the first segment's sequence number the segments reach.
+    private static int StreamEnd(List<(TcpPacket Segment, long Time)> segments)
+    {
+        if (segments.Count == 0)
+        {
+            return 0;
+        }
+
+        uint first = segments[0].Segment.SequenceNumber;
+        int end = 0;
+        foreach ((TcpPacket Segment, long Time) sent in segments)
+        {
+            end = Math.Max(end, (int)(sent.Segment.SequenceNumber - first) + sent.Segment.TcpDataLength);
+        }
+
+        return end;
     }
 
     private static void TestTCPListenerResetsStrayAck()
