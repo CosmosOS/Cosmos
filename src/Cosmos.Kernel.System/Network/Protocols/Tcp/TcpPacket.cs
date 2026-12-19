@@ -210,17 +210,11 @@ public class TcpPacket
     public ushort TcpDataLength => (ushort)(Network.DataLength - TcpHeaderLength);
 
     /// <summary>
-    /// Gets a copy of the segment payload; every read allocates a new array.
+    /// Gets the segment payload, read in place from <see cref="EthernetPacket.RawData"/>:
+    /// a received segment's bytes go from the frame to the connection's
+    /// receive buffer in one copy.
     /// </summary>
-    internal byte[] TcpData
-    {
-        get
-        {
-            byte[] data = new byte[TcpDataLength];
-            RawData.AsSpan(DataOffset + TcpHeaderLength, data.Length).CopyTo(data);
-            return data;
-        }
-    }
+    internal ReadOnlySpan<byte> TcpData => RawData.AsSpan(DataOffset + TcpHeaderLength, TcpDataLength);
 
     /// <summary>
     /// Creates a TCP segment from a received frame, picking the internet

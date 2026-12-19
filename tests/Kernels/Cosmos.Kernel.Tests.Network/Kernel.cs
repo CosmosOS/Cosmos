@@ -140,6 +140,16 @@ public class Kernel : Sys.Kernel
     private const int PageSegments = 12;
     private const int SendBytesBesideBuffer = 8192;
 
+    // The cells on the receive path's copies: their ports, the full
+    // segments a round delivers, the most a segment may allocate on its way
+    // in beside the recording device's copies (its parse and the
+    // acknowledgment sent back, far under the 1,460 bytes a copy of its
+    // payload takes).
+    private const ushort ReceiveCopyListenPort = 6023;
+    private const ushort ReceiveCopyPeerPort = 40040;
+    private const int ReceiveRoundSegments = 16;
+    private const int ReceivedSegmentBytes = 768;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -258,7 +268,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 56);
+        TR.Start("Network Tests", expectedTests: 57);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -322,6 +332,10 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_AbandonedQueueReturnsFrames", TestTCPAbandonedQueueReturnsFrames);
         TR.Run("TCP_AcknowledgedSendBufferGoesBack", TestTCPAcknowledgedSendBufferGoesBack);
         TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
+
+        // The receive path's copies: a segment's bytes reach the
+        // connection's buffer in one copy
+        TR.Run("TCP_ReceivedSegmentsCopiedOnce", TestTCPReceivedSegmentsCopiedOnce);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -2212,10 +2226,10 @@ public class Kernel : Sys.Kernel
             foreach ((TcpPacket Segment, long Time) segment in all)
             {
                 int offset = (int)(segment.Segment.SequenceNumber - start);
-                byte[] payload = segment.Segment.TcpData;
+                ReadOnlySpan<byte> payload = segment.Segment.TcpData;
                 if (offset >= 0 && offset + payload.Length <= received.Length)
                 {
-                    payload.CopyTo(received, offset);
+                    payload.CopyTo(received.AsSpan(offset));
                     filled = Math.Max(filled, offset + payload.Length);
                 }
             }
@@ -2552,16 +2566,16 @@ public class Kernel : Sys.Kernel
             foreach ((TcpPacket Segment, long Time) sent in segments)
             {
                 TcpPacket segment = sent.Segment;
-                byte[] payload = segment.TcpData;
+                ReadOnlySpan<byte> payload = segment.TcpData;
                 int offset = (int)(segment.SequenceNumber - start);
                 if (!segment.VerifyChecksum() || offset < 0 || offset + payload.Length > data.Length
-                    || !payload.AsSpan().SequenceEqual(data.AsSpan(offset, payload.Length)))
+                    || !payload.SequenceEqual(data.AsSpan(offset, payload.Length)))
                 {
                     bad++;
                     continue;
                 }
 
-                payload.CopyTo(received, offset);
+                payload.CopyTo(received.AsSpan(offset));
                 seen.AsSpan(offset, payload.Length).Fill(true);
             }
 
@@ -2840,10 +2854,10 @@ public class Kernel : Sys.Kernel
             foreach ((TcpPacket Segment, long Time) sent in segments)
             {
                 TcpPacket segment = sent.Segment;
-                byte[] payload = segment.TcpData;
+                ReadOnlySpan<byte> payload = segment.TcpData;
                 int offset = (int)(segment.SequenceNumber - start);
                 if (!segment.VerifyChecksum() || offset < 0 || offset + payload.Length > total
-                    || !payload.AsSpan().SequenceEqual(data.AsSpan(offset, payload.Length)))
+                    || !payload.SequenceEqual(data.AsSpan(offset, payload.Length)))
                 {
                     bad++;
                     continue;
@@ -2854,6 +2868,78 @@ public class Kernel : Sys.Kernel
 
             Assert.True(bad == 0, bad + " of " + segments.Count + " segments carried other bytes than the ones at their sequence number, or a checksum over other bytes");
             Assert.True(!seen.AsSpan().Contains(false), "The peer should get the " + total + " bytes, in " + segments.Count + " segments");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPReceivedSegmentsCopiedOnce()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ReceiveCopyListenPort, ReceiveCopyPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Two rounds of full segments, each read back whole. The first
+            // grows the connection's receive buffer, which the second fills
+            // again from its start, so the second counts what each segment
+            // costs on its way in: its parse, its bytes appended, the
+            // acknowledgment sent back. The count leaves out what the
+            // recording device allocates to keep its copies of the frames.
+            int roundBytes = ReceiveRoundSegments * ScriptedPeerSegmentSize;
+            byte[] stream = new byte[2 * roundBytes];
+            for (int i = 0; i < stream.Length; i++)
+            {
+                stream[i] = (byte)((i * 7) + (i >> 8));
+            }
+
+            byte[] read = new byte[stream.Length];
+            int got = 0;
+            long allocated = 0;
+            scripted.Accepted.ReceiveTimeout = 2000;
+            for (int round = 0; round < 2; round++)
+            {
+                TcpPacket[] segments = new TcpPacket[ReceiveRoundSegments];
+                for (int i = 0; i < segments.Length; i++)
+                {
+                    int offset = (round * roundBytes) + (i * ScriptedPeerSegmentSize);
+                    segments[i] = scripted.Peer.Prepare(stream.AsSpan(offset, ScriptedPeerSegmentSize).ToArray());
+                }
+
+                long copies = second.CopyBytes;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < segments.Length; i++)
+                {
+                    ScriptedTcpPeer.Deliver(segments[i]);
+                }
+
+                allocated = GC.GetAllocatedBytesForCurrentThread() - before - (second.CopyBytes - copies);
+                int end = (round + 1) * roundBytes;
+                while (got < end)
+                {
+                    int n = scripted.Accepted.Receive(read, got, end - got, SocketFlags.None);
+                    if (n <= 0)
+                    {
+                        break;
+                    }
+
+                    got += n;
+                }
+            }
+
+            Log.WriteString("[Test] Segments received: " + allocated / ReceiveRoundSegments + " bytes allocated per segment\n");
+            Assert.True(got == stream.Length && read.AsSpan().SequenceEqual(stream),
+                "The socket should read the " + stream.Length + " bytes the peer sent, in order; read " + got);
+            Assert.True(allocated <= ReceiveRoundSegments * ReceivedSegmentBytes,
+                "A full segment should reach the connection's buffer without a copy of its payload on the way; "
+                + ReceiveRoundSegments + " segments allocated " + allocated + " bytes");
         }
         finally
         {
