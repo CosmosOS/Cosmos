@@ -7,7 +7,6 @@
 *                   Port of Cosmos Code.
 */
 
-using System.Buffers;
 using System.Diagnostics;
 using System.Net.Sockets;
 using Cosmos.Kernel.Core.IO;
@@ -239,7 +238,7 @@ internal class TcpConnection : IDisposable
     /// <summary>
     /// The bytes waiting to leave or to be acknowledged, the ones at
     /// <see cref="TransmissionControlBlock.SndUna"/> first, from
-    /// <see cref="_sendOffset"/>. Borrowed from <see cref="SendBufferPool"/>
+    /// <see cref="_sendOffset"/>. Borrowed from <see cref="TcpBufferPool"/>
     /// when bytes are queued, grown up to <see cref="SendBufferSize"/>, and
     /// given back once the peer acknowledged them all or the connection
     /// ends: empty while nothing waits. Under the stack's lock.
@@ -341,12 +340,14 @@ internal class TcpConnection : IDisposable
     private int _watchers;
 
     /// <summary>
-    /// The received data buffer, a plain array the connection owns rather
-    /// than one from <see cref="ArrayPool{T}.Shared"/>. The receive path grows
-    /// it on the kit worker under the stack's lock (<see cref="NetworkStackLock"/>),
-    /// and every other access takes the same lock. It holds at most
-    /// <see cref="TcpWindowSize"/> bytes, which the window the connection
-    /// announces keeps the peer within.
+    /// The received bytes not read yet, from <see cref="_dataOffset"/>.
+    /// Borrowed from <see cref="TcpBufferPool"/> when bytes arrive, grown up
+    /// to <see cref="TcpWindowSize"/>, which the window the connection
+    /// announces keeps the peer within, and given back once the application
+    /// read them all or the connection ends: empty while nothing waits. The
+    /// receive path appends on the kit worker under the stack's lock
+    /// (<see cref="NetworkStackLock"/>), and every other access takes the
+    /// same lock.
     /// </summary>
     private byte[] _data = [];
     /// <summary>
@@ -1808,7 +1809,7 @@ internal class TcpConnection : IDisposable
     /// Makes room in <see cref="_send"/> for <paramref name="count"/> more
     /// bytes after the queued ones: moves them to the front of the array, or
     /// to one at least twice as large, at most <see cref="SendBufferSize"/>,
-    /// borrowed from <see cref="SendBufferPool"/>, which takes the old one
+    /// borrowed from <see cref="TcpBufferPool"/>, which takes the old one
     /// back. Under the stack's lock.
     /// </summary>
     private void ReserveSend(int count)
@@ -1821,11 +1822,11 @@ internal class TcpConnection : IDisposable
         int required = _sendLength + count;
         byte[] target = required <= _send.Length
             ? _send
-            : SendBufferPool.Lend(Math.Max(required, _send.Length * 2));
+            : TcpBufferPool.Lend(Math.Max(required, _send.Length * 2));
         _send.AsSpan(_sendOffset, _sendLength).CopyTo(target);
         if (target != _send)
         {
-            SendBufferPool.Return(_send);
+            TcpBufferPool.Return(_send);
             _send = target;
         }
 
@@ -1848,14 +1849,14 @@ internal class TcpConnection : IDisposable
     }
 
     /// <summary>
-    /// Gives the send buffer back to <see cref="SendBufferPool"/> and leaves
+    /// Gives the send buffer back to <see cref="TcpBufferPool"/> and leaves
     /// the connection with an empty one: the peer acknowledged every byte, or
     /// the connection sends no more. The next queued bytes borrow another.
     /// Under the stack's lock.
     /// </summary>
     private void ReturnSendBuffer()
     {
-        SendBufferPool.Return(_send);
+        TcpBufferPool.Return(_send);
         _send = [];
         _sendOffset = 0;
         Volatile.Write(ref _sendLength, 0);
@@ -2189,8 +2190,9 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Drops the first <paramref name="count"/> received bytes, at most
-    /// <see cref="_dataLength"/>. Once all of them are gone the next append
-    /// starts again at the front of the same array. Never throws.
+    /// <see cref="_dataLength"/>. Once all of them are gone the buffer goes
+    /// back to <see cref="TcpBufferPool"/>, and the next append borrows
+    /// another. Never throws.
     /// </summary>
     private void ConsumeData(int count)
     {
@@ -2198,8 +2200,21 @@ internal class TcpConnection : IDisposable
         _dataLength -= count;
         if (_dataLength == 0)
         {
-            _dataOffset = 0;
+            ReturnReceiveBuffer();
         }
+    }
+
+    /// <summary>
+    /// Gives the receive buffer back to <see cref="TcpBufferPool"/> and
+    /// leaves the connection with an empty one: the application read every
+    /// byte, or the connection receives no more. Under the stack's lock.
+    /// </summary>
+    private void ReturnReceiveBuffer()
+    {
+        TcpBufferPool.Return(_data);
+        _data = [];
+        _dataOffset = 0;
+        _dataLength = 0;
     }
 
     /// <summary>
@@ -2236,14 +2251,20 @@ internal class TcpConnection : IDisposable
         // live data is _dataLength bytes from _dataOffset. When the array
         // holds them plus the new bytes, they move to its front (CopyTo
         // copies overlapping spans correctly); otherwise they move to an array
-        // twice as large, which keeps the copies linear in the bytes received.
+        // twice as large, borrowed from the pool, which takes the old one
+        // back: the copies stay linear in the bytes received.
         int requiredLength = _dataLength + other.Length;
         byte[] result = requiredLength <= _data.Length
             ? _data
-            : new byte[Math.Min(Math.Max(requiredLength, _data.Length * 2), TcpWindowSize)];
+            : TcpBufferPool.Lend(Math.Min(Math.Max(requiredLength, _data.Length * 2), TcpWindowSize));
         _data.AsSpan(_dataOffset, _dataLength).CopyTo(result);
         target = result.AsSpan(_dataLength);
         other.CopyTo(target);
+
+        if (result != _data)
+        {
+            TcpBufferPool.Return(_data);
+        }
 
         _data = result;
         _dataOffset = 0;
@@ -2259,7 +2280,7 @@ internal class TcpConnection : IDisposable
     #endregion
 
     /// <summary>
-    /// Drops the receive and send buffers.
+    /// Gives the receive and send buffers back.
     /// </summary>
     public void Dispose()
     {
@@ -2272,12 +2293,10 @@ internal class TcpConnection : IDisposable
         }
     }
 
-    /// <summary>Drops the receive buffer and gives the send buffer back. Under the stack's lock.</summary>
+    /// <summary>Gives the receive and send buffers back. Under the stack's lock.</summary>
     private void ReleaseBuffers()
     {
-        _data = [];
-        _dataOffset = 0;
-        _dataLength = 0;
+        ReturnReceiveBuffer();
         ReturnSendBuffer();
     }
 }

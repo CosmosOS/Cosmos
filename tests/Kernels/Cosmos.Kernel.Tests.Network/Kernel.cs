@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Diagnostics;
@@ -169,6 +170,9 @@ public class Kernel : Sys.Kernel
     private const ushort WindowReopensPeerPort = 40044;
     private const ushort ClosedWindowListenPort = 6028;
     private const ushort ClosedWindowPeerPort = 40045;
+    private const ushort ReceiveBufferListenPort = 6029;
+    private const ushort ReceiveBufferHolderPeerPort = 40046;
+    private const ushort ReceiveBufferBorrowerPeerPort = 40047;
     private const int SmallReadBytes = 100;
 
     // The scripted cell of a listener that gets a stray acknowledgment.
@@ -295,7 +299,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 63);
+        TR.Start("Network Tests", expectedTests: 64);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -375,6 +379,10 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ReceiveWindowFollowsBuffer", TestTCPReceiveWindowFollowsBuffer);
         TR.Run("TCP_ReadReopensWindow", TestTCPReadReopensWindow);
         TR.Run("TCP_AcknowledgmentTakenUnderClosedWindow", TestTCPAcknowledgmentTakenUnderClosedWindow);
+
+        // The receive buffer goes back to the pool once read, and the next
+        // connection's comes from there
+        TR.Run("TCP_ReadReceiveBufferGoesBack", TestTCPReadReceiveBufferGoesBack);
 
         // The accept queue, with scripted peers connecting to a listening
         // socket in all but the last: handshakes the port holds for Accept,
@@ -3426,6 +3434,89 @@ public class Kernel : Sys.Kernel
         finally
         {
             CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    // The array a connection holds the bytes it received in.
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_data")]
+    private static extern ref byte[] ReceiveBuffer(TcpConnection connection);
+
+    private static void TestTCPReadReceiveBufferGoesBack()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ReceiveBufferListenPort, ReceiveBufferHolderPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } holder)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer? borrowerPeer = null;
+        Socket? borrower = null;
+        try
+        {
+            // The holder receives a page and its socket reads all of it: the
+            // connection stays open, and idle.
+            byte[] page = ReceivePattern(PageBytes, 10);
+            for (int offset = 0; offset < page.Length; offset += ScriptedPeerSegmentSize)
+            {
+                int length = Math.Min(ScriptedPeerSegmentSize, page.Length - offset);
+                holder.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, page.AsSpan(offset, length).ToArray(), settleMilliseconds: 0);
+            }
+
+            byte[] held = ReadBytes(holder.Accepted, page.Length);
+            int heldLength;
+            using (NetworkStackLock.Enter())
+            {
+                heldLength = ReceiveBuffer(holder.Peer.Connection).Length;
+            }
+
+            borrowerPeer = new ScriptedTcpPeer(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac),
+                ReceiveBufferListenPort, ReceiveBufferBorrowerPeerPort, 9000, listen: false);
+            borrowerPeer.Send(TcpFlags.SYN, window: ScriptedPeerWindow, maximumSegmentSize: ScriptedPeerSegmentSize);
+            borrowerPeer.Send(TcpFlags.ACK, window: ScriptedPeerWindow);
+            if (!holder.Listener.Poll(2_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The listening socket should have a second connection to accept once its handshake ended");
+                return;
+            }
+
+            borrower = holder.Listener.Accept();
+
+            // A second connection receives a page: its buffer grows through
+            // the arrays the first gave back. The count leaves out what the
+            // recording device allocates on this thread to keep its copies
+            // of the frames.
+            TcpPacket[] segments = new TcpPacket[PageSegments];
+            for (int i = 0; i < segments.Length; i++)
+            {
+                int offset = i * ScriptedPeerSegmentSize;
+                segments[i] = borrowerPeer.Prepare(page.AsSpan(offset, Math.Min(ScriptedPeerSegmentSize, page.Length - offset)).ToArray());
+            }
+
+            long copies = second.CopyBytes;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < segments.Length; i++)
+            {
+                ScriptedTcpPeer.Deliver(segments[i]);
+            }
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before - (second.CopyBytes - copies);
+            byte[] borrowed = ReadBytes(borrower, page.Length);
+
+            Log.WriteString("[Test] Receive buffer: " + heldLength + " bytes held once read; a page received by the next connection allocated "
+                + allocated + " bytes\n");
+            Assert.True(held.AsSpan().SequenceEqual(page) && borrowed.AsSpan().SequenceEqual(page),
+                "Each socket should read the page its peer sent, read " + held.Length + " and " + borrowed.Length + " bytes");
+            Assert.True(heldLength == 0, "A connection whose socket read every byte should give its receive buffer back, held " + heldLength + " bytes");
+            Assert.True(allocated <= PageSegments * ReceivedSegmentBytes,
+                "Receiving a page should borrow the arrays the idle connection gave back; its " + PageSegments + " segments allocated " + allocated + " bytes");
+        }
+        finally
+        {
+            borrower?.Close(0);
+            borrowerPeer?.Remove();
+            CloseScriptedPeer(holder, second);
         }
     }
 

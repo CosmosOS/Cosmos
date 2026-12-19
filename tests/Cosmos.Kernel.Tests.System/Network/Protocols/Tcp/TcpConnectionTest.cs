@@ -141,5 +141,15 @@ public class TcpConnectionTest
 
             Assert.That(_target.Data.Length, Is.Zero);
         }
+
+        [Test]
+        public void WhenAllDataWasRead_TheBufferIsGivenBack()
+        {
+            _target.AppendToData([0, 1]);
+
+            _target.AdvanceDataOffset(2);
+
+            Assert.That(ReceiveBuffer(_target).Length, Is.Zero);
+        }
     }
 }
