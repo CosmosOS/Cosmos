@@ -56,7 +56,8 @@ internal static class IPv4OutgoingBuffer
 
     /// <summary>
     /// Adds a packet to the buffer, resolving the sending device from the
-    /// packet's source address.
+    /// packet's source address. A packet it refuses never enters the queue,
+    /// so it hands back here the frame a connection's segment was lent.
     /// </summary>
     /// <param name="packet">The IP packet.</param>
     /// <returns>False when no configured interface matches the packet's source address.</returns>
@@ -67,6 +68,7 @@ internal static class IPv4OutgoingBuffer
             INetworkDevice? device = IPConfig.FindInterface(packet.SourceIP);
             if (device is null)
             {
+                packet.ReleaseFrame();
                 return false;
             }
 
