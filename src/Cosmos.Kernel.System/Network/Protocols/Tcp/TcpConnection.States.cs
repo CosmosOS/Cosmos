@@ -339,15 +339,24 @@ internal partial class TcpConnection
             AcknowledgeSent(packet);
 
             // Data is taken from every segment that carries it, PSH or not: a
-            // peer sets PSH on the last segment of a write only. Only the
-            // segment that continues the stream is taken, since one after a
-            // gap would be appended as if it came next. Every segment is
-            // acknowledged, which moves the peer's window on and, after a gap,
-            // has it resend from RcvNxt.
-            if (packet.TcpDataLength > 0)
+            // peer sets PSH on the last segment of a write only. The segment
+            // that continues the stream is appended. One past a gap, a lost
+            // segment before it, is held with its FIN until the bytes before
+            // it arrive (RFC 9293, section 3.10.7.4, SHLD-31); one before
+            // RcvNxt repeats bytes taken already. Every segment is
+            // acknowledged at once (RFC 5681, section 4.2): past a gap the
+            // acknowledgment repeats RcvNxt, which tells the peer where to
+            // resend from, and the one of the segment that fills the gap
+            // covers what was held behind it.
+            if (packet.TcpDataLength > 0 || packet._fin)
             {
                 if (packet.SequenceNumber != TCB.RcvNxt)
                 {
+                    if (SequenceBefore(TCB.RcvNxt, packet.SequenceNumber))
+                    {
+                        HoldSegment(packet);
+                    }
+
                     SendEmptyPacket(TcpFlags.ACK);
                     return;
                 }
@@ -357,7 +366,7 @@ internal partial class TcpConnection
                 AppendToData(packet.TcpData);
                 TCB.RcvNxt += packet.TcpDataLength;
 
-                if (packet._fin)
+                if (packet._fin || TakeHeld())
                 {
                     ReceiveFin();
                 }
@@ -365,20 +374,6 @@ internal partial class TcpConnection
                 {
                     SendEmptyPacket(TcpFlags.ACK);
                 }
-                return;
-            }
-            else if (packet._fin)
-            {
-                // A FIN after a gap is not taken: the bytes before it are
-                // still missing.
-                if (packet.SequenceNumber != TCB.RcvNxt)
-                {
-                    SendEmptyPacket(TcpFlags.ACK);
-                    return;
-                }
-
-                ReceiveFin();
-                return;
             }
         }
     }
@@ -388,10 +383,13 @@ internal partial class TcpConnection
     /// peer sends nothing more, so the connection waits in CLOSE_WAIT for
     /// its owner to close it, and may still send until then: a client that
     /// shuts down its sending side after a request reads the answer. Our
-    /// FIN leaves when the socket closes, with the ACK flag.
+    /// FIN leaves when the socket closes, with the ACK flag. Bytes held
+    /// past the FIN, which a peer has no reason to send, are dropped, as
+    /// Linux drops them (tcp_fin).
     /// </summary>
     private void ReceiveFin()
     {
+        DropHeld();
         TCB.RcvNxt++;
 
         // Moved on after the data, so a reader that sees CLOSE_WAIT also
@@ -420,7 +418,7 @@ internal partial class TcpConnection
         }
 
         bool finAcknowledged = _finSent && TCB.SndUna == TCB.SndNxt;
-        if (SkipDataAfterClose(packet) && packet._fin)
+        if (SkipDataAfterClose(packet))
         {
             TCB.RcvNxt++;
 
@@ -451,7 +449,7 @@ internal partial class TcpConnection
         {
             Status = Status.CLOSED;
         }
-        else if (SkipDataAfterClose(packet) && packet._fin)
+        else if (SkipDataAfterClose(packet))
         {
             TCB.RcvNxt++;
 
@@ -464,27 +462,43 @@ internal partial class TcpConnection
     /// <summary>
     /// Skips the bytes a segment carries after this end closed: nothing
     /// reads them any more, but their acknowledgment lets the peer go on to
-    /// its FIN. Under the stack's lock.
+    /// its FIN. A segment past a gap is held as in ESTABLISHED, its
+    /// sequence numbers only (<see cref="HoldSegment"/>), and skipped with
+    /// the segment that fills the gap. Under the stack's lock.
     /// </summary>
-    /// <returns>Whether the segment continues the stream, so a FIN it carries can be taken.</returns>
+    /// <returns>Whether the peer's FIN comes next, the segment's own or one held past a gap it filled: the caller takes it.</returns>
     private bool SkipDataAfterClose(TcpPacket packet)
     {
         if (packet.SequenceNumber != TCB.RcvNxt)
         {
+            if (SequenceBefore(TCB.RcvNxt, packet.SequenceNumber))
+            {
+                HoldSegment(packet);
+            }
+
             SendEmptyPacket(TcpFlags.ACK);
             return false;
         }
 
-        if (packet.TcpDataLength > 0)
+        TCB.RcvNxt += packet.TcpDataLength;
+        if (packet._fin)
         {
-            TCB.RcvNxt += packet.TcpDataLength;
-            if (!packet._fin)
-            {
-                SendEmptyPacket(TcpFlags.ACK);
-            }
+            // Nothing follows the peer's FIN.
+            DropHeld();
+            return true;
         }
 
-        return true;
+        if (TakeHeld())
+        {
+            return true;
+        }
+
+        if (packet.TcpDataLength > 0)
+        {
+            SendEmptyPacket(TcpFlags.ACK);
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -591,6 +605,7 @@ internal partial class TcpConnection
         Status = Status.CLOSED;
         _timerDeadline = 0;
         ReturnSendBuffer();
+        DropHeld();
     }
 
     /// <summary>

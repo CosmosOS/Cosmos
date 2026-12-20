@@ -562,7 +562,7 @@ The contract the packet types actually implement:
 - Several NICs are registered and configured, and outbound packets are routed by matching the source address against each interface's configuration, so `NetworkManager.Primary` decides only where the unrouted helpers (`NetworkManager.Send`, the no-handle `IPConfig.Enable`) go.
 - An interface the driver kit withdraws leaves the manager's table, but its IP configuration is not removed and `NetworkAdapter` handles stay positional, so a handle taken before the withdrawal may name the device that moved into its slot.
 - On the Cosmos `UdpClient` and `IcmpClient`, `Close()` and `Dispose()` are not the same door. `Close()` stops delivery to the client and an `IcmpClient` reopens with another `Connect()`; `Dispose()` (including the one a `using` block runs) retires the client for good, and every other member throws `ObjectDisposedException` afterwards.
-- TCP has no congestion control, and keeps no segment that arrives out of order. A connection sends as much as the peer says it has room for, however slow the link between them, and drops a segment that arrives after a gap, with every one behind it, for the peer to send again, so each segment a lossy link drops costs the transfer a round trip or more.
+- TCP has no congestion control and no selective acknowledgment. A connection sends as much as the peer says it has room for, however slow the link between them. When a segment is lost on its way in, the connection keeps the ones that arrive after it, within its 32 KiB receive buffer, and acknowledges them all once the lost one arrives. It cannot tell the peer which ones it already holds, so a peer that lost several segments of one window finds them one round trip at a time.
 
 ## How it works
 

@@ -4,8 +4,9 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
 /// <summary>
 /// The receive side: the receive buffer, the window the connection announces
-/// from the room it has left (RFC 9293, section 3.8.6.2.2), and the reads
-/// that empty it.
+/// from the room it has left (RFC 9293, section 3.8.6.2.2), the bytes held
+/// past a gap until the ones before them arrive (section 3.10.7.4), and the
+/// reads that empty it.
 /// </summary>
 internal partial class TcpConnection
 {
@@ -20,14 +21,24 @@ internal partial class TcpConnection
     public const ushort TcpWindowSize = 32768;
 
     /// <summary>
-    /// The received bytes not read yet, from <see cref="_dataOffset"/>.
-    /// Borrowed from <see cref="TcpBufferPool"/> when bytes arrive, grown up
-    /// to <see cref="TcpWindowSize"/>, which the window the connection
+    /// The most ranges of bytes held past a gap at once
+    /// (<see cref="_held"/>). A window of full segments with every other
+    /// one lost leaves 11 of them; a segment that would start one more is
+    /// dropped, for the peer to send again.
+    /// </summary>
+    private const int MaximumHeldRanges = 16;
+
+    /// <summary>
+    /// The received bytes not read yet, from <see cref="_dataOffset"/>, and
+    /// past them, each at the place it will be read from, the bytes held
+    /// past a gap (<see cref="_held"/>). Borrowed from
+    /// <see cref="TcpBufferPool"/> when bytes arrive, grown up to
+    /// <see cref="TcpWindowSize"/>, which the window the connection
     /// announces keeps the peer within, and given back once the application
-    /// read them all or the connection ends: empty while nothing waits. The
-    /// receive path appends on the kit worker under the stack's lock
-    /// (<see cref="NetworkStackLock"/>), and every other access takes the
-    /// same lock.
+    /// read them all and none is held, or the connection ends: empty while
+    /// nothing waits. The receive path appends on the kit worker under the
+    /// stack's lock (<see cref="NetworkStackLock"/>), and every other
+    /// access takes the same lock.
     /// </summary>
     private byte[] _data = [];
 
@@ -45,6 +56,30 @@ internal partial class TcpConnection
     /// <see cref="AnnounceWindow"/> and never back. Under the stack's lock.
     /// </summary>
     private uint _receiveEdge;
+
+    /// <summary>
+    /// The sequence numbers of the bytes that arrived past RcvNxt, a lost
+    /// segment before them: the first <see cref="_heldCount"/> entries, in
+    /// order, apart from each other and past RcvNxt. Held until the bytes
+    /// before them arrive (RFC 9293, section 3.10.7.4, SHLD-31), within
+    /// the window, so <see cref="_data"/> has their room: the byte at
+    /// sequence number n waits n - RcvNxt bytes past the ones not read yet.
+    /// Once this end closed the bytes are skipped like every other and only
+    /// their sequence numbers are kept. Empty until a segment arrives past
+    /// a gap. Under the stack's lock.
+    /// </summary>
+    private HeldRange[] _held = [];
+
+    private int _heldCount;
+
+    /// <summary>
+    /// Whether the peer's FIN arrived past a gap, at sequence number
+    /// <see cref="_heldFinSequence"/>, which no held byte lies past: it is
+    /// taken once RcvNxt reaches it. Under the stack's lock.
+    /// </summary>
+    private bool _finHeld;
+
+    private uint _heldFinSequence;
 
     /// <summary>
     /// The received bytes not consumed yet, unsynchronized: the receive path
@@ -78,7 +113,19 @@ internal partial class TcpConnection
     /// and the peer is never held back on its way to its FIN. Under the
     /// stack's lock.
     /// </summary>
-    private uint ReceiveRoom => Status is Status.FIN_WAIT1 or Status.FIN_WAIT2 ? TcpWindowSize : (uint)(TcpWindowSize - _dataLength);
+    private uint ReceiveRoom => KeepsReceivedBytes ? (uint)(TcpWindowSize - _dataLength) : TcpWindowSize;
+
+    /// <summary>
+    /// Whether the bytes the peer sends are kept for a reader. Not once
+    /// this end closed (FIN_WAIT1, FIN_WAIT2), where they are skipped.
+    /// </summary>
+    private bool KeepsReceivedBytes => Status is not (Status.FIN_WAIT1 or Status.FIN_WAIT2);
+
+    /// <summary>
+    /// How far past RcvNxt the bytes held in <see cref="_data"/> reach;
+    /// zero when it holds none. Under the stack's lock.
+    /// </summary>
+    private int HeldExtent => _heldCount > 0 && KeepsReceivedBytes ? (int)(_held[_heldCount - 1].End - TCB.RcvNxt) : 0;
 
     /// <summary>
     /// The window the next segment announces, after the receiver's silly
@@ -195,15 +242,16 @@ internal partial class TcpConnection
 
     /// <summary>
     /// Drops the first <paramref name="count"/> received bytes, at most
-    /// <see cref="_dataLength"/>. Once all of them are gone the buffer goes
-    /// back to <see cref="TcpBufferPool"/>, and the next append borrows
-    /// another. Never throws.
+    /// <see cref="_dataLength"/>. Once all of them are gone, and no byte
+    /// waits in the buffer past a gap, it goes back to
+    /// <see cref="TcpBufferPool"/>, and the next append borrows another.
+    /// Never throws.
     /// </summary>
     private void ConsumeData(int count)
     {
         _dataOffset += count;
         _dataLength -= count;
-        if (_dataLength == 0)
+        if (_dataLength == 0 && _heldCount == 0)
         {
             ReturnReceiveBuffer();
         }
@@ -241,30 +289,38 @@ internal partial class TcpConnection
             throw new InvalidOperationException("The receive buffer holds at most TcpWindowSize bytes");
         }
 
-        Span<byte> target;
-        // if new data fits into existing buffer, then no need to allocate a new one and write there
-        // just append to existing buffer
-        if (_dataOffset + _dataLength + other.Length <= _data.Length)
+        ReserveReceive(other.Length);
+        other.CopyTo(_data.AsSpan(_dataOffset + _dataLength));
+        _dataLength += other.Length;
+    }
+
+    /// <summary>
+    /// Makes <see cref="_data"/> long enough for <paramref name="extent"/>
+    /// bytes past the ones not read yet, where the byte at RcvNxt goes. The
+    /// bytes not read yet and the ones held past a gap keep their place
+    /// from <see cref="_dataOffset"/>. Under the stack's lock.
+    /// </summary>
+    /// <param name="extent">How many bytes past the ones not read yet; with them, at most <see cref="TcpWindowSize"/>.</param>
+    private void ReserveReceive(int extent)
+    {
+        int held = HeldExtent;
+        int required = _dataLength + Math.Max(extent, held);
+        if (_dataOffset + required <= _data.Length)
         {
-            target = _data.AsSpan(_dataOffset + _dataLength);
-            other.CopyTo(target);
-            _dataLength += other.Length;
             return;
         }
 
         // _dataLength already excludes the bytes a reader consumed, so the
-        // live data is _dataLength bytes from _dataOffset. When the array
-        // holds them plus the new bytes, they move to its front (CopyTo
-        // copies overlapping spans correctly); otherwise they move to an array
+        // live data is _dataLength bytes from _dataOffset, and what is held
+        // past a gap ends within the held bytes that follow them. When the
+        // array has the room, they all move to its front (CopyTo copies
+        // overlapping spans correctly); otherwise they move to an array
         // twice as large, borrowed from the pool, which takes the old one
         // back: the copies stay linear in the bytes received.
-        int requiredLength = _dataLength + other.Length;
-        byte[] result = requiredLength <= _data.Length
+        byte[] result = required <= _data.Length
             ? _data
-            : TcpBufferPool.Lend(Math.Min(Math.Max(requiredLength, _data.Length * 2), TcpWindowSize));
-        _data.AsSpan(_dataOffset, _dataLength).CopyTo(result);
-        target = result.AsSpan(_dataLength);
-        other.CopyTo(target);
+            : TcpBufferPool.Lend(Math.Min(Math.Max(required, _data.Length * 2), TcpWindowSize));
+        _data.AsSpan(_dataOffset, _dataLength + held).CopyTo(result);
 
         if (result != _data)
         {
@@ -273,6 +329,171 @@ internal partial class TcpConnection
 
         _data = result;
         _dataOffset = 0;
-        _dataLength = requiredLength;
     }
+
+    /// <summary>
+    /// Holds a segment that starts past RcvNxt, within the window, until
+    /// the bytes before it arrive (RFC 9293, section 3.10.7.4, SHLD-31):
+    /// its bytes go to their place in <see cref="_data"/>, unless this end
+    /// closed and skips them, and <see cref="_held"/> takes their sequence
+    /// numbers. A FIN it carries is held at the sequence number that
+    /// follows its bytes. Dropped instead, for the peer to send again: a
+    /// segment that would start one range more than
+    /// <see cref="MaximumHeldRanges"/>, and bytes past a FIN held already.
+    /// Under the stack's lock.
+    /// </summary>
+    private void HoldSegment(TcpPacket packet)
+    {
+        uint start = packet.SequenceNumber;
+        int length = packet.TcpDataLength;
+        uint end = start + (uint)length;
+        if (_finHeld && SequenceBefore(_heldFinSequence, end))
+        {
+            return;
+        }
+
+        if (length > 0)
+        {
+            if (KeepsReceivedBytes)
+            {
+                // Within the window the segment ends within the buffer's
+                // room; one that does not is not held.
+                int offset = (int)(start - TCB.RcvNxt);
+                if (_dataLength + offset + length > TcpWindowSize)
+                {
+                    return;
+                }
+
+                ReserveReceive(offset + length);
+                packet.TcpData.CopyTo(_data.AsSpan(_dataOffset + _dataLength + offset));
+            }
+
+            if (!HoldRange(start, end))
+            {
+                return;
+            }
+        }
+
+        // The FIN ends the stream: it is not held before bytes held already.
+        if (packet._fin && !_finHeld && (_heldCount == 0 || !SequenceBefore(end, _held[_heldCount - 1].End)))
+        {
+            _finHeld = true;
+            _heldFinSequence = end;
+        }
+    }
+
+    /// <summary>
+    /// Adds the sequence numbers from <paramref name="start"/> to
+    /// <paramref name="end"/>, which it leaves out, to <see cref="_held"/>:
+    /// joined with the ranges they overlap or touch, or a range of their
+    /// own between two others. Under the stack's lock.
+    /// </summary>
+    /// <returns>Whether they are held; false when they would start a range past <see cref="MaximumHeldRanges"/>.</returns>
+    private bool HoldRange(uint start, uint end)
+    {
+        // The ranges that end before start stay as they are.
+        int first = 0;
+        while (first < _heldCount && SequenceBefore(_held[first].End, start))
+        {
+            first++;
+        }
+
+        // The ranges from there that start at end or before are joined.
+        int next = first;
+        while (next < _heldCount && !SequenceBefore(end, _held[next].Start))
+        {
+            if (SequenceBefore(_held[next].Start, start))
+            {
+                start = _held[next].Start;
+            }
+
+            if (SequenceBefore(end, _held[next].End))
+            {
+                end = _held[next].End;
+            }
+
+            next++;
+        }
+
+        if (next == first)
+        {
+            if (_heldCount == MaximumHeldRanges)
+            {
+                return false;
+            }
+
+            if (_held.Length == 0)
+            {
+                _held = new HeldRange[MaximumHeldRanges];
+            }
+
+            _held.AsSpan(first, _heldCount - first).CopyTo(_held.AsSpan(first + 1));
+            _heldCount++;
+        }
+        else
+        {
+            _held.AsSpan(next, _heldCount - next).CopyTo(_held.AsSpan(first + 1));
+            _heldCount -= next - first - 1;
+        }
+
+        _held[first] = new HeldRange(start, end);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes the bytes held that RcvNxt reached, once a segment filled the
+    /// gap before them: RcvNxt moves past them, and the ones kept for a
+    /// reader, in their place in <see cref="_data"/> already, count as
+    /// received. Under the stack's lock.
+    /// </summary>
+    /// <returns>Whether the peer's FIN, held past the gap, comes next: the caller takes it.</returns>
+    private bool TakeHeld()
+    {
+        int taken = 0;
+        while (taken < _heldCount && !SequenceBefore(TCB.RcvNxt, _held[taken].Start))
+        {
+            // A range the segment covered whole gives nothing more.
+            uint end = _held[taken].End;
+            if (SequenceBefore(TCB.RcvNxt, end))
+            {
+                if (KeepsReceivedBytes)
+                {
+                    _dataLength += (int)(end - TCB.RcvNxt);
+                }
+
+                TCB.RcvNxt = end;
+            }
+
+            taken++;
+        }
+
+        if (taken > 0)
+        {
+            _held.AsSpan(taken, _heldCount - taken).CopyTo(_held);
+            _heldCount -= taken;
+        }
+
+        if (_finHeld && TCB.RcvNxt == _heldFinSequence)
+        {
+            _finHeld = false;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Forgets what is held past a gap: the peer's stream ended before it,
+    /// or the connection receives no more. Under the stack's lock.
+    /// </summary>
+    private void DropHeld()
+    {
+        _heldCount = 0;
+        _finHeld = false;
+    }
+
+    /// <summary>The sequence numbers of bytes held past a gap.</summary>
+    /// <param name="Start">The sequence number of the first byte.</param>
+    /// <param name="End">The sequence number that follows the last byte.</param>
+    private readonly record struct HeldRange(uint Start, uint End);
 }
