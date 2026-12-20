@@ -173,6 +173,17 @@ public class Kernel : Sys.Kernel
     private const int ReceivedSegmentBytes = 768;
     private const int SpanReadBytes = 1000;
 
+    // The exchange TCP_ReceivedFramesInKeptArrays has with the stack's own
+    // handler: the ports of the peer and of the decoy, the segment size each
+    // announces in its SYN, and the full segments the peer sends.
+    private const ushort KeptArrayListenPort = 6039;
+    private const ushort KeptArrayDecoyListenPort = 6040;
+    private const ushort KeptArrayPeerPort = 40110;
+    private const ushort KeptArrayDecoyPeerPort = 40111;
+    private const ushort KeptArrayPeerSegmentSize = 1000;
+    private const ushort KeptArrayDecoySegmentSize = 500;
+    private const int KeptArraySegments = 8;
+
     // The received frames' lengths beside a full one: QEMU's user network
     // sends 1,440 byte segments, and the shortest Ethernet frame carries an
     // acknowledgment.
@@ -321,6 +332,13 @@ public class Kernel : Sys.Kernel
     private static byte[]? s_deliveredFrame;
     private static byte[]? s_expectedFrame;
     private static bool s_deliveredIntact;
+
+    // The same cell's exchange with the stack's own handler: the decoy, a
+    // second host on the second adapter's network, and the array each
+    // delivery was lent.
+    private static readonly Address4 s_keptArrayDecoy = new(192, 168, 77, 10);
+    private static readonly byte[] s_keptArrayDecoyMac = [0x52, 0x54, 0x00, 0xDD, 0xEE, 0x0A];
+    private static readonly List<byte[]> s_lentArrays = [];
 
     protected override void BeforeRun()
     {
@@ -3938,6 +3956,198 @@ public class Kernel : Sys.Kernel
             "Each TCP frame should be handed an array of its exact length, the same one for frames of the same length");
         Assert.True(udpOwn && udpBytes >= FullFrameLength && udpAgainBytes >= FullFrameLength,
             "Each UDP frame should get an array of its own, allocated " + udpBytes + " and " + udpAgainBytes + " bytes");
+
+        // The same delivery, to the stack's own handler this time.
+        AssertReceivedSegmentsOutliveTheirArrays();
+    }
+
+    // The stack's own handler, behind a note of the array the delivery was
+    // lent.
+    private static void HandleLentFrame(byte[] data, int length)
+    {
+        s_lentArrays.Add(data);
+        NetworkStack.HandlePacket(data, length);
+    }
+
+    // Hands a segment's frame to the kit consumer's delivery and the stack's
+    // own handler, as a driver's receive does, from the given Ethernet
+    // source.
+    private static void DeliverToStack(TcpPacket segment, byte[] sourceMac)
+    {
+        byte[] frame = (byte[])segment.RawData.Clone();
+        s_secondMac.CopyTo(frame, 0);
+        sourceMac.CopyTo(frame, 6);
+        KitNetworkConsumer.Deliver(frame, HandleLentFrame);
+    }
+
+    // The second half of TCP_ReceivedFramesInKeptArrays. A handshake and
+    // full segments reach the stack's own handler in kept arrays, and after
+    // each frame a decoy's frame of the same length, from another host and
+    // for a port nobody listens on, takes the same array. What the stack
+    // took from the peer's frames must still be the peer's: the bytes the
+    // connection holds, the segment size its SYN announced, the MAC address
+    // the answers go to.
+    private static void AssertReceivedSegmentsOutliveTheirArrays()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        MacAddress peerMac = new(s_scriptedPeerMac);
+        ScriptedTcpPeer peer = new(second, s_secondAddress, s_scriptedPeer, peerMac, KeptArrayListenPort, KeptArrayPeerPort, 9000, listen: false);
+        Socket listener = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Socket? accepted = null;
+        try
+        {
+            listener.Bind(new IPEndPoint(IPAddress.Any, KeptArrayListenPort));
+            listener.Listen(1);
+            s_lentArrays.Clear();
+
+            // The SYN, the peer's announcing 1000 byte segments and the
+            // decoy's 500.
+            int mark = second.FramesSent;
+            DeliverToStack(new TcpPacket(s_scriptedPeer, s_secondAddress, KeptArrayPeerPort, KeptArrayListenPort, 9000, 0,
+                (byte)TcpFlags.SYN, ScriptedPeerWindow, KeptArrayPeerSegmentSize), s_scriptedPeerMac);
+            DeliverToStack(new TcpPacket(s_keptArrayDecoy, s_secondAddress, KeptArrayDecoyPeerPort, KeptArrayDecoyListenPort, 500, 0,
+                (byte)TcpFlags.SYN, 1024, KeptArrayDecoySegmentSize), s_keptArrayDecoyMac);
+
+            uint ours = 0;
+            bool answered = false;
+            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+            while (!answered && Stopwatch.GetTimestamp() < deadline)
+            {
+                foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+                {
+                    if (sent.Segment._syn && sent.Segment._ack && sent.Segment.DestinationPort == KeptArrayPeerPort)
+                    {
+                        ours = sent.Segment.SequenceNumber + 1;
+                        answered = true;
+                    }
+                }
+
+                if (!answered)
+                {
+                    TimerManager.Wait(20);
+                }
+            }
+
+            // The ACK that ends the handshake, then one of the decoy's.
+            DeliverToStack(new TcpPacket(s_scriptedPeer, s_secondAddress, KeptArrayPeerPort, KeptArrayListenPort, 9001, ours, 20,
+                (byte)TcpFlags.ACK, ScriptedPeerWindow, 0), s_scriptedPeerMac);
+            DeliverToStack(new TcpPacket(s_keptArrayDecoy, s_secondAddress, KeptArrayDecoyPeerPort, KeptArrayDecoyListenPort, 501, 77, 20,
+                (byte)TcpFlags.ACK, 1024, 0), s_keptArrayDecoyMac);
+            if (!answered || !listener.Poll(2_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("A handshake received in kept arrays should leave a connection to accept");
+                return;
+            }
+
+            accepted = listener.Accept();
+
+            // Full segments nobody reads meanwhile, a decoy's full segment
+            // of 0x55 after each.
+            byte[] stream = new byte[KeptArraySegments * ScriptedPeerSegmentSize];
+            for (int i = 0; i < stream.Length; i++)
+            {
+                stream[i] = (byte)((i * 31) + (i >> 9) + 1);
+            }
+
+            byte[] decoyPayload = new byte[ScriptedPeerSegmentSize];
+            decoyPayload.AsSpan().Fill(0x55);
+            for (int i = 0; i < KeptArraySegments; i++)
+            {
+                uint offset = (uint)(i * ScriptedPeerSegmentSize);
+                DeliverToStack(new TcpPacket(s_scriptedPeer, s_secondAddress, KeptArrayPeerPort, KeptArrayListenPort, 9001 + offset, ours, 20,
+                    (byte)(TcpFlags.ACK | TcpFlags.PSH), ScriptedPeerWindow, 0,
+                    stream.AsSpan((int)offset, ScriptedPeerSegmentSize).ToArray()), s_scriptedPeerMac);
+                DeliverToStack(new TcpPacket(s_keptArrayDecoy, s_secondAddress, KeptArrayDecoyPeerPort, KeptArrayDecoyListenPort,
+                    501 + offset, 77, 20, (byte)(TcpFlags.ACK | TcpFlags.PSH), 1024, 0, decoyPayload), s_keptArrayDecoyMac);
+            }
+
+            // Each decoy frame must have taken the array of the frame before
+            // it, or the cell looked at nothing.
+            int pairs = s_lentArrays.Count / 2;
+            int shared = 0;
+            for (int i = 0; i < pairs; i++)
+            {
+                shared += ReferenceEquals(s_lentArrays[2 * i], s_lentArrays[(2 * i) + 1]) ? 1 : 0;
+            }
+
+            byte[] read = new byte[stream.Length];
+            int got = 0;
+            accepted.ReceiveTimeout = 2000;
+            try
+            {
+                while (got < read.Length)
+                {
+                    int n = accepted.Receive(read, got, read.Length - got, SocketFlags.None);
+                    if (n <= 0)
+                    {
+                        break;
+                    }
+
+                    got += n;
+                }
+            }
+            catch (SocketException)
+            {
+                // Fewer bytes than the peer sent: the count below says so.
+            }
+
+            int wrong = 0;
+            for (int i = 0; i < got; i++)
+            {
+                wrong += read[i] != stream[i] ? 1 : 0;
+            }
+
+            // What the connection sends next tells the segment size it took
+            // from the peer's SYN, and where the stack believes the peer is.
+            int sendMark = second.FramesSent;
+            accepted.Send(new byte[2500]);
+            StringBuilder sizes = new();
+            int elsewhere = 0;
+            foreach ((TcpPacket Segment, long Time) sent in WaitForDataSegments(peer, sendMark, 3, 500))
+            {
+                if (sent.Segment.DestinationPort == KeptArrayPeerPort)
+                {
+                    sizes.Append(sent.Segment.TcpDataLength).Append(' ');
+                    elsewhere += sent.Segment.Network.DestinationMac.Equals(peerMac) ? 0 : 1;
+                }
+            }
+
+            string sizeList = sizes.ToString().TrimEnd();
+            Log.WriteString("[Test] Kept arrays lent again: " + shared + " of " + pairs + " decoy frames in the array of the frame before; read "
+                + got + " of " + stream.Length + " bytes, " + wrong + " wrong; sent sizes " + sizeList + ", " + elsewhere
+                + " to another MAC address\n");
+            Assert.True(pairs == 2 + KeptArraySegments && shared == pairs,
+                "Each decoy frame should be copied into the array the frame before it was lent, " + shared + " of " + pairs + " were");
+            Assert.True(got == stream.Length && wrong == 0,
+                "The bytes read should be the peer's once each frame's array was lent again; read " + got + ", " + wrong + " wrong");
+            Assert.True(sizeList == "1000 1000 500",
+                "The connection should send at the segment size the peer's SYN announced, sent " + sizeList);
+            Assert.True(elsewhere == 0,
+                "The connection's segments should go to the peer's MAC address, " + elsewhere + " went to another");
+        }
+        finally
+        {
+            accepted?.Close(0);
+            listener.Close();
+            peer.Remove();
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Cache?.Remove(s_keptArrayDecoy);
+            }
+
+            UnregisterSecondAdapter(second);
+        }
     }
 
     private static void TestTCPSpanReceiveAllocatesNothing()
