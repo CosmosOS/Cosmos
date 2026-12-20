@@ -260,6 +260,13 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
     $top = Git-Checked @('rev-parse','--show-toplevel')
     if ([IO.Path]::GetFullPath($top) -ine [IO.Path]::GetFullPath($root)) { throw 'Run commit from the repository root.' }
     $branch = Git-Checked @('symbolic-ref','--short','HEAD')
+    $remote = Git-Checked @('remote','get-url','--push','origin')
+    function Push-CurrentBranch {
+        Write-UpdateLog "Pushing current branch '$branch' to origin..."
+        & git -C $root push --set-upstream origin "HEAD:refs/heads/$branch"
+        if ($LASTEXITCODE -ne 0) { throw 'Git push failed. Local commits are retained; resolve authentication or remote conflicts and rerun commit to retry. No force push was attempted.' }
+        Write-UpdateLog "Pushed current branch '$branch' to origin." PASS
+    }
     if ($message -and ($message -match '[\r\n]' -or -not $message.Trim())) { throw 'Supply a non-empty, single-line commit subject.' }
     $pending = @(Git-Checked @('diff','--cached','--name-only'))
     if ($pending.Count) { throw 'Existing staged changes detected. Review or unstage them before running the updater commit.' }
@@ -272,12 +279,12 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
     }
     if (Test-Path -LiteralPath (Join-Path $root 'update.sh') -PathType Leaf) { Git-Checked @('update-index','--chmod=+x','update.sh') | Out-Null }
     $names = @(Git-Checked @('diff','--cached','--name-only'))
-    if (-not $names.Count) { Write-UpdateLog 'No maintained changes to commit.' WARN; return }
+    if (-not $names.Count) { Write-UpdateLog 'No maintained changes to commit; checking remote publication.' WARN; Push-CurrentBranch; return }
     $status = @(Git-Checked @('diff','--cached','--name-status','--no-renames'))
     $stat = @(Git-Checked @('diff','--cached','--stat'))
     if (-not $message) {
         $areas = @($names | ForEach-Object { $parts = $_.Split('/'); if ($parts.Count -gt 1 -and $parts[0] -eq 'src') { $parts[1] } elseif ($parts.Count -gt 1) { $parts[0] } else { $_ } } | Sort-Object -Unique)
-        $message = if (@($names | Where-Object { $_ -in 'update.bat','update.sh' }).Count) { 'Add or update Gen3 build, run and release commit automation' } else { 'Update ' + (($areas | Select-Object -First 3) -join ', ') }
+        $message = if (@($names | Where-Object { $_ -in 'update.bat','update.sh' }).Count) { 'Update Gen3 build, run and GitHub release automation' } else { 'Update ' + (($areas | Select-Object -First 3) -join ', ') }
         if ($areas.Count -gt 3) { $message += ' and related files' }
     }
     $dir = Join-Path $root 'docs/release'
@@ -292,7 +299,8 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
     Write-UpdateLog "Description: $relative"
     Git-Checked @('commit','-m',$message,'-m',"Release description: $relative") | ForEach-Object { Write-UpdateLog $_ }
     $sha = Git-Checked @('rev-parse','--short','HEAD')
-    Write-UpdateLog "Committed $sha locally. No push performed." PASS
+    Write-UpdateLog "Committed $sha locally." PASS
+    Push-CurrentBranch
 }
 
 try {

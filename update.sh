@@ -240,6 +240,13 @@ def commit_gen3(message=None):
     if Path(git('rev-parse','--show-toplevel')).resolve() != root:
         raise ValueError('Run commit from the repository root.')
     branch = git('symbolic-ref','--short','HEAD')
+    git('remote','get-url','--push','origin')
+    def push_current_branch():
+        log(f"Pushing current branch '{branch}' to origin...")
+        result = subprocess.run(['git','-C',str(root),'push','--set-upstream','origin',f'HEAD:refs/heads/{branch}'])
+        if result.returncode:
+            raise ValueError('Git push failed. Local commits are retained; resolve authentication or remote conflicts and rerun commit to retry. No force push was attempted.')
+        log(f"Pushed current branch '{branch}' to origin.", 'PASS')
     if message is not None and (not message.strip() or '\n' in message or '\r' in message):
         raise ValueError('Supply a non-empty, single-line commit subject.')
     if git('diff','--cached','--name-only'):
@@ -253,12 +260,12 @@ def commit_gen3(message=None):
     if (root/'update.sh').is_file(): git('update-index','--chmod=+x','update.sh')
     names = git('diff','--cached','--name-only').splitlines()
     if not names:
-        log('No maintained changes to commit.', 'WARN'); return
+        log('No maintained changes to commit; checking remote publication.', 'WARN'); push_current_branch(); return
     status = git('diff','--cached','--name-status','--no-renames')
     summary = git('diff','--cached','--stat')
     if message is None:
         areas = sorted({name.split('/')[1] if name.startswith('src/') else name.split('/')[0] for name in names})
-        message = 'Add or update Gen3 build, run and release commit automation' if set(names)&{'update.bat','update.sh'} else 'Update '+', '.join(areas[:3])
+        message = 'Update Gen3 build, run and GitHub release automation' if set(names)&{'update.bat','update.sh'} else 'Update '+', '.join(areas[:3])
         if len(areas)>3: message += ' and related files'
     now = datetime.datetime.now(datetime.timezone.utc)
     relative = Path('docs/release') / (now.strftime('%Y%m%d-%H%M%S-%f')+'-'+uuid.uuid4().hex[:8]+'.md')
@@ -269,7 +276,8 @@ def commit_gen3(message=None):
     for line in summary.splitlines(): log(line)
     log(f'Description: {relative.as_posix()}')
     for line in git('commit','-m',message,'-m',f'Release description: {relative.as_posix()}').splitlines(): log(line)
-    log(f"Committed {git('rev-parse','--short','HEAD')} locally. No push performed.", 'PASS')
+    log(f"Committed {git('rev-parse','--short','HEAD')} locally.", 'PASS')
+    push_current_branch()
 
 try:
     if len(sys.argv) in (2,3) and sys.argv[1].lower() == 'commit':
