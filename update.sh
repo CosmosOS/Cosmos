@@ -31,12 +31,15 @@ def build_gen3(root, logs, iso):
     dev_cfg = root/'examples/DevKernel/NuGet.Config'; original_dev_cfg = dev_cfg.read_bytes() if dev_cfg.exists() else None
     config = json.loads(original_global.decode('utf-8-sig')); version = config['msbuild-sdks']['Cosmos.Sdk']
     if not re.fullmatch(r'\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9.-]+)?',version): raise ValueError('Invalid Cosmos SDK version')
-    feed = root/'artifacts/package/release'; feed.mkdir(parents=True,exist_ok=True)
-    state = root/'artifacts/updater'; state.mkdir(parents=True,exist_ok=True)
+    artifacts = root/'artifacts/linux'
+    feed = artifacts/'package/release'; feed.mkdir(parents=True,exist_ok=True)
+    state = artifacts/'updater'; state.mkdir(parents=True,exist_ok=True)
     cache = state/'nuget'; cache.mkdir(exist_ok=True); stamp = state/'packages.json'; staging = state/'package-staging'
     env = dict(os.environ, NUGET_PACKAGES=str(cache), VersionPrefix=version)
     for key in ('Platform','PlatformTarget','RuntimeIdentifier','CosmosArch','TargetArchitecture'): env.pop(key,None)
     def run(args, capture=False):
+        if args[0] == 'dotnet' and args[1] in ('build','pack','restore','publish'):
+            args = [*args, '-p:ArtifactsPath='+str(artifacts)]
         with logfile.open('a',encoding='utf-8') as f:
             f.write('\n> '+repr(args)+'\n'); f.flush()
             if capture:
@@ -107,8 +110,26 @@ def build_gen3(root, logs, iso):
             updated=(b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')+text.encode('utf-8')
             if updated!=raw:
                 ET.fromstring(updated); dest=backup/'source'/path.relative_to(root); dest.parent.mkdir(parents=True,exist_ok=True); dest.write_bytes(raw); path.write_bytes(updated); log(f'Corrected host project {p}')
+        # Redirect hard-coded packaging paths without replacing other source edits.
+        for relative, old, new in (
+            ('src/Directory.MultiArch.targets', '$(_RepoRoot)artifacts/multiarch/', '$(ArtifactsPath)/multiarch/'),
+            ('src/Cosmos.Build.Common/Cosmos.Build.Common.csproj', r'..\..\artifacts\limine\*', '$(ArtifactsPath)/limine/*'),
+        ):
+            path = root/relative; raw = path.read_bytes(); text = raw.decode('utf-8-sig')
+            if old in text:
+                updated = raw.replace(old.encode(), new.encode()); ET.fromstring(updated)
+                dest = backup/'source'/relative; dest.parent.mkdir(parents=True,exist_ok=True)
+                if not dest.exists(): dest.write_bytes(raw)
+                path.write_bytes(updated)
+            elif new not in text: raise RuntimeError(f'Unexpected packaging path in {relative}; refusing to overwrite source.')
+        ignore = root/'.gitignore'
+        raw = ignore.read_bytes() if ignore.exists() else b''
+        missing = [x for x in (b'/output-windows-x64/',b'/output-linux-x64/') if x not in raw.splitlines()]
+        if missing:
+            if ignore.exists(): (backup/'gitignore.original').write_bytes(raw)
+            ignore.write_bytes(raw + b'\n' + b'\n'.join(missing) + b'\n')
         # Fingerprint maintained source and submodule revisions, not generated build output.
-        h=hashlib.sha256(); h.update((version+'|'+sdk+'|'+','.join(tfms)+'|updater-v2').encode())
+        h=hashlib.sha256(); h.update((version+'|'+sdk+'|'+','.join(tfms)+'|updater-v3-linux').encode())
         files=run(['git','ls-files','--cached','--others','--exclude-standard','--','src','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','.gitmodules'],True).splitlines()
         for name in sorted(set(files)):
             path=root/name
@@ -123,8 +144,8 @@ def build_gen3(root, logs, iso):
             stamp.unlink(missing_ok=True)
             if staging.exists(): shutil.rmtree(staging)
             staging.mkdir(); set_feed(staging); clear_local_cache(); run(['dotnet','build-server','shutdown'])
-            if not (root/'artifacts/limine/limine-bios.sys').exists():
-                limine=root/'artifacts/limine'
+            if not (artifacts/'limine/limine-bios.sys').exists():
+                limine=artifacts/'limine'
                 if limine.exists(): raise RuntimeError('Incomplete artifacts/limine; move it aside and retry')
                 run(['git','clone','https://github.com/Limine-Bootloader/Limine.git','--branch=v10.x-binary','--depth=1',str(limine)])
                 shutil.rmtree(limine/'.git',ignore_errors=True)
@@ -142,14 +163,14 @@ def build_gen3(root, logs, iso):
                 for p in multi:
                     for tfm in tfms:
                         for suffix in (f'release_{tfm}_linux-{arch}',f'release_{tfm}'):
-                            (root/'artifacts/bin'/p/suffix/(p+'.dll')).unlink(missing_ok=True)
+                            (artifacts/'bin'/p/suffix/(p+'.dll')).unlink(missing_ok=True)
                 run(['dotnet','build',project('Cosmos.Kernel'),*base,'-r','linux-'+arch,'-p:CosmosArch='+arch,'-p:Platform=AnyCPU','-p:PlatformTarget='+('ARM64' if arch=='arm64' else 'x64'),'--no-incremental'])
                 for p in multi:
                     for tfm in tfms:
-                        source=root/'artifacts/bin'/p/f'release_{tfm}_linux-{arch}'/(p+'.dll')
-                        if not source.is_file(): source=root/'artifacts/bin'/p/f'release_{tfm}'/(p+'.dll')
+                        source=artifacts/'bin'/p/f'release_{tfm}_linux-{arch}'/(p+'.dll')
+                        if not source.is_file(): source=artifacts/'bin'/p/f'release_{tfm}'/(p+'.dll')
                         if not source.is_file(): raise RuntimeError(f'Missing architecture-specific output: {source}')
-                        dest=root/'artifacts/multiarch'/p/arch/tfm; dest.mkdir(parents=True,exist_ok=True); shutil.copy2(source,dest/source.name)
+                        dest=artifacts/'multiarch'/p/arch/tfm; dest.mkdir(parents=True,exist_ok=True); shutil.copy2(source,dest/source.name)
             for p in multi:
                 run(['dotnet','pack',project(p),*base,'-p:NoBuild=true','-o',str(staging)]); log(p,'PASS')
             for p in final: build_pack(p,anycpu,build=(p!='Cosmos.Sdk'))
@@ -170,6 +191,40 @@ def build_gen3(root, logs, iso):
             shutil.copy2(sdk_package,backup/'Cosmos.Sdk.original.nupkg'); os.replace(new_sdk,sdk_package)
             stamp.write_text(json.dumps({'source':fingerprint,'packages':package_hashes(feed)},indent=2))
         run(['dotnet','build-server','shutdown']); clear_local_cache(); log(f'{len(ids)} required packages verified, including five AnyCPU task DLLs.','PASS')
+        # Unix targets invoke cosmos.patcher by command name. Packing a dotnet
+        # tool is not the same as installing its executable shim. Keep it
+        # isolated from Windows and from any global/user-installed version.
+        patcher_package = feed/f'Cosmos.Patcher.{version}.nupkg'
+        patcher_hash = hashlib.sha256(patcher_package.read_bytes()).hexdigest()
+        patcher_dir = state/'tools'
+        patcher_exe = patcher_dir/'cosmos.patcher'
+        patcher_stamp = patcher_dir/'.cosmos-patcher.sha256'
+        try:
+            patcher_ready = (patcher_exe.is_file() and os.access(patcher_exe, os.X_OK)
+                             and patcher_stamp.read_text().strip() == patcher_hash)
+        except OSError:
+            patcher_ready = False
+        if not patcher_ready:
+            log(f'Installing local Linux Cosmos.Patcher {version}')
+            if patcher_dir.is_symlink():
+                raise RuntimeError(f'Refusing to replace symlink: {patcher_dir}')
+            if patcher_dir.exists(): shutil.rmtree(patcher_dir)
+            patcher_dir.mkdir()
+            run(['dotnet','tool','install','Cosmos.Patcher','--tool-path',str(patcher_dir),
+                 '--version',version,'--configfile',str(cfg)])
+        if not patcher_exe.is_file() or not os.access(patcher_exe, os.X_OK):
+            raise RuntimeError(f'Linux patcher installation did not produce an executable: {patcher_exe}')
+        # Use the exact installed shim for the smoke test and prepend its
+        # directory to child-process PATH, including MSBuild's shell commands.
+        env['PATH'] = str(patcher_dir) + os.pathsep + env.get('PATH', os.defpath)
+        try:
+            run([str(patcher_exe),'--help'])
+        except RuntimeError:
+            patcher_stamp.unlink(missing_ok=True)
+            raise RuntimeError(f'Linux Cosmos.Patcher could not start; see {logfile}')
+        patcher_stamp.write_text(patcher_hash+'\n',encoding='ascii')
+        log(f'Linux Cosmos.Patcher verified: {patcher_exe}','PASS')
+
         run(['dotnet','restore',str(root/'examples/DevKernel/DevKernel.csproj'),'--force','--disable-build-servers','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU'])
         sdk_imports=cache/'cosmos.sdk'/version/'Sdk'
         for name in ('Sdk.props','Sdk.targets'):
@@ -190,9 +245,9 @@ def action(command):
     import subprocess
     import time
     root = Path.cwd().resolve()
-    logs = root / 'Logs'
-    logs.mkdir(exist_ok=True)
-    iso = root / 'output-x64' / 'DevKernel.iso'
+    logs = root / 'Logs' / 'Linux'
+    logs.mkdir(parents=True,exist_ok=True)
+    iso = root / 'output-linux-x64' / 'DevKernel.iso'
     if command == 'run':
         if not iso.is_file():
             raise ValueError(f'ISO not found: {iso}. Run ./update.sh build first.')
@@ -279,7 +334,15 @@ def commit_gen3(message=None):
     log(f"Committed {git('rev-parse','--short','HEAD')} locally.", 'PASS')
     push_current_branch()
 
+lock = None
 try:
+    root = Path.cwd().resolve()
+    if (root/'global.json').is_file() and (root/'src').is_dir():
+        candidate = root/'artifacts'/'.updater-lock'
+        candidate.parent.mkdir(exist_ok=True)
+        try: candidate.mkdir()
+        except FileExistsError: raise RuntimeError(f'Another updater is active, or a stale lock exists: {candidate}. Do not remove while an updater is running.')
+        lock = candidate
     if len(sys.argv) in (2,3) and sys.argv[1].lower() == 'commit':
         commit_gen3(sys.argv[2] if len(sys.argv)==3 else None)
         sys.exit(0)
@@ -293,6 +356,13 @@ try:
         archive = Path(sys.argv[1]).expanduser().resolve(strict=True)
     else:
         downloads = os.environ.get('COSMOS_DOWNLOADS')
+        if not downloads and ('WSL_DISTRO_NAME' in os.environ or 'microsoft' in os.uname().release.lower()):
+            import subprocess
+            try:
+                profile = subprocess.check_output(['cmd.exe','/d','/c','echo %USERPROFILE%'], text=True, stderr=subprocess.DEVNULL, cwd='/mnt/c').strip()
+                home = Path(subprocess.check_output(['wslpath','-u',profile],text=True).strip())
+                downloads = next((str(d) for d in (home/'Documents/Downloads',home/'Downloads') if d.is_dir()),None)
+            except (OSError, subprocess.CalledProcessError): pass
         if not downloads:
             import subprocess
             try:
@@ -358,4 +428,6 @@ try:
 except Exception as exc:
     log(str(exc), 'FAIL', sys.stderr)
     sys.exit(1)
+finally:
+    if lock is not None: lock.rmdir()
 PY

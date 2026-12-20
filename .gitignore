@@ -476,3 +476,6 @@ global.json
 
 # The audio disk image `cosmos run --audio` builds for the DevKernel.
 disk-audio.img
+
+/output-windows-x64/
+/output-linux-x64/

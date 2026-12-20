@@ -8,6 +8,7 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreferen
 # POWERSHELL_PAYLOAD
 $ErrorActionPreference = 'Stop'
 $stage = $null
+$updaterLock = $null
 # Enable ANSI on modern Windows consoles; fall back to console colours.
 $ansi = $false
 if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR)) {
@@ -73,7 +74,8 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
     $config = Get-Content -LiteralPath $globalfile -Raw | ConvertFrom-Json
     $version = $config.'msbuild-sdks'.'Cosmos.Sdk'
     if ($version -notmatch '^\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid Cosmos SDK version' }
-    $feed = Join-Path $root 'artifacts\package\release'; $state = Join-Path $root 'artifacts\updater'
+    $artifacts = Join-Path $root 'artifacts\windows'
+    $feed = Join-Path $artifacts 'package\release'; $state = Join-Path $artifacts 'updater'
     $cache = Join-Path $state 'nuget'; $stamp = Join-Path $state 'packages.json'; $staging = Join-Path $state 'package-staging'
     foreach ($d in @($feed,$state,$cache)) { [void][IO.Directory]::CreateDirectory($d) }
     $backup = Join-Path $logs ('config-' + [Guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($backup)
@@ -83,6 +85,7 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
     $savedEnv = @{}; foreach ($k in @('NUGET_PACKAGES','VersionPrefix','Platform','PlatformTarget','RuntimeIdentifier','CosmosArch','TargetArchitecture')) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k,'Process'); [Environment]::SetEnvironmentVariable($k,$null,'Process') }
     $env:NUGET_PACKAGES = $cache; $env:VersionPrefix = $version
     function Invoke-Checked([string]$exe, [string[]]$argv, [switch]$Capture) {
+        if ($exe -eq 'dotnet' -and $argv[0] -in @('build','pack','restore','publish')) { $argv += "-p:ArtifactsPath=$artifacts" }
         Add-Content -LiteralPath $logfile -Encoding UTF8 -Value ("`n> $exe " + ($argv -join ' '))
         $old = $ErrorActionPreference
         try {
@@ -172,7 +175,29 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
             }
         }
         $sha=[Security.Cryptography.SHA256]::Create(); $fingerData=New-Object Text.StringBuilder
-        [void]$fingerData.AppendLine("$version|$sdk|$($tfms -join ',')|updater-v2")
+        # Redirect hard-coded package paths without replacing unrelated local edits.
+        foreach ($change in @(
+            @{Path='src\Directory.MultiArch.targets'; Old='$(_RepoRoot)artifacts/multiarch/'; New='$(ArtifactsPath)/multiarch/'},
+            @{Path='src\Cosmos.Build.Common\Cosmos.Build.Common.csproj'; Old='..\..\artifacts\limine\*'; New='$(ArtifactsPath)/limine/*'}
+        )) {
+            $path = Join-Path $root $change.Path; $raw = [IO.File]::ReadAllBytes($path); $text = [IO.File]::ReadAllText($path)
+            if ($text.Contains($change.Old)) {
+                $updated = $text.Replace($change.Old,$change.New); [void][xml]$updated
+                $dest = Join-Path (Join-Path $backup 'source') $change.Path
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+                if (-not (Test-Path -LiteralPath $dest)) { [IO.File]::WriteAllBytes($dest,$raw) }
+                $bom = $raw.Length -ge 3 -and $raw[0] -eq 239 -and $raw[1] -eq 187 -and $raw[2] -eq 191
+                [IO.File]::WriteAllText($path,$updated,(New-Object Text.UTF8Encoding($bom)))
+            } elseif (-not $text.Contains($change.New)) { throw "Unexpected packaging path in $($change.Path); refusing to overwrite source." }
+        }
+        $ignore = Join-Path $root '.gitignore'
+        $ignoreText = if (Test-Path -LiteralPath $ignore) { [IO.File]::ReadAllText($ignore) } else { '' }
+        $missing = @('/output-windows-x64/','/output-linux-x64/' | Where-Object { ($ignoreText -split '\r?\n') -notcontains $_ })
+        if ($missing.Count) {
+            if (Test-Path -LiteralPath $ignore) { Copy-Item -LiteralPath $ignore -Destination (Join-Path $backup 'gitignore.original') }
+            [IO.File]::AppendAllText($ignore, "`n" + ($missing -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
+        }
+        [void]$fingerData.AppendLine("$version|$sdk|$($tfms -join ',')|updater-v3-windows")
         $files=@(Invoke-Checked 'git' @('ls-files','--cached','--others','--exclude-standard','--','src','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','.gitmodules') -Capture | Sort-Object -Unique)
         foreach ($name in $files) { $path=Join-Path $root $name; if (Test-Path -LiteralPath $path -PathType Leaf) { [void]$fingerData.AppendLine("$name $((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)") } }
         [void]$fingerData.AppendLine((@(Invoke-Checked 'git' @('submodule','status','--recursive') -Capture) -join "`n"))
@@ -184,7 +209,7 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
             Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }; [void][IO.Directory]::CreateDirectory($staging)
             Set-LocalFeed $staging; Clear-LocalCache; Invoke-Checked 'dotnet' @('build-server','shutdown')
-            $limine=Join-Path $root 'artifacts\limine'
+            $limine=Join-Path $artifacts 'limine'
             if (-not (Test-Path (Join-Path $limine 'limine-bios.sys'))) {
                 if (Test-Path -LiteralPath $limine) { throw 'Incomplete artifacts/limine; move it aside and retry' }
                 Invoke-Checked 'git' @('clone','https://github.com/Limine-Bootloader/Limine.git','--branch=v10.x-binary','--depth=1',$limine)
@@ -199,13 +224,13 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
             foreach ($p in $hostProjects) { Build-Pack $p }; foreach ($p in $native) { Build-Pack $p -NoCompile }; foreach ($p in $independent) { Build-Pack $p }
             foreach ($arch in @('x64','arm64')) {
                 $platform=if ($arch -eq 'arm64') { 'ARM64' } else { 'x64' }; Write-UpdateLog "Building kernel libraries for $arch"
-                foreach ($p in $multi) { foreach ($tfm in $tfms) { foreach ($suffix in @("release_${tfm}_linux-$arch","release_$tfm")) { Remove-Item -LiteralPath (Join-Path $root "artifacts\bin\$p\$suffix\$p.dll") -Force -ErrorAction SilentlyContinue } } }
+                foreach ($p in $multi) { foreach ($tfm in $tfms) { foreach ($suffix in @("release_${tfm}_linux-$arch","release_$tfm")) { Remove-Item -LiteralPath (Join-Path $artifacts "bin\$p\$suffix\$p.dll") -Force -ErrorAction SilentlyContinue } } }
                 Invoke-Checked 'dotnet' (@('build',(Get-Project 'Cosmos.Kernel'))+$base+@('-r',"linux-$arch","-p:CosmosArch=$arch",'-p:Platform=AnyCPU',"-p:PlatformTarget=$platform",'--no-incremental'))
                 foreach ($p in $multi) { foreach ($tfm in $tfms) {
-                    $source=Join-Path $root "artifacts\bin\$p\release_${tfm}_linux-$arch\$p.dll"
-                    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { $source=Join-Path $root "artifacts\bin\$p\release_$tfm\$p.dll" }
+                    $source=Join-Path $artifacts "bin\$p\release_${tfm}_linux-$arch\$p.dll"
+                    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { $source=Join-Path $artifacts "bin\$p\release_$tfm\$p.dll" }
                     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing architecture-specific output: $source" }
-                    $dest=Join-Path $root "artifacts\multiarch\$p\$arch\$tfm"; [void][IO.Directory]::CreateDirectory($dest); Copy-Item -LiteralPath $source -Destination $dest -Force
+                    $dest=Join-Path $artifacts "multiarch\$p\$arch\$tfm"; [void][IO.Directory]::CreateDirectory($dest); Copy-Item -LiteralPath $source -Destination $dest -Force
                 } }
             }
             foreach ($p in $multi) { Invoke-Checked 'dotnet' (@('pack',(Get-Project $p))+$base+@('-p:NoBuild=true','-o',$staging)); Write-UpdateLog $p PASS }
@@ -305,14 +330,27 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
 
 try {
     $root = (Get-Location).ProviderPath
+    if ((Test-Path -LiteralPath (Join-Path $root 'global.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $root 'src') -PathType Container)) {
+        $candidate = Join-Path $root 'artifacts\.updater-lock'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $candidate))
+        try { [void](New-Item -ItemType Directory -Path $candidate -ErrorAction Stop) }
+        catch { throw "Another updater is active, or a stale lock exists: $candidate. Do not remove while an updater is running." }
+        $updaterLock = $candidate
+    }
     $action = $env:COSMOS_UPDATER_ZIP
     if ($env:COSMOS_UPDATER_THIRD -or ($env:COSMOS_UPDATER_EXTRA -and $action -ine 'commit')) { throw 'Usage: update.bat [build|run|commit ["message"]|path-to-update.zip]' }
     if ($action -ieq 'commit') { Invoke-Gen3Commit $root $env:COSMOS_UPDATER_EXTRA; exit 0 }
     if ($action -in 'build', 'run') {
-        $logs = Join-Path $root 'Logs'
+        $logs = Join-Path $root 'Logs\Windows'
         [void][IO.Directory]::CreateDirectory($logs)
-        $iso = Join-Path $root 'output-x64\DevKernel.iso'
+        $iso = Join-Path $root 'output-windows-x64\DevKernel.iso'
         if ($action -ieq 'run') {
+            # Preserve the last successful Windows ISO from the pre-isolation updater.
+            $legacy = Join-Path $root 'output-x64\DevKernel.iso'
+            if (-not (Test-Path -LiteralPath $iso) -and (Test-Path -LiteralPath $legacy -PathType Leaf)) {
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $iso)); Copy-Item -LiteralPath $legacy -Destination $iso
+                Write-UpdateLog 'Copied legacy ISO into Windows output directory.' WARN
+            }
             if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) { throw "ISO not found: $iso. Run update.bat build first." }
             $qemu = $null
             if ($env:QEMU_PATH) {
@@ -459,6 +497,7 @@ try {
     Write-UpdateLog $_.Exception.Message FAIL
     exit 1
 } finally {
+    if ($updaterLock) { Remove-Item -LiteralPath $updaterLock -ErrorAction SilentlyContinue }
     if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
 exit 0

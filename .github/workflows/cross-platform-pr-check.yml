@@ -1,0 +1,57 @@
+name: Cross-Platform .NET 10 & 11 Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [ gen3 ]
+
+jobs:
+  test-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        dotnet-version: ['10.0.x', '11.0.x']
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET ${{ matrix.dotnet-version }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ matrix.dotnet-version }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm xorriso qemu-system-x86 qemu-system-arm make
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install sdl3 xorriso qemu llvm
+          dotnet tool install -g Cosmos.Tools
+          cosmos install
+          codesign --force --deep --sign - ~/.cosmos/tools/qemu/qemu-system-aarch64.real || true
+          codesign --force --deep --sign - ~/.cosmos/tools/qemu/qemu-system-x86_64.real || true
+
+      - name: Bootstrap local NuGet packages and tools
+        shell: bash
+        run: ./devcontainer/postCreateCommand.sh || make setup
+
+      - name: Run host-side .NET unit tests
+        run: |
+          dotnet test tests/Cosmos.Tests.Patcher --configuration Release
+          dotnet test tests/Cosmos.Kernel.Tests.System --configuration Release
+
+      - name: Run QEMU kernel integration tests
+        shell: bash
+        run: |
+          make test KERNEL=Memory
+          make test KERNEL=Memory ARCH=arm64
