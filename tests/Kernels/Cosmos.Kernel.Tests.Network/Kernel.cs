@@ -138,10 +138,10 @@ public class Kernel : Sys.Kernel
     // peer's size, and the most the second connection's send of it may
     // allocate on the cell's thread: its segments' packet objects and the
     // last one's frame, far under the 16 KiB a buffer of its own takes.
-    // The cell on connections that stay open has two more of them than the
-    // pool keeps arrays of a length hold a page at once, each from a peer
-    // port of its own counted up from the cell's first, for a first round
-    // and three more.
+    // Three cells have two more connections than the pool keeps arrays of a
+    // length hold a page at once, each from a peer port of its own counted
+    // up from the cell's first. The one on connections that stay open does
+    // so for a first round and three more.
     private const ushort SendBufferListenPort = 6020;
     private const ushort SendBufferHolderPeerPort = 40036;
     private const ushort SendBufferBorrowerPeerPort = 40037;
@@ -149,6 +149,10 @@ public class Kernel : Sys.Kernel
     private const ushort SendStreamPeerPort = 40038;
     private const ushort OpenSendersListenPort = 6036;
     private const ushort OpenSendersPeerPort = 40070;
+    private const ushort ResetSenderListenPort = 6037;
+    private const ushort ResetSenderPeerPort = 40080;
+    private const ushort OneOwnerListenPort = 6038;
+    private const ushort OneOwnerPeerPort = 40090;
     private const int PageSenders = SendBufferPool.KeptPerLength + 2;
     private const int OpenSenderRounds = 3;
     private const int PageBytes = 16384;
@@ -288,7 +292,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 68);
+        TR.Start("Network Tests", expectedTests: 70);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -361,6 +365,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_AbandonedQueueReturnsFrames", TestTCPAbandonedQueueReturnsFrames);
         TR.Run("TCP_AcknowledgedSendBufferGoesBack", TestTCPAcknowledgedSendBufferGoesBack);
         TR.Run("TCP_OpenConnectionsKeepSendBuffers", TestTCPOpenConnectionsKeepSendBuffers);
+        TR.Run("TCP_ResetSendBufferGoesBack", TestTCPResetSendBufferGoesBack);
+        TR.Run("TCP_SendBufferHasOneOwner", TestTCPSendBufferHasOneOwner);
         TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
 
         // The accept queue, with scripted peers connecting to a listening
@@ -3418,6 +3424,133 @@ public class Kernel : Sys.Kernel
             Assert.True(over == 0,
                 "A connection that stays open should send again from the buffer it kept or borrows; " + over + " of " + (PageSenders * OpenSenderRounds)
                 + " sends past the first round allocated more than " + SendBytesBesideBuffer + " bytes, the most " + most);
+        }
+        finally
+        {
+            CloseScriptedPeers(second, listener, peers, senders);
+        }
+    }
+
+    private static void TestTCPResetSendBufferGoesBack()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, ResetSenderListenPort, PageSenders);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        List<ScriptedTcpPeer> peers = [];
+        List<Socket> senders = [];
+        try
+        {
+            if (!AcceptScriptedPeers(second, listener, ResetSenderListenPort, ResetSenderPeerPort, PageSenders, peers, senders))
+            {
+                return;
+            }
+
+            // As many connections as the pool keeps arrays of a length hold
+            // a page their peer has not acknowledged, so the pool has none
+            // of that length left. One more holds a page too when its peer
+            // resets it: the array it gives back is the only one the last
+            // connection can borrow.
+            byte[] page = new byte[PageBytes];
+            for (int i = 0; i <= SendBufferPool.KeptPerLength; i++)
+            {
+                senders[i].Send(page);
+            }
+
+            int holding = WithBytesInFlight(peers);
+            ScriptedTcpPeer resetPeer = peers[SendBufferPool.KeptPerLength];
+            resetPeer.Send(TcpFlags.RST, settleMilliseconds: 0);
+            TcpConnection? reset = resetPeer.Find();
+
+            (int queued, long allocated) = SendCounting(senders[PageSenders - 1], second, page);
+            Log.WriteString("[Test] Page send after a reset: " + allocated + " bytes allocated\n");
+            Assert.True(holding == SendBufferPool.KeptPerLength + 1, "Every connection should hold its page when the reset arrives, " + holding + " did");
+            Assert.True(reset is not null && reset.Error == SocketError.ConnectionReset, "The peer's reset should end the connection that holds a page");
+            Assert.True(queued == PageBytes, "The last connection should take the whole page, took " + queued + " bytes");
+            Assert.True(allocated <= SendBytesBesideBuffer,
+                "Sending a page should borrow the buffer a connection gave back when its peer reset it; the send allocated " + allocated + " bytes");
+        }
+        finally
+        {
+            CloseScriptedPeers(second, listener, peers, senders);
+        }
+    }
+
+    private static void TestTCPSendBufferHasOneOwner()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, OneOwnerListenPort, PageSenders);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        List<ScriptedTcpPeer> peers = [];
+        List<Socket> senders = [];
+        try
+        {
+            if (!AcceptScriptedPeers(second, listener, OneOwnerListenPort, OneOwnerPeerPort, PageSenders, peers, senders))
+            {
+                return;
+            }
+
+            byte[] page = new byte[PageBytes];
+            byte[] lent = new byte[PageBytes];
+            byte[] borrowed = new byte[PageBytes];
+            for (int i = 0; i < PageBytes; i++)
+            {
+                lent[i] = (byte)((i % 251) ^ 0x5A);
+                borrowed[i] = (byte)((i % 239) ^ 0xA5);
+            }
+
+            // As many connections as the pool keeps arrays of a length hold
+            // a page, so the array the lender gives back once its peer
+            // acknowledged a first page is the next one lent. The lender
+            // then sends a second page and the borrower a page of other
+            // bytes.
+            for (int i = 0; i < SendBufferPool.KeptPerLength; i++)
+            {
+                senders[i].Send(page);
+            }
+
+            Socket lender = senders[SendBufferPool.KeptPerLength];
+            ScriptedTcpPeer lenderPeer = peers[SendBufferPool.KeptPerLength];
+            lender.Send(page);
+            lenderPeer.Send(TcpFlags.ACK, settleMilliseconds: 0);
+            uint first = lenderPeer.Connection.TCB.SndNxt;
+            lender.Send(lent);
+            senders[PageSenders - 1].Send(borrowed);
+
+            // Three duplicate acknowledgments have the lender send its
+            // oldest segment again, from its buffer, the one place a send
+            // reads bytes it copied earlier: they must be the lender's.
+            lenderPeer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+            lenderPeer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+            List<TcpPacket> answers = lenderPeer.Send(TcpFlags.ACK, acknowledgment: first, settleMilliseconds: 50);
+            TcpPacket? again = null;
+            foreach (TcpPacket answer in answers)
+            {
+                if (answer.TcpDataLength > 0 && answer.SequenceNumber == first)
+                {
+                    again = answer;
+                }
+            }
+
+            if (again is null)
+            {
+                Assert.Fail("The third duplicate acknowledgment should send the lender's oldest segment again, got " + answers.Count + " segments");
+                return;
+            }
+
+            ReadOnlySpan<byte> payload = again.TcpData;
+            Assert.True(again.VerifyChecksum() && payload.SequenceEqual(lent.AsSpan(0, payload.Length)),
+                "A segment sent again should carry the bytes its connection queued at that sequence number; its " + payload.Length
+                + " bytes are others, as when another connection wrote in the same array");
         }
         finally
         {
