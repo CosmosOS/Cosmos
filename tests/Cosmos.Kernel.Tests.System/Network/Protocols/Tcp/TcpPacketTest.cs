@@ -72,7 +72,7 @@ public class TcpPacketTest
             {
                 Assert.That(packet.Network.DataLength, Is.EqualTo(25));
                 Assert.That(packet.TcpDataLength, Is.EqualTo(5));
-                Assert.That(packet.TcpData, Is.EqualTo(Payload()));
+                Assert.That(packet.TcpData.ToArray(), Is.EqualTo(Payload()));
                 Assert.That(packet.GetFlags(), Is.EqualTo("PSH|ACK"));
                 Assert.That(packet.Checksum, Is.EqualTo(0xaae7));
                 Assert.That(packet.VerifyChecksum(), Is.True);
@@ -159,7 +159,7 @@ public class TcpPacketTest
             Assert.Multiple(() =>
             {
                 Assert.That(packet.TcpDataLength, Is.EqualTo(5));
-                Assert.That(packet.TcpData, Is.EqualTo(Payload()));
+                Assert.That(packet.TcpData.ToArray(), Is.EqualTo(Payload()));
                 Assert.That(packet.Checksum, Is.EqualTo(0x4238));
                 Assert.That(packet.VerifyChecksum(), Is.True);
             });
