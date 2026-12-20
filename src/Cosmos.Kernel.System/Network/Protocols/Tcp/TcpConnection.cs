@@ -240,7 +240,8 @@ internal class TcpConnection : IDisposable
     /// <see cref="_sendOffset"/>. Borrowed from <see cref="SendBufferPool"/>
     /// when bytes are queued, grown up to <see cref="SendBufferSize"/>, and
     /// given back once the peer acknowledged them all or the connection
-    /// ends: empty while nothing waits. Under the stack's lock.
+    /// ends: empty while nothing waits, unless the pool had no room for it
+    /// and the connection kept it. Under the stack's lock.
     /// </summary>
     private byte[] _send = [];
 
@@ -1799,8 +1800,10 @@ internal class TcpConnection : IDisposable
 
     /// <summary>
     /// Drops the first <paramref name="count"/> bytes of the send buffer,
-    /// which the peer acknowledged, and gives the buffer back once it holds
-    /// no more. Under the stack's lock.
+    /// which the peer acknowledged. Once it holds no more, the buffer goes
+    /// back to <see cref="SendBufferPool"/> and the next queued bytes borrow
+    /// another, unless the pool has no room for it: the connection then
+    /// keeps it for them. Under the stack's lock.
     /// </summary>
     private void DropAcknowledged(int count)
     {
@@ -1808,15 +1811,23 @@ internal class TcpConnection : IDisposable
         Volatile.Write(ref _sendLength, _sendLength - count);
         if (_sendLength == 0)
         {
-            ReturnSendBuffer();
+            // Left to the collector, an array the pool refuses would cost
+            // this connection a new one at its next send, and again each
+            // time its peer has acknowledged everything.
+            if (SendBufferPool.Return(_send))
+            {
+                _send = [];
+            }
+
+            _sendOffset = 0;
         }
     }
 
     /// <summary>
     /// Gives the send buffer back to <see cref="SendBufferPool"/> and leaves
-    /// the connection with an empty one: the peer acknowledged every byte, or
-    /// the connection sends no more. The next queued bytes borrow another.
-    /// Under the stack's lock.
+    /// the connection with an empty one: the connection sends no more. An
+    /// array the pool has no room for is left to the collector. Under the
+    /// stack's lock.
     /// </summary>
     private void ReturnSendBuffer()
     {
