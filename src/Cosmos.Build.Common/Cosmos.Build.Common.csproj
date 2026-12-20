@@ -1,6 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- This MSBuild task executes on the build host, not the target kernel. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
     <GenerateDependencyFile>true</GenerateDependencyFile>
 
     <!-- Pack compiled tasks DLL to tasks/ folder (MSBuild convention) -->
@@ -26,4 +28,9 @@
     <!-- Limine bootloader files (cloned into artifacts/limine/ by postCreateCommand) -->
     <Content Include="..\..\artifacts\limine\*" PackagePath="tools\Limine\" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- Host-side tools must not inherit the kernel architecture. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
 </Project>

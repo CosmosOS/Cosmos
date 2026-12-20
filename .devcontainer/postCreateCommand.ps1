@@ -181,8 +181,7 @@ Stage-MultiArch x64
 
 # Build all multi-arch packages for arm64
 Write-Host "Building all multi-arch packages for arm64..." -ForegroundColor Cyan
-dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-arm64 -p:CosmosArch=arm64 --no-incremental
-
+dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-arm64 -p:CosmosArch=arm64 -p:PlatformTarget=ARM64 --no-incremental
 Write-Host "Staging arm64 builds..." -ForegroundColor Cyan
 Stage-MultiArch arm64
 
@@ -216,8 +215,7 @@ Remove-Item -Path "$env:USERPROFILE\.nuget\packages\cosmos.*" -Recurse -Force -E
 
 # Restore main solution
 Write-Host "Restoring main solution..." -ForegroundColor Cyan
-dotnet restore ./cosmos.slnx
-
+dotnet restore ./cosmos.slnx -p:Platform="Any CPU"
 # Install global tools
 Write-Host "Installing global tools..." -ForegroundColor Cyan
 dotnet tool uninstall -g Cosmos.Patcher 2>$null

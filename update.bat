@@ -1,0 +1,456 @@
+@echo off
+setlocal DisableDelayedExpansion
+set "COSMOS_UPDATER_SELF=%~f0"
+set "COSMOS_UPDATER_ZIP=%~1"
+set "COSMOS_UPDATER_EXTRA=%~2"
+set "COSMOS_UPDATER_THIRD=%~3"
+powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $text=[IO.File]::ReadAllText($env:COSMOS_UPDATER_SELF); $marker='# POWERSHELL_PAYLOAD'; $i=$text.LastIndexOf($marker); if($i -lt 0){throw 'Missing updater payload'}; & ([scriptblock]::Create($text.Substring($i+$marker.Length)))" & if errorlevel 1 (exit /b 1) else (exit /b 0)
+# POWERSHELL_PAYLOAD
+$ErrorActionPreference = 'Stop'
+$stage = $null
+# Enable ANSI on modern Windows consoles; fall back to console colours.
+$ansi = $false
+if (-not [Console]::IsOutputRedirected -and -not (Test-Path Env:NO_COLOR)) {
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CosmosConsoleColour {
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetConsoleMode(IntPtr h, out uint mode);
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetConsoleMode(IntPtr h, uint mode);
+}
+'@
+        $handle = [CosmosConsoleColour]::GetStdHandle(-11)
+        [uint32]$mode = 0
+        if ([CosmosConsoleColour]::GetConsoleMode($handle, [ref]$mode)) {
+            $ansi = [CosmosConsoleColour]::SetConsoleMode($handle, ($mode -bor 4))
+        }
+    } catch { $ansi = $false }
+}
+function Write-UpdateLog([string]$Message, [string]$Status = '') {
+    $body = if ($Status) { "${Status}: $Message" } else { $Message }
+    if ([Console]::IsOutputRedirected -or (Test-Path Env:NO_COLOR)) {
+        [Console]::WriteLine("[UPDATE] $body")
+    } elseif ($ansi) {
+        $esc = [char]27
+        $colour = switch ($Status) {
+            'FAIL' { '91' }
+            'WARN' { '38;2;255;165;0' }
+            'PASS' { '92' }
+            default { '97' }
+        }
+        [Console]::WriteLine("${esc}[94m[UPDATE]${esc}[97m ${esc}[${colour}m${body}${esc}[0m")
+    } else {
+        Write-Host '[UPDATE] ' -ForegroundColor Blue -NoNewline
+        $colour = switch ($Status) {
+            'FAIL' { 'Red' }
+            'WARN' { 'DarkYellow' }
+            'PASS' { 'Green' }
+            default { 'White' }
+        }
+        Write-Host $body -ForegroundColor $colour
+    }
+}
+function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $logfile = Join-Path $logs 'Update-Build.txt'
+    [IO.File]::WriteAllText($logfile, '')
+    $hostProjects = @('Cosmos.Build.API','Cosmos.Build.Common','Cosmos.Build.Asm','Cosmos.Build.CC','Cosmos.Build.Ilc','Cosmos.Build.Patcher','Cosmos.Build.Analyzer.Patcher.Package','Cosmos.Patcher','Cosmos.Tools')
+    $neutral = $hostProjects + @('Cosmos.Build.Analyzer.Patcher','Cosmos.Build.Analyzer.Patcher.CodeFixes','Cosmos.Kernel.SourceGenerators')
+    $native = @('Cosmos.Kernel.Native.X64','Cosmos.Kernel.Native.ARM64','Cosmos.Kernel.Native.MultiArch')
+    $independent = @('Cosmos.Kernel.Drivers','Cosmos.Kernel.Debug','Cosmos.Kernel.Boot.Limine','Cosmos.Kernel.SourceGenerators','Cosmos.Kernel.Core.X64','Cosmos.Kernel.Core.ARM64','Cosmos.Kernel.HAL.X64','Cosmos.Kernel.HAL.ARM64')
+    $multi = @('Cosmos.Kernel.Core','Cosmos.Kernel.HAL','Cosmos.Kernel.System','Cosmos.Kernel.Plugs','Cosmos.Kernel')
+    $final = @('Cosmos.Sdk','Cosmos.Build.Templates')
+    $ids = @($hostProjects + $native + $independent + $multi + $final | ForEach-Object { $_ -replace '^Cosmos\.Build\.Analyzer\.Patcher\.Package$', 'Cosmos.Build.Analyzer.Patcher' })
+    $tools = @('Cosmos.Build.Common','Cosmos.Build.Asm','Cosmos.Build.CC','Cosmos.Build.Ilc','Cosmos.Build.Patcher')
+    $globalfile = Join-Path $root 'global.json'; $cfg = Join-Path $root 'NuGet.Config'
+    $originalGlobal = [IO.File]::ReadAllBytes($globalfile); $originalCfg = $null
+    $devCfg = Join-Path $root 'examples\DevKernel\NuGet.Config'; $originalDevCfg = $null
+    if (Test-Path -LiteralPath $devCfg -PathType Leaf) { $originalDevCfg = [IO.File]::ReadAllBytes($devCfg) }
+    if (Test-Path -LiteralPath $cfg -PathType Leaf) { $originalCfg = [IO.File]::ReadAllBytes($cfg) }
+    $config = Get-Content -LiteralPath $globalfile -Raw | ConvertFrom-Json
+    $version = $config.'msbuild-sdks'.'Cosmos.Sdk'
+    if ($version -notmatch '^\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid Cosmos SDK version' }
+    $feed = Join-Path $root 'artifacts\package\release'; $state = Join-Path $root 'artifacts\updater'
+    $cache = Join-Path $state 'nuget'; $stamp = Join-Path $state 'packages.json'; $staging = Join-Path $state 'package-staging'
+    foreach ($d in @($feed,$state,$cache)) { [void][IO.Directory]::CreateDirectory($d) }
+    $backup = Join-Path $logs ('config-' + [Guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($backup)
+    [IO.File]::WriteAllBytes((Join-Path $backup 'global.json'), $originalGlobal)
+    if ($null -ne $originalCfg) { [IO.File]::WriteAllBytes((Join-Path $backup 'NuGet.Config'), $originalCfg) }
+    if ($null -ne $originalDevCfg) { [IO.File]::WriteAllBytes((Join-Path $backup 'DevKernel.NuGet.Config'), $originalDevCfg) }
+    $savedEnv = @{}; foreach ($k in @('NUGET_PACKAGES','VersionPrefix','Platform','PlatformTarget','RuntimeIdentifier','CosmosArch','TargetArchitecture')) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k,'Process'); [Environment]::SetEnvironmentVariable($k,$null,'Process') }
+    $env:NUGET_PACKAGES = $cache; $env:VersionPrefix = $version
+    function Invoke-Checked([string]$exe, [string[]]$argv, [switch]$Capture) {
+        Add-Content -LiteralPath $logfile -Encoding UTF8 -Value ("`n> $exe " + ($argv -join ' '))
+        $old = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            if ($Capture) { $output = & $exe @argv 2>&1; $code = $LASTEXITCODE; $output | Out-File -LiteralPath $logfile -Append -Encoding utf8 }
+            else { & $exe @argv 2>&1 | Out-File -LiteralPath $logfile -Append -Encoding utf8; $code = $LASTEXITCODE }
+        } finally { $ErrorActionPreference = $old }
+        if ($code -ne 0) { throw "$exe exited $code; see $logfile" }
+        if ($Capture) { return @($output | ForEach-Object { $_.ToString() }) }
+    }
+    function Set-LocalFeed([string]$path) {
+        $escaped = [Security.SecurityElement]::Escape($path)
+        $patterns = ($ids | ForEach-Object { '<package pattern="' + $_ + '"/>' }) -join ''
+        $xml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear/><add key="local-packages" value="'+$escaped+'"/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources><packageSourceMapping><clear/><packageSource key="local-packages">'+$patterns+'</packageSource><packageSource key="nuget.org"><package pattern="*"/></packageSource></packageSourceMapping></configuration>'
+        [IO.File]::WriteAllText($cfg,$xml,(New-Object Text.UTF8Encoding($false)))
+    }
+    function Clear-LocalCache {
+        foreach ($p in $ids) { $d = Join-Path (Join-Path $cache $p.ToLowerInvariant()) $version.ToLowerInvariant(); if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    }
+    function Get-Project([string]$p) { return (Join-Path $root "src\$p\$p.csproj") }
+    function Test-AnyCpu([byte[]]$b) {
+        $pe=[BitConverter]::ToInt32($b,60); $opt=$pe+24
+        if ([BitConverter]::ToUInt32($b,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($b,$pe+4) -ne 0x14c -or [BitConverter]::ToUInt16($b,$opt) -ne 0x10b) { return $false }
+        $cli=[BitConverter]::ToUInt32($b,$opt+96+14*8); $sect=$opt+[BitConverter]::ToUInt16($b,$pe+20); $sections=[BitConverter]::ToUInt16($b,$pe+6)
+        for ($i=0;$i -lt $sections;$i++) {
+            $o=$sect+$i*40; $size=[BitConverter]::ToUInt32($b,$o+8); $va=[BitConverter]::ToUInt32($b,$o+12); $rawsize=[BitConverter]::ToUInt32($b,$o+16); $raw=[BitConverter]::ToUInt32($b,$o+20)
+            if ($cli -ge $va -and $cli -lt ($va+[Math]::Max($size,$rawsize))) { $flags=[BitConverter]::ToUInt32($b,[int]($raw+$cli-$va+16)); return (($flags -band 1) -eq 1 -and ($flags -band 0x20002) -eq 0) }
+        }
+        return $false
+    }
+    function Test-Packages([string]$path) {
+        try {
+            foreach ($p in $ids) {
+                $package=Join-Path $path "$p.$version.nupkg"
+                if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { return $false }
+                $zip=[IO.Compression.ZipFile]::OpenRead($package)
+                try {
+                    if (-not @($zip.Entries | Where-Object { $_.FullName.EndsWith('.nuspec') }).Count) { return $false }
+                    if ($p -in $tools) {
+                        $entries=@($zip.Entries | Where-Object { $_.FullName.StartsWith('tasks/') -and $_.FullName.EndsWith("/$p.dll") })
+                        if (-not $entries.Count) { return $false }
+                        foreach ($entry in $entries) {
+                            $ms=New-Object IO.MemoryStream; $stream=$entry.Open()
+                            try { $stream.CopyTo($ms); if (-not (Test-AnyCpu $ms.ToArray())) { return $false } } finally { $stream.Dispose(); $ms.Dispose() }
+                        }
+                    }
+                    if ($p -in $multi) { foreach ($arch in @('x64','arm64')) { foreach ($tfm in $tfms) { if ($null -eq $zip.GetEntry("runtimes/linux-$arch/lib/$tfm/$p.dll")) { return $false } } } }
+                } finally { $zip.Dispose() }
+            }
+            return $true
+        } catch { Add-Content -LiteralPath $logfile -Value "Package validation: $_"; return $false }
+    }
+    function Get-PackageHashes([string]$path) { return @($ids | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $path "$_.$version.nupkg") -Algorithm SHA256).Hash }) }
+    try {
+        $sdk = @(Invoke-Checked 'dotnet' @('--version') -Capture)[-1].Trim()
+        $tfmMatch=[regex]::Match((Get-Content (Join-Path $root 'Directory.Build.props') -Raw),'<CosmosKernelTargetFrameworks>([^<]+)</CosmosKernelTargetFrameworks>')
+        if (-not $tfmMatch.Success) { throw 'Cannot determine kernel target frameworks' }
+        $tfms=@($tfmMatch.Groups[1].Value.Split(';') | ForEach-Object { $_.Trim() })
+        $required=($tfms | ForEach-Object { [int]([regex]::Match($_,'net(\d+)').Groups[1].Value) } | Measure-Object -Maximum).Maximum
+        if ([int]($sdk.Split('.')[0]) -lt $required) {
+            $candidates=@(Invoke-Checked 'dotnet' @('--list-sdks') -Capture | ForEach-Object { if ($_ -match '^(\d+\.\d+\.\d+) ' -and [int]($Matches[1].Split('.')[0]) -eq $required) { $Matches[1] } })
+            if (-not $candidates.Count) { throw ".NET $required SDK required; install it and retry" }
+            $sdk=$candidates | Sort-Object { [version]$_ } -Descending | Select-Object -First 1
+            $config.sdk.version=$sdk; $config.sdk.rollForward='disable'
+            [IO.File]::WriteAllText($globalfile,($config | ConvertTo-Json -Depth 10),(New-Object Text.UTF8Encoding($false)))
+            Write-UpdateLog "Using .NET $sdk temporarily for multi-framework packages." WARN
+        }
+        if (-not (Test-Path 'dotnet\runtime\src\coreclr\tools\Common\Internal\Runtime\MetadataBlob.cs') -or -not (Test-Path 'src\Cosmos.Kernel.Native.MultiArch\ACPI\uacpi\LICENSE')) {
+            Write-UpdateLog 'Checking dependency submodules'; Invoke-Checked 'git' @('submodule','update','--init','--recursive','--depth','1')
+        }
+        foreach ($p in $neutral) {
+            $path=Get-Project $p; $raw=[IO.File]::ReadAllBytes($path); $text=[IO.File]::ReadAllText($path)
+            $m=[regex]::Match($text,'<Project\b[^>]*>'); if (-not $m.Success) { throw "Invalid project $path" }
+            $opening=$m.Value; $a=[regex]::Match($opening,'TreatAsLocalProperty="([^"]*)"')
+            $props=@(); if ($a.Success) { $props=@($a.Groups[1].Value.Split(';') | Where-Object { $_ }) }
+            foreach ($k in @('PlatformTarget','Prefer32Bit')) { if ($k -notin $props) { $props += $k } }
+            $attr='TreatAsLocalProperty="'+($props -join ';')+'"'
+            if ($a.Success) { $newopening=$opening.Substring(0,$a.Index)+$attr+$opening.Substring($a.Index+$a.Length) } else { $newopening=$opening.Substring(0,$opening.Length-1)+' '+$attr+'>' }
+            $newtext=$text.Substring(0,$m.Index)+$newopening+$text.Substring($m.Index+$m.Length)
+            if ($newtext -notmatch '<PlatformTarget>AnyCPU</PlatformTarget>\s*<Prefer32Bit>false</Prefer32Bit>') {
+                $pos=$newtext.LastIndexOf('</Project>'); $newtext=$newtext.Insert($pos,"  <PropertyGroup>`n    <!-- Host-side tools must not inherit the kernel architecture. -->`n    <PlatformTarget>AnyCPU</PlatformTarget>`n    <Prefer32Bit>false</Prefer32Bit>`n  </PropertyGroup>`n")
+            }
+            if ($newtext -cne $text) {
+                [void][xml]$newtext; $dest=Join-Path $backup "source\src\$p\$p.csproj"; [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest)); [IO.File]::WriteAllBytes($dest,$raw)
+                $bom=$raw.Length -ge 3 -and $raw[0] -eq 0xef -and $raw[1] -eq 0xbb -and $raw[2] -eq 0xbf
+                [IO.File]::WriteAllText($path,$newtext,(New-Object Text.UTF8Encoding($bom))); Write-UpdateLog "Corrected host project $p"
+            }
+        }
+        $sha=[Security.Cryptography.SHA256]::Create(); $fingerData=New-Object Text.StringBuilder
+        [void]$fingerData.AppendLine("$version|$sdk|$($tfms -join ',')|updater-v2")
+        $files=@(Invoke-Checked 'git' @('ls-files','--cached','--others','--exclude-standard','--','src','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','.gitmodules') -Capture | Sort-Object -Unique)
+        foreach ($name in $files) { $path=Join-Path $root $name; if (Test-Path -LiteralPath $path -PathType Leaf) { [void]$fingerData.AppendLine("$name $((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)") } }
+        [void]$fingerData.AppendLine((@(Invoke-Checked 'git' @('submodule','status','--recursive') -Capture) -join "`n"))
+        $fingerprint=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($fingerData.ToString()))).Replace('-',''); $sha.Dispose()
+        $valid=Test-Packages $feed
+        if ($valid -and (Test-Path -LiteralPath $stamp)) { try { $recorded=Get-Content -LiteralPath $stamp -Raw | ConvertFrom-Json; $valid=$recorded.source -eq $fingerprint -and ($recorded.packages -join ',') -eq ((Get-PackageHashes $feed) -join ',') } catch { $valid=$false } } else { $valid=$false }
+        if (-not $valid) {
+            Write-UpdateLog 'Packages missing, stale, or invalid; rebuilding all 27 packages.' WARN
+            Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }; [void][IO.Directory]::CreateDirectory($staging)
+            Set-LocalFeed $staging; Clear-LocalCache; Invoke-Checked 'dotnet' @('build-server','shutdown')
+            $limine=Join-Path $root 'artifacts\limine'
+            if (-not (Test-Path (Join-Path $limine 'limine-bios.sys'))) {
+                if (Test-Path -LiteralPath $limine) { throw 'Incomplete artifacts/limine; move it aside and retry' }
+                Invoke-Checked 'git' @('clone','https://github.com/Limine-Bootloader/Limine.git','--branch=v10.x-binary','--depth=1',$limine)
+                Remove-Item -LiteralPath (Join-Path $limine '.git') -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            $anycpu=@('-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:Prefer32Bit=false'); $base=@('-c','Release','-p:GeneratePackageOnBuild=false',"-p:VersionPrefix=$version")
+            function Build-Pack([string]$p,[switch]$NoCompile) {
+                $proj=Get-Project $p; $packFlags=@()
+                if (-not $NoCompile) { Invoke-Checked 'dotnet' (@('build',$proj)+$base+$anycpu+@('--no-incremental')); $packFlags=@('--no-build') }
+                Invoke-Checked 'dotnet' (@('pack',$proj)+$base+$anycpu+$packFlags+@('-o',$staging)); Write-UpdateLog $p PASS
+            }
+            foreach ($p in $hostProjects) { Build-Pack $p }; foreach ($p in $native) { Build-Pack $p -NoCompile }; foreach ($p in $independent) { Build-Pack $p }
+            foreach ($arch in @('x64','arm64')) {
+                $platform=if ($arch -eq 'arm64') { 'ARM64' } else { 'x64' }; Write-UpdateLog "Building kernel libraries for $arch"
+                foreach ($p in $multi) { foreach ($tfm in $tfms) { foreach ($suffix in @("release_${tfm}_linux-$arch","release_$tfm")) { Remove-Item -LiteralPath (Join-Path $root "artifacts\bin\$p\$suffix\$p.dll") -Force -ErrorAction SilentlyContinue } } }
+                Invoke-Checked 'dotnet' (@('build',(Get-Project 'Cosmos.Kernel'))+$base+@('-r',"linux-$arch","-p:CosmosArch=$arch",'-p:Platform=AnyCPU',"-p:PlatformTarget=$platform",'--no-incremental'))
+                foreach ($p in $multi) { foreach ($tfm in $tfms) {
+                    $source=Join-Path $root "artifacts\bin\$p\release_${tfm}_linux-$arch\$p.dll"
+                    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { $source=Join-Path $root "artifacts\bin\$p\release_$tfm\$p.dll" }
+                    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing architecture-specific output: $source" }
+                    $dest=Join-Path $root "artifacts\multiarch\$p\$arch\$tfm"; [void][IO.Directory]::CreateDirectory($dest); Copy-Item -LiteralPath $source -Destination $dest -Force
+                } }
+            }
+            foreach ($p in $multi) { Invoke-Checked 'dotnet' (@('pack',(Get-Project $p))+$base+@('-p:NoBuild=true','-o',$staging)); Write-UpdateLog $p PASS }
+            foreach ($p in $final) { if ($p -eq 'Cosmos.Sdk') { Build-Pack $p -NoCompile } else { Build-Pack $p } }
+            if (-not (Test-Packages $staging)) { throw "Package inventory or host architecture verification failed; see $logfile" }
+            foreach ($p in $ids) { Move-Item -LiteralPath (Join-Path $staging "$p.$version.nupkg") -Destination (Join-Path $feed "$p.$version.nupkg") -Force }
+            @{source=$fingerprint;packages=@(Get-PackageHashes $feed)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stamp -Encoding UTF8; Clear-LocalCache
+        }
+        Set-LocalFeed $feed; [IO.File]::Copy($cfg,$devCfg,$true)
+        function Test-SdkPackage([string]$path) {
+            $archive=[IO.Compression.ZipFile]::OpenRead($path)
+            try { return ($null -ne $archive.GetEntry('Sdk/Sdk.props') -and $null -ne $archive.GetEntry('Sdk/Sdk.targets')) } finally { $archive.Dispose() }
+        }
+        $sdkPackage=Join-Path $feed "Cosmos.Sdk.$version.nupkg"
+        if (-not (Test-SdkPackage $sdkPackage)) {
+            Write-UpdateLog 'SDK package missing import files; rebuilding only Cosmos.Sdk.' WARN
+            $repair=Join-Path $state ('sdk-repair-'+[Guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($repair)
+            Invoke-Checked 'dotnet' @('pack',(Get-Project 'Cosmos.Sdk'),'-c','Release',"-p:VersionPrefix=$version",'-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:GeneratePackageOnBuild=false','-o',$repair)
+            $newSdk=Join-Path $repair "Cosmos.Sdk.$version.nupkg"
+            if (-not (Test-SdkPackage $newSdk)) { throw 'Repacked Cosmos.Sdk still lacks Sdk.props or Sdk.targets' }
+            Copy-Item -LiteralPath $sdkPackage -Destination (Join-Path $backup 'Cosmos.Sdk.original.nupkg')
+            Copy-Item -LiteralPath $newSdk -Destination $sdkPackage -Force
+            @{source=$fingerprint;packages=@(Get-PackageHashes $feed)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stamp -Encoding UTF8
+        }
+        Invoke-Checked 'dotnet' @('build-server','shutdown')
+        Clear-LocalCache
+        Write-UpdateLog "$($ids.Count) required packages verified, including five AnyCPU task DLLs." PASS
+        Invoke-Checked 'dotnet' @('restore',(Join-Path $root 'examples\DevKernel\DevKernel.csproj'),'--force','--disable-build-servers','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU')
+        $sdkImports=Join-Path $cache "cosmos.sdk\$version\Sdk"
+        foreach ($name in @('Sdk.props','Sdk.targets')) { if (-not (Test-Path -LiteralPath (Join-Path $sdkImports $name) -PathType Leaf)) { throw "SDK restore did not extract $name into $sdkImports; see $logfile" } }
+        Write-UpdateLog 'SDK package and cached imports verified.' PASS
+        if (Test-Path -LiteralPath $iso) { Move-Item -LiteralPath $iso -Destination "$iso.previous" -Force }
+        Invoke-Checked 'dotnet' @('publish',(Join-Path $root 'examples\DevKernel\DevKernel.csproj'),'--no-restore','-c','Debug','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:UseSharedCompilation=false','-m:1','-nr:false','--disable-build-servers','-o',(Split-Path -Parent $iso),"-bl:$(Join-Path $logs 'Update-Build.binlog')")
+        if (-not (Test-Path -LiteralPath $iso -PathType Leaf) -or (Get-Item -LiteralPath $iso).Length -eq 0) { throw "New ISO not found: $iso" }
+        Write-UpdateLog ("Build completed in {0:F1}s. ISO: {1}" -f $timer.Elapsed.TotalSeconds,$iso) PASS
+    } finally {
+        [IO.File]::WriteAllBytes($globalfile,$originalGlobal)
+        if ($null -ne $originalCfg) { [IO.File]::WriteAllBytes($cfg,$originalCfg) } else { Remove-Item -LiteralPath $cfg -Force -ErrorAction SilentlyContinue }
+        if ($null -ne $originalDevCfg) { [IO.File]::WriteAllBytes($devCfg,$originalDevCfg) } else { Remove-Item -LiteralPath $devCfg -Force -ErrorAction SilentlyContinue }
+        foreach ($k in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($k,$savedEnv[$k],'Process') }
+    }
+}
+
+
+# Commit maintained source and documentation, never build outputs or local SDK pins.
+function Invoke-Gen3Commit([string]$root, [string]$message) {
+    function Git-Checked([string[]]$arguments) {
+        $result = & git -C $root @arguments
+        if ($LASTEXITCODE -ne 0) { throw "git $($arguments[0]) failed ($LASTEXITCODE). Inspect git status before retrying." }
+        return $result
+    }
+    $top = Git-Checked @('rev-parse','--show-toplevel')
+    if ([IO.Path]::GetFullPath($top) -ine [IO.Path]::GetFullPath($root)) { throw 'Run commit from the repository root.' }
+    $branch = Git-Checked @('symbolic-ref','--short','HEAD')
+    if ($message -and ($message -match '[\r\n]' -or -not $message.Trim())) { throw 'Supply a non-empty, single-line commit subject.' }
+    $pending = @(Git-Checked @('diff','--cached','--name-only'))
+    if ($pending.Count) { throw 'Existing staged changes detected. Review or unstage them before running the updater commit.' }
+    $scope = @('src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE')
+    $exclude = @(':(exclude,glob)**/bin/**',':(exclude,glob)**/obj/**',':(exclude,glob)**/artifacts/**',':(exclude,glob)**/Logs/**',':(exclude,glob)**/output-*/**',':(exclude,glob)**/*.iso',':(exclude,glob)**/*.nupkg',':(exclude,glob)**/*.binlog',':(exclude,glob)**/*.log',':(exclude,glob)**/*.zip',':(exclude,glob)**/*.bak',':(exclude,glob)**/*.img',':(exclude,glob)**/*.dll',':(exclude,glob)**/*.exe',':(exclude,glob)**/global.json',':(exclude,glob)**/.env*')
+    $paths = @($scope | Where-Object { (Test-Path -LiteralPath (Join-Path $root $_)) -or @(Git-Checked @('ls-files','--',$_)).Count })
+    if ($paths.Count) { Git-Checked (@('add','-A','--') + $paths + $exclude) | Out-Null }
+    foreach ($script in @('update.bat','update.sh')) {
+        if (Test-Path -LiteralPath (Join-Path $root $script) -PathType Leaf) { Git-Checked @('add','-f','--',$script) | Out-Null }
+    }
+    if (Test-Path -LiteralPath (Join-Path $root 'update.sh') -PathType Leaf) { Git-Checked @('update-index','--chmod=+x','update.sh') | Out-Null }
+    $names = @(Git-Checked @('diff','--cached','--name-only'))
+    if (-not $names.Count) { Write-UpdateLog 'No maintained changes to commit.' WARN; return }
+    $status = @(Git-Checked @('diff','--cached','--name-status','--no-renames'))
+    $stat = @(Git-Checked @('diff','--cached','--stat'))
+    if (-not $message) {
+        $areas = @($names | ForEach-Object { $parts = $_.Split('/'); if ($parts.Count -gt 1 -and $parts[0] -eq 'src') { $parts[1] } elseif ($parts.Count -gt 1) { $parts[0] } else { $_ } } | Sort-Object -Unique)
+        $message = if (@($names | Where-Object { $_ -in 'update.bat','update.sh' }).Count) { 'Add or update Gen3 build, run and release commit automation' } else { 'Update ' + (($areas | Select-Object -First 3) -join ', ') }
+        if ($areas.Count -gt 3) { $message += ' and related files' }
+    }
+    $dir = Join-Path $root 'docs/release'
+    [void][IO.Directory]::CreateDirectory($dir)
+    $relative = 'docs/release/' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8) + '.md'
+    $lines = @(( '# ' + $message), '', ('Branch: ' + $branch), ('UTC: ' + [DateTime]::UtcNow.ToString('u')), '', '## Changes', '', '```text') + $status + @('```','','## Diff summary','','```text') + $stat + @('```','','## Verification','','This commit records the staged source changes. No build or boot tests were executed by the commit command. Review the build and serial logs separately.','','## Scope','','Generated outputs and local SDK pins are excluded. The release description is included in this commit.')
+    [IO.File]::WriteAllLines((Join-Path $root $relative), [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+    Git-Checked @('add','-f','--',$relative) | Out-Null
+    Write-UpdateLog "Branch: $branch"
+    Write-UpdateLog "Commit: $message"
+    $stat | ForEach-Object { Write-UpdateLog $_ }
+    Write-UpdateLog "Description: $relative"
+    Git-Checked @('commit','-m',$message,'-m',"Release description: $relative") | ForEach-Object { Write-UpdateLog $_ }
+    $sha = Git-Checked @('rev-parse','--short','HEAD')
+    Write-UpdateLog "Committed $sha locally. No push performed." PASS
+}
+
+try {
+    $root = (Get-Location).ProviderPath
+    $action = $env:COSMOS_UPDATER_ZIP
+    if ($env:COSMOS_UPDATER_THIRD -or ($env:COSMOS_UPDATER_EXTRA -and $action -ine 'commit')) { throw 'Usage: update.bat [build|run|commit ["message"]|path-to-update.zip]' }
+    if ($action -ieq 'commit') { Invoke-Gen3Commit $root $env:COSMOS_UPDATER_EXTRA; exit 0 }
+    if ($action -in 'build', 'run') {
+        $logs = Join-Path $root 'Logs'
+        [void][IO.Directory]::CreateDirectory($logs)
+        $iso = Join-Path $root 'output-x64\DevKernel.iso'
+        if ($action -ieq 'run') {
+            if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) { throw "ISO not found: $iso. Run update.bat build first." }
+            $qemu = $null
+            if ($env:QEMU_PATH) {
+                if (-not (Test-Path -LiteralPath $env:QEMU_PATH -PathType Leaf)) { throw 'QEMU_PATH must point to qemu-system-x86_64.exe.' }
+                $qemu = (Get-Item -LiteralPath $env:QEMU_PATH).FullName
+            } else {
+                $candidates = @()
+                if ($env:LOCALAPPDATA) {
+                    $candidates += Join-Path $env:LOCALAPPDATA 'Cosmos\Tools\qemu\qemu-system-x86_64.exe'
+                    $candidates += Join-Path $env:LOCALAPPDATA 'Cosmos\Tools\qemu\bin\qemu-system-x86_64.exe'
+                }
+                foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+                    if ($base) { $candidates += Join-Path $base 'qemu\qemu-system-x86_64.exe' }
+                }
+                $candidates += Join-Path $root 'tools\qemu\qemu-system-x86_64.exe'
+                $candidates += Join-Path $root 'tools\qemu\bin\qemu-system-x86_64.exe'
+                foreach ($candidate in $candidates) {
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $qemu = $candidate; break }
+                }
+                if (-not $qemu) {
+                    $command = Get-Command qemu-system-x86_64.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($command) { $qemu = $command.Source }
+                }
+            }
+            if (-not $qemu) { throw 'QEMU not found in the Cosmos tool bundle, standard installation folders or PATH. Install QEMU or set QEMU_PATH to its executable.' }
+            Write-UpdateLog "QEMU: $qemu"
+            # Bundled QEMU requires an explicit firmware data directory.
+            $qemuDir = Split-Path -Parent $qemu
+            $qemuParent = Split-Path -Parent $qemuDir
+            $firmwareCandidates = @()
+            if ($env:QEMU_FIRMWARE_PATH) {
+                $firmwareCandidates += $env:QEMU_FIRMWARE_PATH
+            } else {
+                $firmwareCandidates += Join-Path $qemuParent 'share\qemu'
+                $firmwareCandidates += Join-Path $qemuDir 'share\qemu'
+                $firmwareCandidates += Join-Path $qemuDir 'share'
+                $firmwareCandidates += $qemuDir
+            }
+            $firmware = $null
+            foreach ($candidate in $firmwareCandidates) {
+                if (Test-Path -LiteralPath (Join-Path $candidate 'bios-256k.bin') -PathType Leaf) {
+                    $firmware = (Get-Item -LiteralPath $candidate).FullName
+                    break
+                }
+            }
+            $firmwareArgs = @()
+            if ($firmware) {
+                Write-UpdateLog "Firmware: $firmware"
+                $firmwareArgs = @('-L', $firmware)
+            } elseif ($env:QEMU_FIRMWARE_PATH -or ($qemu -match '[\\/]Cosmos[\\/]Tools[\\/]qemu[\\/]')) {
+                throw 'QEMU firmware bios-256k.bin not found. Repair the QEMU bundle or set QEMU_FIRMWARE_PATH to the directory containing it.'
+            } else {
+                Write-UpdateLog 'Using QEMU default firmware search path.' WARN
+            }
+            Write-UpdateLog "Running $iso"
+            & $qemu @firmwareArgs -M q35 -cpu max -m 1024 -smp ([Environment]::ProcessorCount) -cdrom $iso -boot d -serial "file:$(Join-Path $logs 'last-serial.log')" -no-reboot -no-shutdown
+            if ($LASTEXITCODE -ne 0) { throw "QEMU exited with code $LASTEXITCODE" }
+            Write-UpdateLog 'QEMU exited successfully.' PASS
+            exit 0
+        }
+        $project = Join-Path $root 'examples\DevKernel\DevKernel.csproj'
+        if (-not (Test-Path -LiteralPath $project -PathType Leaf)) { throw "Gen3 project not found: $project" }
+        Invoke-Gen3Build $root $logs $iso
+        exit 0
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $root = (Get-Location).ProviderPath
+    if ($env:COSMOS_UPDATER_ZIP) {
+        $archive = Get-Item -LiteralPath $env:COSMOS_UPDATER_ZIP -ErrorAction Stop
+    } else {
+        $downloads = $env:COSMOS_DOWNLOADS
+        if (-not $downloads) {
+            $downloads = Join-Path $env:USERPROFILE 'Documents\Downloads'
+            if (-not (Test-Path -LiteralPath $downloads -PathType Container)) {
+                $downloads = Join-Path $env:USERPROFILE 'Downloads'
+            }
+        }
+        $archive = Get-ChildItem -LiteralPath $downloads -File | Where-Object {
+            $_.Extension -ieq '.zip' -and $_.BaseName -match '^(Cosmos|Gen3)([-_. ]|$)' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
+        if (-not $archive) { throw "No Cosmos/Gen3 update ZIP found in $downloads" }
+    }
+    Write-UpdateLog "ZIP: $($archive.FullName)"
+    Write-UpdateLog "Destination: $root"
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('cosmos-update-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($stage)
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+    $entries = New-Object 'System.Collections.Generic.List[object]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            $parts = $name.TrimEnd('/').Split('/')
+            foreach ($part in $parts) {
+                if (-not $part -or $part -in '.', '..', '.git' -or $part -match '[<>:"|?*\x00-\x1f]' -or $part -match '[ .]$' -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$') { throw "Unsafe archive path: $name" }
+            }
+            $relative = $parts -join '\'
+            if (-not $seen.Add($relative)) { throw "Duplicate archive path: $name" }
+            # Unix file type, if present; reject links and special files.
+            $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
+            if ($kind -notin 0, 0x8000, 0x4000) { throw "Unsupported archive entry: $name" }
+            $directory = $name.EndsWith('/')
+            $dest = Join-Path $root $relative
+            if ($dest -ieq $archive.FullName) { throw 'Archive would overwrite itself' }
+            $cursor = $root
+            for ($j=0; $j -lt $parts.Count; $j++) {
+                $cursor = Join-Path $cursor $parts[$j]
+                $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
+                if ($item) {
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link or junction destination: $cursor" }
+                    if (($j -lt $parts.Count-1 -or $directory) -ne $item.PSIsContainer) { throw "File/directory conflict: $cursor" }
+                }
+            }
+            $entries.Add([pscustomobject]@{Entry=$entry; Relative=$relative; Directory=$directory})
+        }
+        # Extract to a temporary folder first, so invalid paths or ZIP data do not affect the repository.
+        foreach ($record in $entries) {
+            $target = Join-Path $stage $record.Relative
+            if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($record.Entry, $target, $false)
+        }
+    } finally { $zip.Dispose() }
+    $count = 0
+    foreach ($record in $entries) {
+        $target = Join-Path $root $record.Relative
+        if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        $tmp = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-update-' + [Guid]::NewGuid().ToString('N'))
+        try {
+            [IO.File]::Copy((Join-Path $stage $record.Relative), $tmp, $false)
+            if ([IO.File]::Exists($target)) {
+                $backupFile = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-backup-' + [Guid]::NewGuid().ToString('N'))
+                [IO.File]::Replace($tmp, $target, $backupFile)
+                try { [IO.File]::Delete($backupFile) }
+                catch { Write-UpdateLog "Replacement succeeded; backup retained: $backupFile" WARN }
+            }
+            else { [IO.File]::Move($tmp, $target) }
+        } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+        $count++
+    }
+    Write-UpdateLog "Applied $count files successfully." PASS
+} catch {
+    Write-UpdateLog $_.Exception.Message FAIL
+    exit 1
+} finally {
+    if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+exit 0

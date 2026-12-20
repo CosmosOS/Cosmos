@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <RootNamespace>Cosmos.Build.Analyzer.Patcher.CodeFixes</RootNamespace>
@@ -17,4 +17,9 @@
   <ItemGroup>
     <ProjectReference Include="..\Cosmos.Build.Analyzer.Patcher\Cosmos.Build.Analyzer.Patcher.csproj" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- Host-side tools must not inherit the kernel architecture. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
 </Project>
