@@ -80,6 +80,13 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
     /// </summary>
     public List<byte[]> Arrays { get; } = [];
 
+    /// <summary>
+    /// How many bytes <see cref="Send"/> allocated to keep its copies of
+    /// the frames, on the threads that called it: a cell that counts what a
+    /// send allocates on its thread leaves them out.
+    /// </summary>
+    public long CopyBytes { get; private set; }
+
     public RecordingNetworkDevice(string name, MacAddress mac)
     {
         Name = name;
@@ -108,6 +115,7 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
             return false;
         }
 
+        long before = GC.GetAllocatedBytesForCurrentThread();
         Frames.Add(data.AsSpan(0, length).ToArray());
         _times.Add(Stopwatch.GetTimestamp());
         if (KeepArrays)
@@ -115,6 +123,7 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
             Arrays.Add(data);
         }
 
+        CopyBytes += GC.GetAllocatedBytesForCurrentThread() - before;
         return true;
     }
 
