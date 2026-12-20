@@ -13,8 +13,9 @@ namespace Cosmos.Kernel.Tests.Network;
 /// network. Each segment goes through the stack's TCP handler under the
 /// stack's lock, as the kit worker hands it a received frame, and what the
 /// connection sent back is read off the recording device. The peer talks to
-/// a connection it puts in LISTEN itself, or to a socket the cell listens
-/// on. White-box: the connection, the handler and the ARP cache are the
+/// a connection it puts in LISTEN itself, to a socket the cell listens on,
+/// or to a connection the cell opens to it, whose SYN it then answers.
+/// White-box: the connection, the handler and the ARP cache are the
 /// stack's internals, which this suite reaches through InternalsVisibleTo.
 /// </summary>
 internal sealed class ScriptedTcpPeer
@@ -55,7 +56,8 @@ internal sealed class ScriptedTcpPeer
     /// <summary>
     /// Caches the peer's MAC, so the answers leave without an ARP exchange,
     /// and puts a connection in LISTEN on <paramref name="localPort"/> when
-    /// <paramref name="listen"/> says so; otherwise the cell's socket listens.
+    /// <paramref name="listen"/> says so; otherwise the cell's socket
+    /// listens, or the cell opens the connection from that port.
     /// </summary>
     public ScriptedTcpPeer(RecordingNetworkDevice device, Address4 localAddress, Address4 peerAddress, MacAddress peerMac,
         ushort localPort, ushort peerPort, uint initialSequence, bool listen = true)
