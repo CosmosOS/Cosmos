@@ -39,13 +39,13 @@ RhpInitialDynamicInterfaceDispatch:
     ldr     x9, [x0]
 
     // The cache entry of this cell and type, at
-    // ((cell ^ type) * 0x9E3779B1, sign-extended) >> 52, times 32 (as
-    // Remember computes it, and the x64 stub).
+    // ((cell ^ type) * 0x9E3779B97F4A7C15) >> 52, times 32 (as Remember
+    // computes it).
     eor     x10, x9, x11
-    movz    x12, #0x79B1
-    movk    x12, #0x9E37, lsl #16
-    movk    x12, #0xFFFF, lsl #32
-    movk    x12, #0xFFFF, lsl #48
+    movz    x12, #0x7C15
+    movk    x12, #0x7F4A, lsl #16
+    movk    x12, #0x79B9, lsl #32
+    movk    x12, #0x9E37, lsl #48
     mul     x10, x10, x12
     lsr     x10, x10, #52
     adrp    x12, g_interfaceDispatchCache

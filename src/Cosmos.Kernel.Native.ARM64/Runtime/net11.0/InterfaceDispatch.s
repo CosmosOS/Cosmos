@@ -54,13 +54,13 @@ RhpInterfaceDispatch:
 
 .Lcache:
     // The cache entry of this cell and type, at
-    // ((cell ^ type) * 0x9E3779B1, sign-extended) >> 52, times 32 (as
-    // Remember computes it, and the x64 stub).
+    // ((cell ^ type) * 0x9E3779B97F4A7C15) >> 52, times 32 (as Remember
+    // computes it).
     eor     x9, x12, x11
-    movz    x10, #0x79B1
-    movk    x10, #0x9E37, lsl #16
-    movk    x10, #0xFFFF, lsl #32
-    movk    x10, #0xFFFF, lsl #48
+    movz    x10, #0x7C15
+    movk    x10, #0x7F4A, lsl #16
+    movk    x10, #0x79B9, lsl #32
+    movk    x10, #0x9E37, lsl #48
     mul     x9, x9, x10
     lsr     x9, x9, #52
     adrp    x10, g_interfaceDispatchCache

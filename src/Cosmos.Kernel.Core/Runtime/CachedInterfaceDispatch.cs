@@ -50,8 +50,14 @@ namespace Cosmos.Kernel.Core.Runtime
         /// <summary>The cache's entries: 1 &lt;&lt; CacheBits, as InterfaceDispatch.s allocates them.</summary>
         internal const int CacheBits = 12;
 
-        /// <summary>The hash's multiplier: the stub's imul immediate, -1640531535 (0x9E3779B1), sign-extended.</summary>
-        private const ulong HashMultiplier = 0xFFFFFFFF9E3779B1;
+        /// <summary>
+        /// The hash's multiplier, 2^64 over the golden ratio, which the stubs load as a 64-bit
+        /// constant. A cell and a type are both in the kernel's image, so their xor is a small
+        /// number, and the index is the top bits of the product: the factor has to carry the
+        /// key's low bits up there. A 32-bit one does not, sign-extended as an imul immediate
+        /// is: keys within 2.7 million of each other then share an entry.
+        /// </summary>
+        private const ulong HashMultiplier = 0x9E37_79B9_7F4A_7C15;
 
         /// <summary>The cache of resolved calls, once asked for; null before, and where the stub has none.</summary>
         private static DispatchCacheEntry* s_cache;

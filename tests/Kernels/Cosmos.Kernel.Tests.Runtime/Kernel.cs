@@ -40,7 +40,7 @@
 //
 // Summary:
 //   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   109 tests written in this file, covering 98 distinct endpoints (78%)
+//   110 tests written in this file, covering 98 distinct endpoints (78%)
 //    27 implemented endpoints are intentionally NOT directly tested (notes below)
 //    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
 //
@@ -167,7 +167,7 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   1   │  33  │ 100  │
+// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   2   │  33  │ 100  │
 // │ RhNewInterfaceDispatchCell (.NET 10)              │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpDispatchResolve (.NET 11)                      │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpRegisterDispatchCache (.NET 11)                │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
@@ -304,7 +304,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 109);
+        TR.Start("Runtime Tests", expectedTests: 110);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -522,6 +522,7 @@ public unsafe class Kernel : Sys.Kernel
         // ==================== Interface Dispatch Stubs ====================
         // -- RhpCidResolve --
         TR.Run("RhpCidResolve_CachedTarget_ServesNextCall", Test_RhpCidResolve_CachedTarget_ServesNextCall);
+        TR.Run("RhpCidResolve_ManyTypes_SpreadOverCache", Test_RhpCidResolve_ManyTypes_SpreadOverCache);
 
         TR.Finish();
 
@@ -1709,6 +1710,12 @@ public unsafe class Kernel : Sys.Kernel
     /// <summary>The probe types <see cref="CreateDispatchProbes"/> makes.</summary>
     private const int DispatchProbeCount = 64;
 
+    /// <summary>
+    /// The probe types the cache must hold after one call on each: seven eighths. Two keys can
+    /// share an entry, and the dispatch cell of .NET 11 keeps the first type for itself.
+    /// </summary>
+    private const int DispatchProbesCached = 56;
+
     /// <summary>What <see cref="DispatchDecoy"/> returns, which no probe does.</summary>
     private const int DispatchDecoyValue = 0x0DEC0;
 
@@ -1752,6 +1759,35 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(cached, "RhpCidResolve must cache the call it resolved");
         Assert.Equal(DispatchDecoyValue, fromDecoy, "the stub must take the next call's target from the cache entry");
         Assert.Equal(1, restored, "the entry's own target serves the call again");
+    }
+
+    private static void Test_RhpCidResolve_ManyTypes_SpreadOverCache()
+    {
+        // One call site resolved for 64 types has 64 keys, which the hash must spread: the
+        // cell and the types are all in the kernel's image, so the keys differ in their low
+        // bits alone, and a hash that drops those puts them all in a few entries, each call
+        // taking the entry of the one before.
+        IDispatchProbe[] probes = CreateDispatchProbes();
+        int wrong = 0;
+        for (int i = 0; i < probes.Length; i++)
+        {
+            wrong += CallDispatchProbe(probes[i]) == i ? 0 : 1;
+        }
+
+        int cached = 0;
+        for (int i = 0; i < probes.Length; i++)
+        {
+            cached += FindDispatchCacheEntry(probes[i]) != null ? 1 : 0;
+        }
+
+        Serial.WriteString("[Runtime] dispatch cache: ");
+        Serial.WriteNumber(cached);
+        Serial.WriteString(" of ");
+        Serial.WriteNumber(probes.Length);
+        Serial.WriteString(" probe types cached\n");
+
+        Assert.Equal(0, wrong, "every probe's call returns its index");
+        Assert.True(cached >= DispatchProbesCached, "the cache must hold the calls resolved for seven eighths of the probe types");
     }
 
     /// <summary>64 probes of 64 types, each returning its index.</summary>
