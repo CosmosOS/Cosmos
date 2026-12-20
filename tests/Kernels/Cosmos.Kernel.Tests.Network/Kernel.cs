@@ -200,10 +200,24 @@ public class Kernel : Sys.Kernel
     private const ushort WindowReopensPeerPort = 40044;
     private const ushort ClosedWindowListenPort = 6028;
     private const ushort ClosedWindowPeerPort = 40045;
+    private const ushort HighSequenceListenPort = 6041;
+    private const ushort HighSequenceAcceptedPeerPort = 40120;
+    private const ushort HighSequenceLocalPort = 6042;
+    private const ushort HighSequenceOpenedPeerPort = 40121;
+    private const ushort ShutWindowCloseListenPort = 6043;
+    private const ushort ShutWindowClosePeerPort = 40122;
     private const ushort ReceiveBufferListenPort = 6029;
     private const ushort ReceiveBufferHolderPeerPort = 40046;
     private const ushort ReceiveBufferBorrowerPeerPort = 40047;
     private const int SmallReadBytes = 100;
+
+    // Where the peers of the cell on high sequence numbers start: in the
+    // upper half of the sequence space, and 4,096 below its end, so that
+    // peer's bytes run past the wrap. The connection the cell opens starts
+    // at a number of its own, as the socket plug's Connect picks one.
+    private const uint UpperHalfInitialSequence = 0x9000_0000;
+    private const uint WrappingInitialSequence = 0xFFFF_F000;
+    private const uint OpenedInitialSequence = 3000;
 
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
@@ -351,7 +365,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 78);
+        TR.Start("Network Tests", expectedTests: 80);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -438,11 +452,15 @@ public class Kernel : Sys.Kernel
 
         // The receive window: a segment that fills it is taken, it
         // announces the room the buffer has left, a read opens it again,
-        // and an acknowledgment is taken while it is shut
+        // an acknowledgment is taken while it is shut, it follows the
+        // buffer wherever the peer's sequence numbers start, and a close
+        // opens it whole
         TR.Run("TCP_SegmentFillingWindowTaken", TestTCPSegmentFillingWindowTaken);
         TR.Run("TCP_ReceiveWindowFollowsBuffer", TestTCPReceiveWindowFollowsBuffer);
         TR.Run("TCP_ReadReopensWindow", TestTCPReadReopensWindow);
         TR.Run("TCP_AcknowledgmentTakenUnderClosedWindow", TestTCPAcknowledgmentTakenUnderClosedWindow);
+        TR.Run("TCP_ReceiveWindowAtHighSequenceNumbers", TestTCPReceiveWindowAtHighSequenceNumbers);
+        TR.Run("TCP_CloseOpensShutWindow", TestTCPCloseOpensShutWindow);
 
         // The receive buffer goes back to the pool once read, and the next
         // connection's comes from there
@@ -2345,11 +2363,12 @@ public class Kernel : Sys.Kernel
     /// <paramref name="port"/>, and has a scripted peer on the adapter's
     /// network connect to it from <paramref name="peerPort"/>, its handshake
     /// offering <paramref name="window"/> and announcing
-    /// <paramref name="maximumSegmentSize"/>.
+    /// <paramref name="maximumSegmentSize"/>, its SYN at
+    /// <paramref name="initialSequence"/>.
     /// </summary>
     /// <returns>The peer, the listening socket and the accepted one, or <see langword="null"/> once the cell failed.</returns>
     private static (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? AcceptScriptedPeer(RecordingNetworkDevice device,
-        ushort port, ushort peerPort, ushort window, ushort maximumSegmentSize)
+        ushort port, ushort peerPort, ushort window, ushort maximumSegmentSize, uint initialSequence = 9000)
     {
         if (!s_networkConfigured)
         {
@@ -2362,7 +2381,7 @@ public class Kernel : Sys.Kernel
             return null;
         }
 
-        ScriptedTcpPeer peer = new(device, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), port, peerPort, 9000, listen: false);
+        ScriptedTcpPeer peer = new(device, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), port, peerPort, initialSequence, listen: false);
         Socket listener = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.Bind(new IPEndPoint(IPAddress.Any, port));
         listener.Listen(1);
@@ -4495,6 +4514,165 @@ public class Kernel : Sys.Kernel
             Assert.True(acknowledged == TcpConnection.TcpWindowSize && window == 0 && waiting == TcpConnection.TcpWindowSize,
                 "The bytes without room should be dropped and answered with the same acknowledgment and no window; acknowledged "
                 + acknowledged + ", window " + window + ", " + waiting + " bytes waiting");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    // Opens a connection from the second adapter to the scripted peer at
+    // peerPort, the way the socket plug's Connect opens one from the primary
+    // adapter: the TCB of a connection that sent nothing yet, SYN_SENT, then
+    // the SYN.
+    private static void OpenToScriptedPeer(ushort localPort, ushort peerPort)
+    {
+        TcpConnection connection;
+        using (NetworkStackLock.Enter())
+        {
+            connection = TcpConnection.CreateConnection(localPort, peerPort, s_secondAddress, s_scriptedPeer);
+            connection.TCB.SndUna = OpenedInitialSequence;
+            connection.TCB.SndNxt = OpenedInitialSequence;
+            connection.TCB.SndWnd = TcpConnection.TcpWindowSize;
+            connection.TCB.ISS = OpenedInitialSequence;
+            connection.TCB.RcvWnd = TcpConnection.TcpWindowSize;
+            connection.Status = Status.SYN_SENT;
+        }
+
+        connection.SendEmptyPacket(TcpFlags.SYN);
+    }
+
+    // Has the peer send a window's worth in two segments of half a window
+    // while nothing reads, then reads the connection's bytes. The handshake
+    // must have announced the whole window, the first acknowledgment half of
+    // it and the second none, and the bytes read must be the ones sent.
+    private static void CheckWindowFollowsBuffer(ScriptedTcpPeer peer, int handshakeWindow, int seed, string which)
+    {
+        byte[] sent = ReceivePattern(TcpConnection.TcpWindowSize, seed);
+        int half = sent.Length / 2;
+        uint start = peer.NextSequence;
+        List<TcpPacket> first = peer.Send(TcpFlags.ACK | TcpFlags.PSH, sent.AsSpan(0, half).ToArray());
+        List<TcpPacket> second = peer.Send(TcpFlags.ACK | TcpFlags.PSH, sent.AsSpan(half).ToArray());
+        uint firstAcknowledged = first.Count > 0 ? first[^1].AckNumber - start : 0;
+        int firstWindow = first.Count > 0 ? first[^1].WindowSize : -1;
+        uint secondAcknowledged = second.Count > 0 ? second[^1].AckNumber - start : 0;
+        int secondWindow = second.Count > 0 ? second[^1].WindowSize : -1;
+
+        byte[] read = new byte[sent.Length];
+        TcpConnection? connection = peer.Find();
+        int got = connection is null ? 0 : connection.ReadData(read);
+
+        Log.WriteString("[Test] High sequence numbers, " + which + ": the handshake announced " + handshakeWindow + ", " + firstAcknowledged
+            + " bytes acknowledged with a window of " + firstWindow + ", then " + secondAcknowledged + " with " + secondWindow + "; " + got + " bytes read\n");
+        Assert.True(handshakeWindow == TcpConnection.TcpWindowSize,
+            "The handshake of " + which + " should announce the whole window, " + TcpConnection.TcpWindowSize + " bytes; announced " + handshakeWindow);
+        Assert.True(firstAcknowledged == half && firstWindow == half && secondAcknowledged == sent.Length && secondWindow == 0,
+            "On " + which + ", each acknowledgment should announce the room the buffer has left: " + half + " bytes acknowledged with a window of "
+            + half + ", then " + sent.Length + " with none; got " + firstAcknowledged + " with " + firstWindow + ", then " + secondAcknowledged
+            + " with " + secondWindow);
+        Assert.True(got == sent.Length && read.AsSpan().SequenceEqual(sent),
+            "The bytes of " + which + " should read back in order, read " + got + " of " + sent.Length);
+    }
+
+    private static void TestTCPReceiveWindowAtHighSequenceNumbers()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, HighSequenceListenPort, HighSequenceAcceptedPeerPort,
+            ScriptedPeerWindow, ScriptedPeerSegmentSize, UpperHalfInitialSequence);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer? answering = null;
+        try
+        {
+            // A connection the socket accepted, from a peer whose sequence
+            // numbers start in the upper half of the sequence space: the
+            // SYN|ACK announces the window.
+            List<TcpPacket> handshake = AnswersSince(scripted.Peer, HighSequenceAcceptedPeerPort, 0);
+            CheckWindowFollowsBuffer(scripted.Peer, handshake.Count > 0 ? handshake[0].WindowSize : -1, 10,
+                "a connection accepted from a peer that starts at " + UpperHalfInitialSequence);
+
+            // A connection this end opened, to a peer whose bytes run past
+            // the end of the sequence space: the acknowledgment of its
+            // SYN|ACK announces the window.
+            answering = new ScriptedTcpPeer(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac),
+                HighSequenceLocalPort, HighSequenceOpenedPeerPort, WrappingInitialSequence, listen: false);
+            OpenToScriptedPeer(HighSequenceLocalPort, HighSequenceOpenedPeerPort);
+            handshake = answering.Send(TcpFlags.SYN | TcpFlags.ACK, window: ScriptedPeerWindow, maximumSegmentSize: ScriptedPeerSegmentSize);
+            CheckWindowFollowsBuffer(answering, handshake.Count > 0 ? handshake[0].WindowSize : -1, 11,
+                "a connection opened to a peer that starts at " + WrappingInitialSequence);
+        }
+        finally
+        {
+            // The opened connection is taken out of the table alone, not
+            // through its peer's Remove: both peers share an address, whose
+            // entry in the ARP cache the accepted socket's FIN still needs.
+            TcpConnection? opened = answering?.Find();
+            if (opened is not null)
+            {
+                TcpConnection.RemoveConnection(opened);
+            }
+
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPCloseOpensShutWindow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ShutWindowCloseListenPort, ShutWindowClosePeerPort,
+            ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The peer fills the window and the socket closes without having
+            // read: the bytes that arrive from then on are skipped, so the
+            // FIN announces the whole window again.
+            uint start = scripted.Peer.NextSequence;
+            (byte[] unread, List<TcpPacket> filling) = FillReceiveWindow(scripted.Peer, ShutWindowClosePeerPort, 12);
+            int shutWindow = filling.Count > 0 ? filling[^1].WindowSize : -1;
+
+            int mark = scripted.Peer.Mark;
+            scripted.Accepted.Close(0);
+            int finWindow = -1;
+            foreach (TcpPacket segment in AnswersSince(scripted.Peer, ShutWindowClosePeerPort, mark))
+            {
+                if (segment._fin)
+                {
+                    finWindow = segment.WindowSize;
+                }
+            }
+
+            // The peer had two segments more to send before it closes in
+            // turn: they are acknowledged, and its FIN ends the connection.
+            int more = 2 * ScriptedPeerSegmentSize;
+            scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, ReceivePattern(ScriptedPeerSegmentSize, 13));
+            List<TcpPacket> answers = scripted.Peer.Send(TcpFlags.ACK | TcpFlags.PSH, ReceivePattern(ScriptedPeerSegmentSize, 14));
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+
+            uint peerFin = scripted.Peer.NextSequence;
+            List<TcpPacket> ending = scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            bool finAcknowledged = ending.Count > 0 && ending[^1].AckNumber == peerFin + 1;
+            TcpConnection? connection = scripted.Peer.Find();
+            string status = connection is null ? "none" : TcpConnection.Table[(int)connection.Status];
+
+            Log.WriteString("[Test] Close under a shut window: window " + shutWindow + " before the close, " + finWindow + " on the FIN; "
+                + acknowledged + " bytes acknowledged after the peer's " + more + " more; its FIN acknowledged " + finAcknowledged + ", status " + status + "\n");
+            Assert.True(shutWindow == 0, "The window should be shut once the peer sent a window's worth the socket did not read, announced " + shutWindow);
+            Assert.True(finWindow == TcpConnection.TcpWindowSize,
+                "The FIN of a close made with the window shut should announce the whole window, " + TcpConnection.TcpWindowSize + " bytes; announced " + finWindow);
+            Assert.True(acknowledged == unread.Length + more,
+                "The bytes the peer sends after the close should be acknowledged, " + (unread.Length + more) + " in all; acknowledged " + acknowledged);
+            Assert.True(finAcknowledged && connection?.Status == Status.TIME_WAIT,
+                "The peer's FIN should be acknowledged and leave the connection in TIME_WAIT; acknowledged " + finAcknowledged + ", status " + status);
         }
         finally
         {
