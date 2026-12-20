@@ -13,8 +13,9 @@ namespace Cosmos.Kernel.Tests.Network;
 /// network. Each segment goes through the stack's TCP handler under the
 /// stack's lock, as the kit worker hands it a received frame, and what the
 /// connection sent back is read off the recording device. The peer talks to
-/// a connection it puts in LISTEN itself, or to a socket the cell listens
-/// on. White-box: the connection, the handler and the ARP cache are the
+/// a connection it puts in LISTEN itself, to a socket the cell listens on,
+/// or to a connection the cell opens to it, whose SYN it then answers.
+/// White-box: the connection, the handler and the ARP cache are the
 /// stack's internals, which this suite reaches through InternalsVisibleTo.
 /// </summary>
 internal sealed class ScriptedTcpPeer
@@ -55,7 +56,8 @@ internal sealed class ScriptedTcpPeer
     /// <summary>
     /// Caches the peer's MAC, so the answers leave without an ARP exchange,
     /// and puts a connection in LISTEN on <paramref name="localPort"/> when
-    /// <paramref name="listen"/> says so; otherwise the cell's socket listens.
+    /// <paramref name="listen"/> says so; otherwise the cell's socket
+    /// listens, or the cell opens the connection from that port.
     /// </summary>
     public ScriptedTcpPeer(RecordingNetworkDevice device, Address4 localAddress, Address4 peerAddress, MacAddress peerMac,
         ushort localPort, ushort peerPort, uint initialSequence, bool listen = true)
@@ -116,6 +118,36 @@ internal sealed class ScriptedTcpPeer
     }
 
     /// <summary>
+    /// Builds the peer's next data segment without sending it, for a cell
+    /// that counts what the stack allocates on the segment's way in
+    /// (<see cref="Deliver"/>). It acknowledges what the connection sent up
+    /// to the peer's last <see cref="Send"/>, and <see cref="Repeat"/> does
+    /// not send it again.
+    /// </summary>
+    /// <returns>The segment, carrying <paramref name="payload"/> at the peer's next sequence number.</returns>
+    public TcpPacket Prepare(byte[] payload)
+    {
+        TcpPacket segment = new(_peerAddress, _localAddress, _peerPort, _localPort, _sequence, _acknowledgment, 20,
+            (byte)(TcpFlags.ACK | TcpFlags.PSH), DefaultWindow, 0, payload);
+        _sequence += (uint)payload.Length;
+        return segment;
+    }
+
+    /// <summary>
+    /// Hands a segment <see cref="Prepare"/> built to the stack's TCP handler
+    /// under the stack's lock, as the kit worker hands it a received frame,
+    /// and allocates nothing itself. The connection's answers are read on the
+    /// peer's next <see cref="Send"/>.
+    /// </summary>
+    public static void Deliver(TcpPacket segment)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            TcpPacket.TCPHandler(segment.Network);
+        }
+    }
+
+    /// <summary>
     /// Sends one segment with the numbers given, without moving the peer's
     /// own sequence: a segment after a gap, an acknowledgment of part of
     /// what the connection sent, or, with <paramref name="payload"/>, bytes
@@ -166,7 +198,8 @@ internal sealed class ScriptedTcpPeer
 
         Observe();
         TcpPacket last = new((byte[])_last.Clone());
-        byte[] payload = last.TcpData;
+        ReadOnlySpan<byte> data = last.TcpData;
+        byte[] payload = data.ToArray();
         TcpPacket segment = payload.Length == 0
             ? new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, last.SequenceNumber, _acknowledgment, 20, last.FlagBits, last.WindowSize, 0)
             : new TcpPacket(_peerAddress, _localAddress, _peerPort, _localPort, last.SequenceNumber, _acknowledgment, 20, last.FlagBits, last.WindowSize, 0, payload);
