@@ -10,12 +10,22 @@
 // External C# function
 .extern RhpCidResolve
 
+// The calls resolved so far: 4096 entries of 32 bytes (cell, type, target,
+// sequence), each at the index a hash of its cell and its type gives.
+// CachedInterfaceDispatch.Remember writes them, the sequence odd meanwhile;
+// the stub below reads them without a lock.
+.bss
+.balign 64
+g_interfaceDispatchCache:
+    .zero 4096 * 32
+
 .text
 .align 4
 
 // Dispatch on an interface: the target the cell holds when the object has
-// the cell's type, else the one RhpCidResolve resolves (and caches). Every
-// interface call site calls it with its own cell.
+// the cell's type, else the one from the cache of resolved calls, else the
+// one RhpCidResolve resolves (and caches). Every interface call site calls
+// it with its own cell.
 //
 // On entry (AAPCS64):
 //   x0 = 'this' pointer (the object we're dispatching on)
@@ -27,6 +37,8 @@
 //   [x11]     = the type of the object the cell resolved for first
 //   [x11, #8] = the target resolved for it
 //
+// x9, x10, x12, x13 and x16 carry no argument: they are free until the target.
+//
 RhpInterfaceDispatch:
     // The object's type. On a null this, the exception the caller expects.
     ldr     x12, [x0]
@@ -36,9 +48,44 @@ RhpInterfaceDispatch:
     // orders the load of the target after it.
     ldar    x13, [x11]
     cmp     x12, x13
-    bne     .Lresolve
+    bne     .Lcache
     ldr     x9, [x11, #8]
     br      x9
+
+.Lcache:
+    // The cache entry of this cell and type, at
+    // ((cell ^ type) * 0x9E3779B1, sign-extended) >> 52, times 32 (as
+    // Remember computes it, and the x64 stub).
+    eor     x9, x12, x11
+    movz    x10, #0x79B1
+    movk    x10, #0x9E37, lsl #16
+    movk    x10, #0xFFFF, lsl #32
+    movk    x10, #0xFFFF, lsl #48
+    mul     x9, x9, x10
+    lsr     x9, x9, #52
+    adrp    x10, g_interfaceDispatchCache
+    add     x10, x10, :lo12:g_interfaceDispatchCache
+    add     x10, x10, x9, lsl #5
+
+    // A hit: the entry holds this cell and this type, and was not written
+    // while it was read (its sequence even, and the same after). The first
+    // read of the sequence is an acquire, and the reads of the entry are
+    // ordered before the second one.
+    add     x9, x10, #24
+    ldar    x13, [x9]
+    tbnz    x13, #0, .Lresolve
+    ldr     x9, [x10]
+    cmp     x9, x11
+    b.ne    .Lresolve
+    ldr     x9, [x10, #8]
+    cmp     x9, x12
+    b.ne    .Lresolve
+    ldr     x16, [x10, #16]
+    dmb     ishld
+    ldr     x9, [x10, #24]
+    cmp     x9, x13
+    b.ne    .Lresolve
+    br      x16
 
 .Lresolve:
     // Allocate stack frame: 8 int regs (64) + LR (8) + pad (8) + 8 FP regs (64) = 144 bytes
@@ -94,9 +141,10 @@ RhpInterfaceDispatch:
     br      x16
 
 // void* get_interface_dispatch_cache(void)
-// No cache of resolved calls here yet (the x64 stub has one): null, so
-// CachedInterfaceDispatch.Remember keeps nothing.
+// The cache RhpInterfaceDispatch looks calls up in, for
+// CachedInterfaceDispatch.Remember to fill.
 .global get_interface_dispatch_cache
 get_interface_dispatch_cache:
-    mov     x0, #0
+    adrp    x0, g_interfaceDispatchCache
+    add     x0, x0, :lo12:g_interfaceDispatchCache
     ret

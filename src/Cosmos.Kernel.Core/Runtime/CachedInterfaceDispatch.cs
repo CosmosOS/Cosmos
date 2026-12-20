@@ -48,7 +48,7 @@ namespace Cosmos.Kernel.Core.Runtime
     internal static unsafe partial class CachedInterfaceDispatch
     {
         /// <summary>The cache's entries: 1 &lt;&lt; CacheBits, as InterfaceDispatch.s allocates them.</summary>
-        private const int CacheBits = 12;
+        internal const int CacheBits = 12;
 
         /// <summary>The hash's multiplier: the stub's imul immediate, -1640531535 (0x9E3779B1), sign-extended.</summary>
         private const ulong HashMultiplier = 0xFFFFFFFF9E3779B1;
