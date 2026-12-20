@@ -1,5 +1,5 @@
 ---
-source_hash: b0dade804fec75cfae479427edd14b747f2bc969
+source_hash: dc2b2e1a16c7fcd6df57224e2ed97cd6c9d43c19
 ---
 <a id="network"></a>
 
@@ -587,7 +587,7 @@ Le contrat que les types de paquets implémentent réellement :
 - Plusieurs cartes réseau sont enregistrées et configurées, et les paquets sortants sont routés en comparant l'adresse source à la configuration de chaque interface, si bien que `NetworkManager.Primary` ne décide que de la destination des fonctions d'aide non routées (`NetworkManager.Send`, le `IPConfig.Enable` sans handle).
 - Une interface que le kit de pilotes retire quitte la table du gestionnaire, mais sa configuration IP n'est pas supprimée et les handles `NetworkAdapter` restent positionnels, si bien qu'un handle obtenu avant le retrait peut désigner le périphérique qui a pris sa place.
 - Sur les `UdpClient` et `IcmpClient` de Cosmos, `Close()` et `Dispose()` ne sont pas la même porte. `Close()` arrête la remise au client, et un `IcmpClient` se rouvre avec un nouveau `Connect()` ; `Dispose()` (y compris celui qu'exécute un bloc `using`) met le client hors service définitivement, et tous les autres membres lèvent ensuite `ObjectDisposedException`.
-- TCP n'a pas de contrôle de congestion et ne garde aucun segment arrivé dans le désordre. Une connexion envoie autant que le pair dit pouvoir en accueillir, quelle que soit la lenteur du lien entre eux, et jette un segment qui arrive après un trou, ainsi que tous ceux qui le suivent, pour que le pair les renvoie : chaque segment qu'un lien instable perd coûte donc au transfert un aller-retour ou plus.
+- TCP n'a ni contrôle de congestion ni accusé de réception sélectif. Une connexion envoie autant que le pair dit pouvoir en accueillir, quelle que soit la lenteur du lien entre eux. Quand un segment se perd à l'arrivée, la connexion garde ceux qui arrivent après lui, dans la limite de son tampon de réception de 32 Kio, et en accuse réception d'un coup dès que le segment perdu arrive. Elle ne peut pas dire au pair lesquels elle détient déjà : un pair qui a perdu plusieurs segments d'une même fenêtre les découvre donc un aller-retour à la fois.
 
 <a id="how-it-works"></a>
 

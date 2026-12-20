@@ -141,6 +141,7 @@ internal partial class TcpConnection : IDisposable
     /// <summary>Gives the receive and send buffers back. Under the stack's lock.</summary>
     private void ReleaseBuffers()
     {
+        DropHeld();
         ReturnReceiveBuffer();
         ReturnSendBuffer();
     }

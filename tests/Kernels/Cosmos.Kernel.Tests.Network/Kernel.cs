@@ -206,6 +206,18 @@ public class Kernel : Sys.Kernel
     private const ushort HighSequenceOpenedPeerPort = 40121;
     private const ushort ShutWindowCloseListenPort = 6043;
     private const ushort ShutWindowClosePeerPort = 40122;
+
+    // The cells on segments that arrive past a gap: their ports.
+    private const ushort HeldSegmentsListenPort = 6044;
+    private const ushort HeldSegmentsPeerPort = 40123;
+    private const ushort HeldFinListenPort = 6045;
+    private const ushort HeldFinPeerPort = 40124;
+    private const ushort ReversedWindowListenPort = 6046;
+    private const ushort ReversedWindowPeerPort = 40125;
+    private const ushort AlternateWindowListenPort = 6047;
+    private const ushort AlternateWindowPeerPort = 40126;
+    private const ushort ClosedEndGapListenPort = 6048;
+    private const ushort ClosedEndGapPeerPort = 40127;
     private const ushort ReceiveBufferListenPort = 6029;
     private const ushort ReceiveBufferHolderPeerPort = 40046;
     private const ushort ReceiveBufferBorrowerPeerPort = 40047;
@@ -365,7 +377,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 80);
+        TR.Start("Network Tests", expectedTests: 85);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -461,6 +473,17 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_AcknowledgmentTakenUnderClosedWindow", TestTCPAcknowledgmentTakenUnderClosedWindow);
         TR.Run("TCP_ReceiveWindowAtHighSequenceNumbers", TestTCPReceiveWindowAtHighSequenceNumbers);
         TR.Run("TCP_CloseOpensShutWindow", TestTCPCloseOpensShutWindow);
+
+        // A lost segment: the ones that arrive past the gap are held and
+        // acknowledged with the segment that fills it, a FIN among them, a
+        // window of segments is read in order when it arrives last first
+        // or with every other segment late, and an end that closed skips
+        // the segments past a gap the same way
+        TR.Run("TCP_SegmentsPastGapHeld", TestTCPSegmentsPastGapHeld);
+        TR.Run("TCP_FinPastGapHeld", TestTCPFinPastGapHeld);
+        TR.Run("TCP_ReversedWindowReadInOrder", TestTCPReversedWindowReadInOrder);
+        TR.Run("TCP_AlternateSegmentsReadInOrder", TestTCPAlternateSegmentsReadInOrder);
+        TR.Run("TCP_ClosedEndHoldsPastGap", TestTCPClosedEndHoldsPastGap);
 
         // The receive buffer goes back to the pool once read, and the next
         // connection's comes from there
@@ -4329,6 +4352,225 @@ public class Kernel : Sys.Kernel
             Assert.True(acknowledged == sent.Length,
                 "A segment whose last byte is the window's last should be taken, " + acknowledged + " of its " + sent.Length + " bytes were acknowledged");
             Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the segment's " + sent.Length + " bytes, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPSegmentsPastGapHeld()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, HeldSegmentsListenPort, HeldSegmentsPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Four full segments, the first lost on the way: the three after
+            // it arrive past a gap. Each is answered at once with an
+            // acknowledgment that repeats RcvNxt under the same window, the
+            // duplicate acknowledgment a sender counts to three before it
+            // resends the lost segment (RFC 5681, sections 2 and 3.2).
+            const int Segments = 4;
+            byte[] sent = ReceivePattern(Segments * ScriptedPeerSegmentSize, 3);
+            uint start = scripted.Peer.NextSequence;
+            uint ours = scripted.Peer.Connection.TCB.SndNxt;
+            for (int i = 1; i < Segments; i++)
+            {
+                List<TcpPacket> repeated = scripted.Peer.SendAt(TcpFlags.ACK | TcpFlags.PSH, start + (uint)(i * ScriptedPeerSegmentSize), ours,
+                    sent.AsSpan(i * ScriptedPeerSegmentSize, ScriptedPeerSegmentSize).ToArray());
+                Assert.True(repeated.Count == 1 && OnlyAcknowledge(repeated, start) && repeated[0].WindowSize == TcpConnection.TcpWindowSize,
+                    "Segment " + i + ", past the gap, should be answered with one acknowledgment that repeats RcvNxt under the window of "
+                    + TcpConnection.TcpWindowSize + ", got " + DescribeAnswers(repeated));
+            }
+
+            // The lost segment arrives: its acknowledgment covers the three
+            // held behind it (RFC 9293, section 3.10.7.4), and the socket
+            // reads the four in order.
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.ACK | TcpFlags.PSH, start, ours, sent.AsSpan(0, ScriptedPeerSegmentSize).ToArray());
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            Assert.True(acknowledged == sent.Length,
+                "The segment that fills the gap should be acknowledged with the " + (Segments - 1) + " segments held behind it, "
+                + acknowledged + " of " + sent.Length + " bytes acknowledged");
+            Assert.True(answers.Count == 1, "The segment that fills the gap should be acknowledged once, got " + DescribeAnswers(answers));
+
+            byte[] read = ReadBytes(scripted.Accepted, sent.Length);
+            Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the " + sent.Length + " bytes in order, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPFinPastGapHeld()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, HeldFinListenPort, HeldFinPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The peer's last segment, with its FIN, arrives before the one
+            // a link lost: the FIN is not taken while bytes are missing.
+            const int LastBytes = 500;
+            byte[] sent = ReceivePattern(ScriptedPeerSegmentSize + LastBytes, 5);
+            uint start = scripted.Peer.NextSequence;
+            TcpConnection connection = scripted.Peer.Connection;
+            uint ours = connection.TCB.SndNxt;
+            List<TcpPacket> repeated = scripted.Peer.SendAt(TcpFlags.FIN | TcpFlags.ACK | TcpFlags.PSH, start + ScriptedPeerSegmentSize, ours,
+                sent.AsSpan(ScriptedPeerSegmentSize, LastBytes).ToArray());
+            Assert.True(OnlyAcknowledge(repeated, start) && connection.Status == Status.ESTABLISHED,
+                "A FIN past a gap should not be taken and its segment should be answered at RcvNxt, status " + StatusName(connection)
+                + ", got " + DescribeAnswers(repeated));
+
+            // The lost segment arrives: the bytes and the FIN held behind
+            // it are taken with it.
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.ACK | TcpFlags.PSH, start, ours, sent.AsSpan(0, ScriptedPeerSegmentSize).ToArray());
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            Assert.True(acknowledged == sent.Length + 1,
+                "The segment that fills the gap should be acknowledged with the bytes and the FIN held behind it, "
+                + acknowledged + " of " + (sent.Length + 1) + " sequence numbers acknowledged");
+            Assert.True(connection.Status == Status.CLOSE_WAIT,
+                "The peer's FIN, held past the gap, should be taken once the gap fills, status " + StatusName(connection));
+
+            byte[] read = ReadBytes(scripted.Accepted, sent.Length);
+            Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the " + sent.Length + " bytes in order, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPReversedWindowReadInOrder()
+    {
+        // Every segment but the last to arrive is past a gap, one range that
+        // grows toward RcvNxt.
+        CheckWindowOutOfOrder(ReversedWindowListenPort, ReversedWindowPeerPort, 7, alternate: false, "arrives last first");
+    }
+
+    private static void TestTCPAlternateSegmentsReadInOrder()
+    {
+        // Eleven ranges apart from each other, then the gaps fill from
+        // RcvNxt on, each segment taking the range held behind it.
+        CheckWindowOutOfOrder(AlternateWindowListenPort, AlternateWindowPeerPort, 11, alternate: true, "arrives with every other segment late");
+    }
+
+    // A scripted peer sends a window of full segments, 32,768 bytes, out of
+    // order: last first, or the segments at odd places and then the ones
+    // between them. The last acknowledgment must cover the window, and the
+    // socket read its bytes in order.
+    private static void CheckWindowOutOfOrder(ushort port, ushort peerPort, int seed, bool alternate, string how)
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, port, peerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] sent = ReceivePattern(TcpConnection.TcpWindowSize, seed);
+            uint start = scripted.Peer.NextSequence;
+            List<TcpPacket> segments = [];
+            for (int offset = 0; offset < sent.Length; offset += ScriptedPeerSegmentSize)
+            {
+                segments.Add(scripted.Peer.Prepare(sent.AsSpan(offset, Math.Min(ScriptedPeerSegmentSize, sent.Length - offset)).ToArray()));
+            }
+
+            int mark = scripted.Peer.Mark;
+            if (alternate)
+            {
+                for (int pass = 1; pass >= 0; pass--)
+                {
+                    for (int i = pass; i < segments.Count; i += 2)
+                    {
+                        ScriptedTcpPeer.Deliver(segments[i]);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = segments.Count - 1; i >= 0; i--)
+                {
+                    ScriptedTcpPeer.Deliver(segments[i]);
+                }
+            }
+
+            TimerManager.Wait(200);
+            List<TcpPacket> answers = AnswersSince(scripted.Peer, peerPort, mark);
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            Assert.True(acknowledged == sent.Length,
+                "A window of " + segments.Count + " segments that " + how + " should be acknowledged whole once the last one arrived, "
+                + acknowledged + " of " + sent.Length + " bytes acknowledged");
+            Assert.True(answers.Count == segments.Count, "Each of the " + segments.Count + " segments should be acknowledged at once, got " + answers.Count + " segments");
+
+            byte[] read = ReadBytes(scripted.Accepted, sent.Length);
+            Assert.True(read.AsSpan().SequenceEqual(sent), "The socket should read the " + sent.Length + " bytes in order, read " + read.Length);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPClosedEndHoldsPastGap()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ClosedEndGapListenPort, ClosedEndGapPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // This end closes first, without waiting for the peer, which
+            // acknowledges the FIN and still has two segments and its own
+            // FIN to send.
+            scripted.Accepted.Close(0);
+            scripted.Peer.Send(TcpFlags.ACK);
+            TcpConnection? connection = scripted.Peer.Find();
+            if (connection?.Status != Status.FIN_WAIT2)
+            {
+                Assert.Fail("The connection should wait in FIN_WAIT2 once the peer acknowledged our FIN, status " + StatusName(connection));
+                return;
+            }
+
+            // The first of the two is lost: the second and the FIN arrive
+            // past the gap, and neither moves the connection on.
+            byte[] sent = ReceivePattern(2 * ScriptedPeerSegmentSize, 9);
+            uint start = scripted.Peer.NextSequence;
+            uint ours = connection.TCB.SndNxt;
+            List<TcpPacket> repeated = scripted.Peer.SendAt(TcpFlags.ACK | TcpFlags.PSH, start + ScriptedPeerSegmentSize, ours,
+                sent.AsSpan(ScriptedPeerSegmentSize, ScriptedPeerSegmentSize).ToArray());
+            List<TcpPacket> repeatedFin = scripted.Peer.SendAt(TcpFlags.FIN | TcpFlags.ACK, start + (uint)sent.Length, ours);
+            Assert.True(OnlyAcknowledge(repeated, start) && OnlyAcknowledge(repeatedFin, start) && connection.Status == Status.FIN_WAIT2,
+                "A segment and a FIN past a gap should each be answered at RcvNxt and leave the connection in FIN_WAIT2, status "
+                + StatusName(connection) + ", got " + DescribeAnswers(repeated) + " and " + DescribeAnswers(repeatedFin));
+
+            // The lost segment arrives: the bytes are skipped with the ones
+            // held behind them, and the FIN ends the connection.
+            List<TcpPacket> answers = scripted.Peer.SendAt(TcpFlags.ACK | TcpFlags.PSH, start, ours, sent.AsSpan(0, ScriptedPeerSegmentSize).ToArray());
+            uint acknowledged = answers.Count > 0 ? answers[^1].AckNumber - start : 0;
+            Assert.True(acknowledged == sent.Length + 1,
+                "The segment that fills the gap should be acknowledged with the bytes and the FIN held behind it, "
+                + acknowledged + " of " + (sent.Length + 1) + " sequence numbers acknowledged");
+            Assert.True(connection.Status == Status.TIME_WAIT,
+                "The peer's FIN, held past the gap, should end the connection in TIME_WAIT once the gap fills, status " + StatusName(connection));
         }
         finally
         {
