@@ -121,7 +121,7 @@ public partial class Engine
 
         if (process.ExitCode != 0)
         {
-            throw new Exception($"Build failed with exit code {process.ExitCode}:\n{errorBuilder}");
+            throw new InvalidOperationException($"Build failed with exit code {process.ExitCode}:\n{errorBuilder}");
         }
 
         // Find the ISO file

@@ -40,7 +40,7 @@ public class PlugPatcherTest_StaticPlugs
                 continue;
             }
 
-            MethodDefinition targetMethod = targetType.Methods.FirstOrDefault(m => m.Name == plugMethod.Name);
+            MethodDefinition? targetMethod = targetType.Methods.FirstOrDefault(m => m.Name == plugMethod.Name);
             Assert.NotNull(targetMethod); // Ensure the method exists in the target type
             Assert.NotNull(targetMethod.Body); // Ensure the method has a body
             Assert.Equal(plugMethod.Body.Instructions.Count, targetMethod.Body.Instructions.Count); // Ensure the method body matches
@@ -61,8 +61,8 @@ public class PlugPatcherTest_StaticPlugs
         patcher.PatchAssembly(targetAssembly, plugAssembly);
 
         // Assert
-        TypeDefinition targetType = targetAssembly.MainModule.Types.FirstOrDefault(t => t.Name == nameof(TestClass));
-        TypeDefinition plugType = plugAssembly.MainModule.Types.FirstOrDefault(t => t.Name == nameof(TestClassPlug));
+        TypeDefinition? targetType = targetAssembly.MainModule.Types.FirstOrDefault(t => t.Name == nameof(TestClass));
+        TypeDefinition? plugType = plugAssembly.MainModule.Types.FirstOrDefault(t => t.Name == nameof(TestClassPlug));
 
         Assert.NotNull(targetType); // Ensure the target type exists
         Assert.NotNull(plugType); // Ensure the plug type exists
@@ -75,7 +75,7 @@ public class PlugPatcherTest_StaticPlugs
                 continue;
             }
 
-            MethodDefinition targetMethod = targetType.Methods.FirstOrDefault(m => m.Name == plugMethod.Name);
+            MethodDefinition? targetMethod = targetType.Methods.FirstOrDefault(m => m.Name == plugMethod.Name);
             Assert.NotNull(targetMethod); // Ensure the method exists in the target type
             Assert.NotNull(targetMethod.Body); // Ensure the method has a body
             Assert.Equal(plugMethod.Body.Instructions.Count, targetMethod.Body.Instructions.Count); // Ensure the method body matches
@@ -102,7 +102,8 @@ public class PlugPatcherTest_StaticPlugs
 
         targetAssembly.Save("./", "targetAssembly.dll");
 
-        object result = ExecuteObject(targetAssembly, "TestClass", "Add", 3, 4);
+        string typeName = typeof(TestClass).FullName ?? throw new InvalidOperationException("Test class has no full name.");
+        object result = ExecuteObject(targetAssembly, typeName, "Add", 3, 4);
         Assert.Equal(12, result);
     }
 
@@ -114,12 +115,12 @@ public class PlugPatcherTest_StaticPlugs
         memoryStream.Seek(0, SeekOrigin.Begin);
 
         Assembly loadedAssembly = Assembly.Load(memoryStream.ToArray());
-        Type? type = loadedAssembly.GetType("Cosmos.Tests.NativeWrapper.TestClass");
+        Type? type = loadedAssembly.GetType(typeName);
         Assert.NotNull(type);
         MethodInfo? method = type.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
 
         Assert.NotNull(method);
 
-        return (int)method.Invoke(null, parameters);
+        return Assert.IsType<int>(method.Invoke(null, parameters));
     }
 }

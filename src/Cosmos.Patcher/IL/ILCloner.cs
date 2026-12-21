@@ -26,7 +26,7 @@ public static class ILCloner
         foreach (Instruction instruction in sourceMethod.Body.Instructions)
         {
             Instruction clone = instruction.Clone();
-            clone.Operand = RemapOperand(instruction.Operand, sourceMethod, targetMethod, isInstancePlug);
+            clone.Operand = RemapOperand(instruction.Operand, targetMethod, isInstancePlug);
             processor.Append(clone);
             instructionMap[instruction] = clone;
         }
@@ -37,7 +37,7 @@ public static class ILCloner
     /// <summary>
     /// Remaps an instruction operand to the target method's context.
     /// </summary>
-    private static object? RemapOperand(object? operand, MethodDefinition sourceMethod, MethodDefinition targetMethod, bool isInstancePlug)
+    private static object? RemapOperand(object? operand, MethodDefinition targetMethod, bool isInstancePlug)
     {
         return operand switch
         {
@@ -45,7 +45,7 @@ public static class ILCloner
             FieldReference f => TypeImporter.SafeImportField(targetMethod.Module, f),
             TypeReference t => TypeImporter.SafeImportType(targetMethod.Module, t),
             MemberReference mr => targetMethod.Module.ImportReference(mr),
-            ParameterDefinition p => RemapParameter(p, sourceMethod, targetMethod, isInstancePlug),
+            ParameterDefinition p => RemapParameter(p, targetMethod, isInstancePlug),
             _ => operand
         };
     }
@@ -81,7 +81,7 @@ public static class ILCloner
     /// - plug param[0] (aThis) maps to target's implicit 'this' (arg 0, not a parameter)
     /// - plug param[N] (N > 0) maps to target param[N-1]
     /// </summary>
-    private static object RemapParameter(ParameterDefinition plugParam, MethodDefinition plugMethod,
+    private static object RemapParameter(ParameterDefinition plugParam,
         MethodDefinition targetMethod, bool isInstancePlug)
     {
         int plugIndex = plugParam.Index;
@@ -142,22 +142,24 @@ public static class ILCloner
             return;
         }
 
+        // Prefer the exact cloned instruction, retaining the positional fallback
+        // for callers that supply a partial instruction map.
+        Instruction MapInstruction(Instruction original) =>
+            instructionMap.TryGetValue(original, out Instruction? clone)
+                ? clone
+                : targetMethod.Body.Instructions[sourceMethod.Body.Instructions.IndexOf(original)];
+
         foreach (ExceptionHandler handler in sourceMethod.Body.ExceptionHandlers)
         {
             var newHandler = new ExceptionHandler(handler.HandlerType);
 
-            int tryStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryStart);
-            int tryEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryEnd);
-            int handlerStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerStart);
-
-            newHandler.TryStart = targetMethod.Body.Instructions[tryStartIndex];
-            newHandler.TryEnd = targetMethod.Body.Instructions[tryEndIndex];
-            newHandler.HandlerStart = targetMethod.Body.Instructions[handlerStartIndex];
+            newHandler.TryStart = MapInstruction(handler.TryStart);
+            newHandler.TryEnd = MapInstruction(handler.TryEnd);
+            newHandler.HandlerStart = MapInstruction(handler.HandlerStart);
 
             if (handler.HandlerEnd != null)
             {
-                int handlerEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerEnd);
-                newHandler.HandlerEnd = targetMethod.Body.Instructions[handlerEndIndex];
+                newHandler.HandlerEnd = MapInstruction(handler.HandlerEnd);
             }
 
             if (handler.CatchType != null)
@@ -167,8 +169,7 @@ public static class ILCloner
 
             if (handler.FilterStart != null)
             {
-                int filterStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.FilterStart);
-                newHandler.FilterStart = targetMethod.Body.Instructions[filterStartIndex];
+                newHandler.FilterStart = MapInstruction(handler.FilterStart);
             }
 
             targetMethod.Body.ExceptionHandlers.Add(newHandler);

@@ -11,6 +11,6 @@ public class TestClassPlug
     [PlugMember]
     public static void OutputDebugString(object aThis)
     {
-
+        _ = aThis; // Required by the instance plug signature.
     }
 }

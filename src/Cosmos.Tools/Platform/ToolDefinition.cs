@@ -10,9 +10,9 @@ public abstract class ToolDefinition
 
 public class CommandToolDefinition : ToolDefinition
 {
-    public string[]? WindowsCommands { get; init; }
-    public string[]? LinuxCommands { get; init; }
-    public string[]? MacOSCommands { get; init; }
+    public IReadOnlyList<string>? WindowsCommands { get; init; }
+    public IReadOnlyList<string>? LinuxCommands { get; init; }
+    public IReadOnlyList<string>? MacOSCommands { get; init; }
     public string? VersionArg { get; init; } = "--version";
 
     /// <summary>
@@ -26,7 +26,7 @@ public class CommandToolDefinition : ToolDefinition
     /// </summary>
     public string? ManualInstructions { get; init; }
 
-    public string[] GetCommands(OSPlatform platform) => platform switch
+    public IReadOnlyList<string> GetCommands(OSPlatform platform) => platform switch
     {
         OSPlatform.Windows => WindowsCommands ?? [],
         OSPlatform.Linux => LinuxCommands ?? [],

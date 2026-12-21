@@ -52,6 +52,7 @@ public class RunSettings : CommandSettings
 
     [CommandOption("--hostfwd <RULE>")]
     [Description("Forward a host port to the guest, in QEMU's hostfwd form [[tcp|udp]]:[[hostaddr]]:hostport-[[guestaddr]]:guestport. E.g. tcp::2323-:23 reaches the guest's port 23 at localhost:2323. Repeatable. Needs a network card: with --nic omitted, QEMU's default NIC is replaced by a user-mode one of the same model.")]
+    [SuppressMessage("Performance", "CA1819:Properties should not return arrays", Justification = "Spectre.Console.Cli binds a repeatable option to an array.")]
     public string[] HostForwards { get; set; } = [];
 
     [CommandOption("--keyboard <MODEL>")]

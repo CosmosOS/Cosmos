@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 
 namespace Cosmos.TestRunner.Protocol
@@ -310,7 +311,7 @@ namespace Cosmos.TestRunner.Protocol
     public class CoverageDataMessage : ProtocolMessage
     {
         public override byte Command => Ds2Vs.CoverageData;
-        public ushort[] HitMethodIds { get; set; } = [];
+        public IReadOnlyList<ushort> HitMethodIds { get; set; } = [];
 
         public CoverageDataMessage() { }
         public CoverageDataMessage(ushort[] hitMethodIds)
@@ -320,11 +321,11 @@ namespace Cosmos.TestRunner.Protocol
 
         public override byte[] GetPayload()
         {
-            var result = new byte[2 + HitMethodIds.Length * 2];
-            var hitCount = (ushort)HitMethodIds.Length;
+            var result = new byte[2 + HitMethodIds.Count * 2];
+            var hitCount = (ushort)HitMethodIds.Count;
             result[0] = (byte)(hitCount & 0xFF);
             result[1] = (byte)((hitCount >> 8) & 0xFF);
-            for (int i = 0; i < HitMethodIds.Length; i++)
+            for (int i = 0; i < HitMethodIds.Count; i++)
             {
                 result[2 + i * 2] = (byte)(HitMethodIds[i] & 0xFF);
                 result[2 + i * 2 + 1] = (byte)((HitMethodIds[i] >> 8) & 0xFF);

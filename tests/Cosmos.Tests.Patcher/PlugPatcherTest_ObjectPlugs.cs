@@ -9,6 +9,9 @@ namespace Cosmos.Tests.Patcher;
 [Collection("PatcherTests")]
 public class PlugPatcherTest_ObjectPlugs
 {
+    private static string NativeWrapperTypeName =>
+        typeof(NativeWrapperObject).FullName ?? throw new InvalidOperationException("Native wrapper type has no full name.");
+
     private AssemblyDefinition CreateMockAssembly<T>()
     {
         string assemblyPath = typeof(T).Assembly.Location;
@@ -34,7 +37,7 @@ public class PlugPatcherTest_ObjectPlugs
 
         targetAssembly.Save("./", "targetObjectAssembly.dll");
 
-        object result = ExecuteObject(targetAssembly, typeof(NativeWrapperObject).FullName, nameof(NativeWrapperObject.InstanceMethod), 10);
+        object result = ExecuteObject(targetAssembly, NativeWrapperTypeName, nameof(NativeWrapperObject.InstanceMethod), 10);
         Assert.Equal(20, result);
     }
 
@@ -46,14 +49,14 @@ public class PlugPatcherTest_ObjectPlugs
         memoryStream.Seek(0, SeekOrigin.Begin);
 
         Assembly loadedAssembly = Assembly.Load(memoryStream.ToArray());
-        Type? type = loadedAssembly.GetType(typeof(NativeWrapperObject).FullName);
+        Type? type = loadedAssembly.GetType(typeName);
         Assert.NotNull(type);
 
         object? instance = Activator.CreateInstance(type);
         MethodInfo? method = type.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance);
         Assert.NotNull(method);
 
-        return method.Invoke(instance, parameters);
+        return method.Invoke(instance, parameters) ?? throw new InvalidOperationException("Instance method returned null.");
     }
 
     private object ExecutePropertyGet(AssemblyDefinition assemblyDefinition, string typeName, string propertyName)
@@ -67,11 +70,13 @@ public class PlugPatcherTest_ObjectPlugs
         Assert.NotNull(type);
 
         object? instance = Activator.CreateInstance(type);
-        MethodInfo? method = type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance).GetMethod;
+        PropertyInfo? property = type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        Assert.NotNull(property);
+        MethodInfo? method = property.GetMethod;
 
         Assert.NotNull(method);
 
-        return method.Invoke(instance, null);
+        return method.Invoke(instance, null) ?? throw new InvalidOperationException("Property getter returned null.");
     }
 
     [Fact]
@@ -97,7 +102,7 @@ public class PlugPatcherTest_ObjectPlugs
         using StringWriter stringWriter = new();
         Console.SetOut(stringWriter);
 
-        object instance = ExecuteConstructor(targetAssembly, typeof(NativeWrapperObject).FullName);
+        object instance = ExecuteConstructor(targetAssembly, NativeWrapperTypeName);
         Console.SetOut(@out); // Restore the original output
 
         // Assert: Check the standard output for the constructor plug
@@ -124,7 +129,7 @@ public class PlugPatcherTest_ObjectPlugs
                 AssemblyDefinition targetAssembly = CreateMockAssembly<NativeWrapperObject>();
                 AssemblyDefinition plugAssembly = CreateMockAssembly<NativeWrapperObjectImpl>();
 
-                TypeDefinition targetType =
+                TypeDefinition? targetType =
                     targetAssembly.MainModule.Types.FirstOrDefault(t => t.Name == nameof(NativeWrapperObject));
                 Assert.NotNull(targetType);
 
@@ -132,11 +137,11 @@ public class PlugPatcherTest_ObjectPlugs
                 targetAssembly.Save("./", "targetPropertyAssembly.dll");
                 Console.SetOut(output);
                 // Test Get
-                object getResult = ExecutePropertyGet(targetAssembly, typeof(NativeWrapperObject).FullName, nameof(NativeWrapperObject.InstanceProperty));
+                object getResult = ExecutePropertyGet(targetAssembly, NativeWrapperTypeName, nameof(NativeWrapperObject.InstanceProperty));
                 Assert.Equal("Plugged Goodbye World", getResult);
 
                 // Test Get
-                object getResult2 = ExecutePropertyGet(targetAssembly, typeof(NativeWrapperObject).FullName, nameof(NativeWrapperObject.InstanceBackingFieldProperty));
+                object getResult2 = ExecutePropertyGet(targetAssembly, NativeWrapperTypeName, nameof(NativeWrapperObject.InstanceBackingFieldProperty));
                 Assert.Equal("Plugged Backing Field", getResult2);
             }
         }
@@ -157,6 +162,6 @@ public class PlugPatcherTest_ObjectPlugs
         Type? type = loadedAssembly.GetType(typeName);
         Assert.NotNull(type);
 
-        return Activator.CreateInstance(type);
+        return Activator.CreateInstance(type) ?? throw new InvalidOperationException("Constructor returned null.");
     }
 }
