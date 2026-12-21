@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
   <PropertyGroup>
     <OutputType>Library</OutputType>
 
@@ -53,4 +53,9 @@
           FinalOutputPath="$(ProjectDepsFilePath)" />
     </ItemGroup>
   </Target>
+  <PropertyGroup>
+    <!-- Host-side tools must not inherit the kernel architecture. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
 </Project>
