@@ -61,7 +61,7 @@ public sealed class PlugPatcherTest_CrossAssemblyConstants : IDisposable
     [Fact]
     public void Write_WithTheAssemblyDirectoryResolved_KeepsTheConstants()
     {
-        PatcherAssemblyResolver resolver = new();
+        using PatcherAssemblyResolver resolver = new();
         resolver.AddAssemblyDirectory(_consumerPath);
 
         using AssemblyDefinition consumer = PatcherAssemblyLoader.ReadTarget(_consumerPath, resolver, out bool hasSymbols);
@@ -94,7 +94,7 @@ public sealed class PlugPatcherTest_CrossAssemblyConstants : IDisposable
     [Fact]
     public void Resolver_AddsEachDirectoryOnce_AndSkipsMissingOnes()
     {
-        PatcherAssemblyResolver resolver = new();
+        using PatcherAssemblyResolver resolver = new();
         resolver.AddAssemblyDirectory(_consumerPath);
         resolver.AddDirectory(_directory);
         resolver.AddDirectories($"{_directory};{Path.Combine(_directory, "missing")},{_directory}");
@@ -132,7 +132,7 @@ public sealed class PlugPatcherTest_CrossAssemblyConstants : IDisposable
 
         // The consumer's own write needs the enum too, so it is built with a
         // resolver that knows the directory the enum was just written to.
-        PatcherAssemblyResolver resolver = new();
+        using PatcherAssemblyResolver resolver = new();
         resolver.AddDirectory(directory);
         ModuleParameters parameters = new() { Kind = ModuleKind.Dll, AssemblyResolver = resolver };
         using (AssemblyDefinition consumer = AssemblyDefinition.CreateAssembly(
