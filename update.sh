@@ -359,8 +359,44 @@ def commit_gen3(message=None):
         log(f"Pushed current branch '{branch}' to origin.", 'PASS')
     if message is not None and (not message.strip() or '\n' in message or '\r' in message):
         raise ValueError('Supply a non-empty, single-line commit subject.')
-    if git('diff','--cached','--name-only'):
-        raise ValueError('Existing staged changes detected. Review or unstage them before running the updater commit.')
+    scope = ['src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE']
+    exclude = [':(exclude,glob)**/'+pattern for pattern in ('bin/**','obj/**','artifacts/**','Logs/**','output-*/**','*.iso','*.nupkg','*.binlog','*.log','*.zip','*.bak','*.img','*.dll','*.exe','global.json','.env*')]
+    def validate_staged_scope():
+        # Compare Git's own pathspec-filtered name list. Disable rename detection
+        # so both sides of a rename must be within the allowed scope.
+        all_names = set(git('diff','--cached','--name-only','--no-renames').splitlines())
+        allowed = set(git('diff','--cached','--name-only','--no-renames','--',*scope,*exclude).splitlines())
+        blocked = sorted(all_names - allowed)
+        if blocked:
+            log('Staged files outside the maintained scope or matching exclusions:', 'WARN')
+            for name in blocked: log(name)
+            raise ValueError('Protected staged files require manual review. Nothing was unstaged or committed. Run git restore --staged -- <file> for files you wish to exclude.')
+        return all_names
+    pending = validate_staged_scope()
+    if pending:
+        log('Existing staged changes detected. Review before approving:', 'WARN')
+        for line in git('diff','--cached','--name-status','--no-renames').splitlines(): log(line)
+        for line in git('diff','--cached','--stat').splitlines(): log(line)
+        unstaged = git('diff','--name-status','--no-renames','--',*scope,*exclude)
+        if unstaged:
+            log('Maintained working-tree changes not yet staged:', 'WARN')
+            for line in unstaged.splitlines(): log(line)
+        untracked = git('ls-files','--others','--exclude-standard','--',*scope,*exclude)
+        if untracked:
+            log('New maintained files to be staged:', 'WARN')
+            for line in untracked.splitlines(): log(line)
+        log('Approval stages current maintained files, including any newer edits to staged paths, then commits and pushes. Excluded local files remain untouched.', 'WARN')
+        log('Proceed? Type Y to approve; any other answer cancels.')
+        try:
+            # The Python payload uses stdin for its source. Read the real
+            # terminal separately, and never default to yes.
+            with open('/dev/tty','r',encoding='utf-8') as terminal:
+                answer = terminal.readline().strip()
+        except OSError:
+            raise ValueError('No interactive terminal available. Existing staging retained; review and unstage manually or rerun in a terminal.')
+        if answer.lower() != 'y':
+            raise ValueError('Commit cancelled. Existing staged changes retained.')
+        log('Existing staging approved for refresh and commit.', 'PASS')
     fetch_remote()
     # Append only the required rules, leaving existing repository rules intact.
     attributes = root/'.gitattributes'
@@ -369,14 +405,12 @@ def commit_gen3(message=None):
     rules = b'*.sh text eol=lf\n*.bat text eol=crlf\n*.cmd text eol=crlf\n'
     if not raw.replace(b'\r\n',b'\n').endswith(rules):
         attributes.write_bytes(raw + (b'\n' if raw and not raw.endswith(b'\n') else b'') + rules)
-    scope = ['src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE']
-    exclude = [':(exclude,glob)**/'+pattern for pattern in ('bin/**','obj/**','artifacts/**','Logs/**','output-*/**','*.iso','*.nupkg','*.binlog','*.log','*.zip','*.bak','*.img','*.dll','*.exe','global.json','.env*')]
     paths = [name for name in scope if (root/name).exists() or git('ls-files','--',name)]
     if paths: git('add','-A','--',*paths,*exclude)
     for script in ('update.bat','update.sh'):
         if (root/script).is_file(): git('add','-f','--',script)
     if (root/'update.sh').is_file(): git('update-index','--chmod=+x','update.sh')
-    names = git('diff','--cached','--name-only').splitlines()
+    names = sorted(validate_staged_scope())
     if not names:
         log('No maintained changes to commit; checking remote publication.', 'WARN'); push_current_branch(); return
     status = git('diff','--cached','--name-status','--no-renames')

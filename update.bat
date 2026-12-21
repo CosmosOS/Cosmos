@@ -353,8 +353,45 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
         Write-UpdateLog "Pushed current branch '$branch' to origin." PASS
     }
     if ($message -and ($message -match '[\r\n]' -or -not $message.Trim())) { throw 'Supply a non-empty, single-line commit subject.' }
-    $pending = @(Git-Checked @('diff','--cached','--name-only'))
-    if ($pending.Count) { throw 'Existing staged changes detected. Review or unstage them before running the updater commit.' }
+    $scope = @('src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE')
+    $exclude = @(':(exclude,glob)**/bin/**',':(exclude,glob)**/obj/**',':(exclude,glob)**/artifacts/**',':(exclude,glob)**/Logs/**',':(exclude,glob)**/output-*/**',':(exclude,glob)**/*.iso',':(exclude,glob)**/*.nupkg',':(exclude,glob)**/*.binlog',':(exclude,glob)**/*.log',':(exclude,glob)**/*.zip',':(exclude,glob)**/*.bak',':(exclude,glob)**/*.img',':(exclude,glob)**/*.dll',':(exclude,glob)**/*.exe',':(exclude,glob)**/global.json',':(exclude,glob)**/.env*')
+    function Get-ApprovedScopeNames {
+        # Git applies the same pathspec and exclusions used by staging.
+        # Check both sides of a rename independently.
+        $allNames = @(Git-Checked @('diff','--cached','--name-only','--no-renames'))
+        $allowed = @(Git-Checked (@('diff','--cached','--name-only','--no-renames','--') + $scope + $exclude))
+        $blocked = @($allNames | Where-Object { $_ -cnotin $allowed })
+        if ($blocked.Count) {
+            Write-UpdateLog 'Staged files outside the maintained scope or matching exclusions:' WARN
+            $blocked | ForEach-Object { Write-UpdateLog $_ }
+            throw 'Protected staged files require manual review. Nothing was unstaged or committed. Run git restore --staged -- <file> for files you wish to exclude.'
+        }
+        return $allNames
+    }
+    $pending = @(Get-ApprovedScopeNames)
+    if ($pending.Count) {
+        Write-UpdateLog 'Existing staged changes detected. Review before approving:' WARN
+        Git-Checked @('diff','--cached','--name-status','--no-renames') | ForEach-Object { Write-UpdateLog $_ }
+        Git-Checked @('diff','--cached','--stat') | ForEach-Object { Write-UpdateLog $_ }
+        $unstaged = @(Git-Checked (@('diff','--name-status','--no-renames','--') + $scope + $exclude))
+        if ($unstaged.Count) {
+            Write-UpdateLog 'Maintained working-tree changes not yet staged:' WARN
+            $unstaged | ForEach-Object { Write-UpdateLog $_ }
+        }
+        $untracked = @(Git-Checked (@('ls-files','--others','--exclude-standard','--') + $scope + $exclude))
+        if ($untracked.Count) {
+            Write-UpdateLog 'New maintained files to be staged:' WARN
+            $untracked | ForEach-Object { Write-UpdateLog $_ }
+        }
+        Write-UpdateLog 'Approval stages current maintained files, including any newer edits to staged paths, then commits and pushes. Excluded local files remain untouched.' WARN
+        Write-UpdateLog 'Proceed? Type Y to approve; any other answer cancels.'
+        if ([Console]::IsInputRedirected) { throw 'No interactive terminal available. Existing staging retained; review and unstage manually or rerun in a terminal.' }
+        # Console input works without PowerShell Read-Host, even when the
+        # batch launcher uses -NonInteractive.
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer -or $answer.Trim() -ine 'y') { throw 'Commit cancelled. Existing staged changes retained.' }
+        Write-UpdateLog 'Existing staging approved for refresh and commit.' PASS
+    }
     $null = Get-RemoteCommit
     $attributes = Join-Path $root '.gitattributes'
     $raw = [byte[]]@()
@@ -369,15 +406,13 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
         $prefix = if ($raw.Length -and $raw[$raw.Length-1] -ne 10) { "`n" } else { '' }
         [IO.File]::WriteAllBytes($attributes,[byte[]]($raw + [Text.Encoding]::UTF8.GetBytes($prefix + $rules)))
     }
-    $scope = @('src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE')
-    $exclude = @(':(exclude,glob)**/bin/**',':(exclude,glob)**/obj/**',':(exclude,glob)**/artifacts/**',':(exclude,glob)**/Logs/**',':(exclude,glob)**/output-*/**',':(exclude,glob)**/*.iso',':(exclude,glob)**/*.nupkg',':(exclude,glob)**/*.binlog',':(exclude,glob)**/*.log',':(exclude,glob)**/*.zip',':(exclude,glob)**/*.bak',':(exclude,glob)**/*.img',':(exclude,glob)**/*.dll',':(exclude,glob)**/*.exe',':(exclude,glob)**/global.json',':(exclude,glob)**/.env*')
     $paths = @($scope | Where-Object { (Test-Path -LiteralPath (Join-Path $root $_)) -or @(Git-Checked @('ls-files','--',$_)).Count })
     if ($paths.Count) { Git-Checked (@('add','-A','--') + $paths + $exclude) | Out-Null }
     foreach ($script in @('update.bat','update.sh')) {
         if (Test-Path -LiteralPath (Join-Path $root $script) -PathType Leaf) { Git-Checked @('add','-f','--',$script) | Out-Null }
     }
     if (Test-Path -LiteralPath (Join-Path $root 'update.sh') -PathType Leaf) { Git-Checked @('update-index','--chmod=+x','update.sh') | Out-Null }
-    $names = @(Git-Checked @('diff','--cached','--name-only'))
+    $names = @(Get-ApprovedScopeNames)
     if (-not $names.Count) { Write-UpdateLog 'No maintained changes to commit; checking remote publication.' WARN; Push-CurrentBranch; return }
     $status = @(Git-Checked @('diff','--cached','--name-status','--no-renames'))
     $stat = @(Git-Checked @('diff','--cached','--stat'))
