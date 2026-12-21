@@ -5,53 +5,101 @@ on:
   push:
     branches-ignore: [ gen3 ]
 
+permissions:
+  contents: read
+
 jobs:
-  test-matrix:
+  host-checks:
+    name: Host build and tests - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        dotnet-version: ['10.0.x', '11.0.x']
-
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-24.04, windows-latest, macos-latest]
 
     steps:
+      - name: Enable long paths on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --system core.longpaths true
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Setup .NET ${{ matrix.dotnet-version }}
+      # global.json selects SDK 11; host tools and unit tests target net10.0.
+      # Installing both SDKs also supplies the native .NET 10 test runtime.
+      - name: Setup .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: ${{ matrix.dotnet-version }}
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm xorriso qemu-system-x86 qemu-system-arm make
+      - name: Clear NuGet cache
+        run: dotnet nuget locals all --clear
 
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: |
-          brew install sdl3 xorriso qemu llvm
-          dotnet tool install -g Cosmos.Tools
-          cosmos install
-          codesign --force --deep --sign - ~/.cosmos/tools/qemu/qemu-system-aarch64.real || true
-          codesign --force --deep --sign - ~/.cosmos/tools/qemu/qemu-system-x86_64.real || true
+      - name: Bootstrap local packages and tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.devcontainer/postCreateCommand.ps1
 
-      - name: Bootstrap local NuGet packages and tools
+      - name: Bootstrap local packages and tools (Linux/macOS)
+        if: runner.os != 'Windows'
         shell: bash
-        run: ./devcontainer/postCreateCommand.sh || make setup
+        run: ./.devcontainer/postCreateCommand.sh
 
-      - name: Run host-side .NET unit tests
-        run: |
-          dotnet test tests/Cosmos.Tests.Patcher --configuration Release
-          dotnet test tests/Cosmos.Kernel.Tests.System --configuration Release
+      - name: Install build tools non-interactively
+        run: cosmos install --tools --auto
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Run QEMU kernel integration tests
-        shell: bash
-        run: |
-          make test KERNEL=Memory
-          make test KERNEL=Memory ARCH=arm64
+      - name: Verify build tools
+        run: cosmos check
+
+      - name: Run host-side patcher unit tests
+        run: dotnet test tests/Cosmos.Tests.Patcher/Cosmos.Tests.Patcher.csproj --configuration Release
+
+      - name: Run host-side kernel system unit tests
+        run: dotnet test tests/Cosmos.Kernel.Tests.System/Cosmos.Kernel.Tests.System.csproj --configuration Release
+
+      # Validate ISO generation on all three hosts for both guest architectures.
+      # The example targets net11.0; the Memory suite below exercises both TFMs.
+      - name: Build x64 C# kernel ISO
+        run: dotnet publish -c Debug -r linux-x64 -p:DefineConstants=ARCH_X64 -p:CosmosArch=x64 ./examples/CSharpKernel/CSharpKernel.csproj -o ./output-x64/CSharpKernel
+
+      - name: Build ARM64 C# kernel ISO
+        run: dotnet publish -c Debug -r linux-arm64 -p:DefineConstants=ARCH_ARM64 -p:CosmosArch=arm64 ./examples/CSharpKernel/CSharpKernel.csproj -o ./output-arm64/CSharpKernel
+
+      - name: Upload x64 kernel ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrossPlatform-CSharpKernel-${{ matrix.os }}-x64
+          path: ./output-x64/CSharpKernel/CSharpKernel.iso
+          if-no-files-found: error
+
+      - name: Upload ARM64 kernel ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrossPlatform-CSharpKernel-${{ matrix.os }}-arm64
+          path: ./output-arm64/CSharpKernel/CSharpKernel.iso
+          if-no-files-found: error
+
+  # Reuse Gen3's standard Linux QEMU workflow, including upstream tools,
+  # package artifacts, explicit guest frameworks and separate guest arches.
+  setup:
+    uses: ./.github/workflows/kernel-setup.yml
+
+  memory-tests:
+    needs: setup
+    uses: ./.github/workflows/kernel-test-run.yml
+    with:
+      suite_name: Memory
+      suite_id: memory
+      kernel_path: tests/Kernels/Cosmos.Kernel.Tests.Memory
+      timeout_x64: 120
+      timeout_arm64: 180
+      step_timeout_minutes: 10
+      frameworks: '["net10.0", "net11.0"]'
