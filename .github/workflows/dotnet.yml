@@ -248,7 +248,7 @@ jobs:
           mkdir -p "$TOOLS_DIR"
           echo "Downloading tools from release: tools-latest"
           for asset in llvm-tools xorriso qemu; do
-            gh release download tools-latest --pattern "${asset}-*-linux-x64.tar.gz" --dir /tmp/cosmos-tools
+            gh release download tools-latest --repo CosmosOS/Cosmos --pattern "${asset}-*-linux-x64.tar.gz" --dir /tmp/cosmos-tools
             tar xzf /tmp/cosmos-tools/${asset}-*-linux-x64.tar.gz -C "$TOOLS_DIR"
           done
 
@@ -324,7 +324,7 @@ jobs:
           mkdir -p "$TOOLS_DIR"
           echo "Downloading tools from release: tools-latest"
           for asset in llvm-tools xorriso qemu; do
-            gh release download tools-latest --pattern "${asset}-*-linux-x64.tar.gz" --dir /tmp/cosmos-tools
+            gh release download tools-latest --repo CosmosOS/Cosmos --pattern "${asset}-*-linux-x64.tar.gz" --dir /tmp/cosmos-tools
             tar xzf /tmp/cosmos-tools/${asset}-*-linux-x64.tar.gz -C "$TOOLS_DIR"
           done
 
