@@ -277,25 +277,99 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
 
 # Commit maintained source and documentation, never build outputs or local SDK pins.
 function Invoke-Gen3Commit([string]$root, [string]$message) {
+    $gitOptions = @('-c','core.autocrlf=false','-c','rebase.updateRefs=false','-c','rebase.autoStash=false')
     function Git-Checked([string[]]$arguments) {
-        $result = & git -C $root @arguments
+        $result = & git -C $root @gitOptions @arguments
         if ($LASTEXITCODE -ne 0) { throw "git $($arguments[0]) failed ($LASTEXITCODE). Inspect git status before retrying." }
         return $result
     }
+    function Git-Code([string[]]$arguments) {
+        & git -C $root @gitOptions @arguments | Out-Host
+        return $LASTEXITCODE
+    }
+    function Test-Ancestor([string]$older,[string]$newer) {
+        $code = Git-Code @('merge-base','--is-ancestor',$older,$newer)
+        if ($code -notin 0,1) { throw 'Cannot compare local and remote Git history.' }
+        return ($code -eq 0)
+    }
     $top = Git-Checked @('rev-parse','--show-toplevel')
     if ([IO.Path]::GetFullPath($top) -ine [IO.Path]::GetFullPath($root)) { throw 'Run commit from the repository root.' }
+    foreach ($operation in @('rebase-merge','rebase-apply','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','sequencer','BISECT_START')) {
+        $location = Git-Checked @('rev-parse','--git-path',$operation)
+        if (-not [IO.Path]::IsPathRooted($location)) { $location = Join-Path $root $location }
+        if (Test-Path -LiteralPath $location) { throw "Git operation already in progress ($operation); finish or abort it before committing." }
+    }
     $branch = Git-Checked @('symbolic-ref','--short','HEAD')
     $remote = Git-Checked @('remote','get-url','--push','origin')
+    function Get-RemoteCommit {
+        $ref = "refs/heads/$branch"
+        Write-UpdateLog "Checking remote branch '$branch'..."
+        $code = Git-Code @('ls-remote','--exit-code','--heads','origin',$ref)
+        if ($code -eq 2) {
+            Write-UpdateLog 'Remote branch does not yet exist; a normal push will create it.' WARN
+            return $null
+        }
+        if ($code -ne 0) { throw 'Cannot query origin; no further commit or rebase attempted.' }
+        Git-Checked @('fetch','--no-tags','origin',$ref) | Out-Null
+        return (Git-Checked @('rev-parse','--verify','FETCH_HEAD^{commit}'))
+    }
     function Push-CurrentBranch {
+        $remoteCommit = Get-RemoteCommit
+        if ($remoteCommit -and -not (Test-Ancestor $remoteCommit 'HEAD')) {
+            $before = Git-Checked @('rev-parse','HEAD')
+            if ((Git-Code @('merge-base',$before,$remoteCommit)) -ne 0) { throw 'No common history found; fetch missing history or inspect the branch manually.' }
+            $stash = $null
+            if (@(Git-Checked @('status','--porcelain','--untracked-files=no')).Count) {
+                $old = & git -C $root @gitOptions rev-parse --verify --quiet refs/stash
+                Git-Checked @('stash','push','-m','Gen3 updater: preserve excluded local changes') | Out-Host
+                $stash = Git-Checked @('rev-parse','--verify','refs/stash')
+                if ($stash -eq $old) { throw 'Tracked changes could not be stashed; no rebase attempted.' }
+                Write-UpdateLog "Preserved local settings in stash $stash."
+            }
+            try {
+                if (@(Git-Checked @('status','--porcelain','--untracked-files=no')).Count) { throw 'Tracked changes remain (possibly a dirty submodule); no rebase attempted.' }
+                if (Test-Ancestor $before $remoteCommit) {
+                    Write-UpdateLog 'Fast-forwarding to the remote branch.'
+                    $code = Git-Code @('merge','--ff-only',$remoteCommit)
+                } else {
+                    Write-UpdateLog 'Branches diverged; rebasing local commits on the fetched remote.' WARN
+                    $code = Git-Code @('rebase','--no-autostash','--rebase-merges','--no-fork-point',$remoteCommit)
+                }
+                if ($code -ne 0) { throw 'Git synchronisation stopped. Resolve or abort the operation before retrying.' }
+            } catch {
+                if ($stash) { Write-UpdateLog "Local settings remain safe in stash $stash. Restore after resolving or aborting." WARN }
+                throw
+            }
+            if ($stash) {
+                if ((Git-Code @('stash','apply',$stash)) -ne 0) { throw "Local settings could not be restored cleanly. Stash $stash retained; resolve before pushing." }
+                if ((Git-Checked @('rev-parse','--verify','refs/stash')) -eq $stash) { Git-Checked @('stash','drop','stash@{0}') | Out-Host }
+                else { Write-UpdateLog "Stash stack changed; retained $stash to avoid dropping another entry." WARN }
+                Write-UpdateLog 'Restored local settings.' PASS
+            }
+            Write-UpdateLog 'Git history synchronised.' PASS
+        }
         Write-UpdateLog "Pushing current branch '$branch' to origin..."
-        & git -C $root push --set-upstream origin "HEAD:refs/heads/$branch"
-        if ($LASTEXITCODE -ne 0) { throw 'Git push failed. Local commits are retained; resolve authentication or remote conflicts and rerun commit to retry. No force push was attempted.' }
+        if ((Git-Code @('push','--set-upstream','origin',"HEAD:refs/heads/$branch")) -ne 0) { throw 'Git push failed. Local commits are retained; rerun commit to retry after checking the error. No force push was attempted.' }
         Write-UpdateLog "Pushed current branch '$branch' to origin." PASS
     }
     if ($message -and ($message -match '[\r\n]' -or -not $message.Trim())) { throw 'Supply a non-empty, single-line commit subject.' }
     $pending = @(Git-Checked @('diff','--cached','--name-only'))
     if ($pending.Count) { throw 'Existing staged changes detected. Review or unstage them before running the updater commit.' }
-    $scope = @('src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE')
+    $null = Get-RemoteCommit
+    $attributes = Join-Path $root '.gitattributes'
+    $raw = [byte[]]@()
+    if (Test-Path -LiteralPath $attributes) {
+        $item = Get-Item -LiteralPath $attributes -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing to modify linked .gitattributes' }
+        $raw = [IO.File]::ReadAllBytes($attributes)
+    }
+    $rules = "*.sh text eol=lf`n*.bat text eol=crlf`n*.cmd text eol=crlf`n"
+    $normalized = [Text.Encoding]::UTF8.GetString($raw).Replace("`r`n","`n")
+    if (-not $normalized.EndsWith($rules)) {
+        $prefix = if ($raw.Length -and $raw[$raw.Length-1] -ne 10) { "`n" } else { '' }
+        [IO.File]::WriteAllBytes($attributes,[byte[]]($raw + [Text.Encoding]::UTF8.GetBytes($prefix + $rules)))
+    }
+    $scope = @('src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE')
     $exclude = @(':(exclude,glob)**/bin/**',':(exclude,glob)**/obj/**',':(exclude,glob)**/artifacts/**',':(exclude,glob)**/Logs/**',':(exclude,glob)**/output-*/**',':(exclude,glob)**/*.iso',':(exclude,glob)**/*.nupkg',':(exclude,glob)**/*.binlog',':(exclude,glob)**/*.log',':(exclude,glob)**/*.zip',':(exclude,glob)**/*.bak',':(exclude,glob)**/*.img',':(exclude,glob)**/*.dll',':(exclude,glob)**/*.exe',':(exclude,glob)**/global.json',':(exclude,glob)**/.env*')
     $paths = @($scope | Where-Object { (Test-Path -LiteralPath (Join-Path $root $_)) -or @(Git-Checked @('ls-files','--',$_)).Count })
     if ($paths.Count) { Git-Checked (@('add','-A','--') + $paths + $exclude) | Out-Null }
@@ -309,7 +383,7 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
     $stat = @(Git-Checked @('diff','--cached','--stat'))
     if (-not $message) {
         $areas = @($names | ForEach-Object { $parts = $_.Split('/'); if ($parts.Count -gt 1 -and $parts[0] -eq 'src') { $parts[1] } elseif ($parts.Count -gt 1) { $parts[0] } else { $_ } } | Sort-Object -Unique)
-        $message = if (@($names | Where-Object { $_ -in 'update.bat','update.sh' }).Count) { 'Update Gen3 build, run and GitHub release automation' } else { 'Update ' + (($areas | Select-Object -First 3) -join ', ') }
+        $message = if (@($names | Where-Object { $_ -in 'update.bat','update.sh' }).Count) { if ($names -contains '.gitattributes') { 'Improve Gen3 Git synchronisation and cross-platform line endings' } else { 'Update Gen3 build, run and GitHub release automation' } } else { 'Update ' + (($areas | Select-Object -First 3) -join ', ') }
         if ($areas.Count -gt 3) { $message += ' and related files' }
     }
     $dir = Join-Path $root 'docs/release'

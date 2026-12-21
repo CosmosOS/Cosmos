@@ -290,23 +290,86 @@ def action(command):
 def commit_gen3(message=None):
     import datetime, subprocess, uuid
     root = Path.cwd().resolve()
+    git_base = ['git', '-C', str(root), '-c', 'core.autocrlf=false',
+                '-c', 'rebase.updateRefs=false', '-c', 'rebase.autoStash=false']
     def git(*args):
-        return subprocess.check_output(['git', '-C', str(root), *args], text=True, encoding='utf-8', errors='replace').rstrip('\n')
+        return subprocess.check_output([*git_base, *args], text=True, encoding='utf-8', errors='replace').rstrip('\n')
+    def git_code(*args):
+        return subprocess.run([*git_base, *args]).returncode
+    def ancestor(older, newer):
+        code = git_code('merge-base','--is-ancestor',older,newer)
+        if code not in (0,1): raise RuntimeError('Cannot compare local and remote Git history.')
+        return code == 0
     if Path(git('rev-parse','--show-toplevel')).resolve() != root:
         raise ValueError('Run commit from the repository root.')
+    for operation in ('rebase-merge','rebase-apply','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','sequencer','BISECT_START'):
+        location = Path(git('rev-parse','--git-path',operation))
+        if (root/location).exists():
+            raise RuntimeError(f'Git operation already in progress ({operation}); finish or abort it before committing.')
     branch = git('symbolic-ref','--short','HEAD')
     git('remote','get-url','--push','origin')
+    def fetch_remote():
+        ref = f'refs/heads/{branch}'
+        log(f"Checking remote branch '{branch}'...")
+        code = git_code('ls-remote','--exit-code','--heads','origin',ref)
+        if code == 2:
+            log('Remote branch does not yet exist; a normal push will create it.', 'WARN')
+            return None
+        if code: raise RuntimeError('Cannot query origin; no commit or rebase attempted.')
+        git('fetch','--no-tags','origin',ref)
+        return git('rev-parse','--verify','FETCH_HEAD^{commit}')
     def push_current_branch():
+        # Refresh after committing in case origin changed during staging.
+        remote = fetch_remote()
+        if remote and not ancestor(remote,'HEAD'):
+            before = git('rev-parse','HEAD')
+            if git_code('merge-base',before,remote):
+                raise RuntimeError('No common history found; fetch missing history or inspect the branch manually.')
+            stash = None
+            if git('status','--porcelain','--untracked-files=no'):
+                old = subprocess.run([*git_base,'rev-parse','--verify','--quiet','refs/stash'],capture_output=True,text=True).stdout.strip()
+                git('stash','push','-m','Gen3 updater: preserve excluded local changes')
+                stash = git('rev-parse','--verify','refs/stash')
+                if stash == old: raise RuntimeError('Tracked changes could not be stashed; no rebase attempted.')
+                log(f'Preserved local settings in stash {stash[:12]}.')
+            try:
+                if git('status','--porcelain','--untracked-files=no'):
+                    raise RuntimeError('Tracked changes remain (possibly a dirty submodule); no rebase attempted.')
+                if ancestor(before,remote):
+                    log('Fast-forwarding to the remote branch.')
+                    result = git_code('merge','--ff-only',remote)
+                else:
+                    log('Branches diverged; rebasing local commits on the fetched remote.', 'WARN')
+                    result = git_code('rebase','--no-autostash','--rebase-merges','--no-fork-point',remote)
+                if result: raise RuntimeError('Git synchronisation stopped. Resolve or abort the operation before retrying.')
+            except Exception:
+                if stash: log(f'Local settings remain safe in stash {stash}. Restore after resolving or aborting.', 'WARN')
+                raise
+            if stash:
+                if git_code('stash','apply',stash):
+                    raise RuntimeError(f'Local settings could not be restored cleanly. Stash {stash} retained; resolve before pushing.')
+                if git('rev-parse','--verify','refs/stash') == stash: git('stash','drop','stash@{0}')
+                else: log(f'Stash stack changed; retained {stash} to avoid dropping another entry.', 'WARN')
+                log('Restored local settings.', 'PASS')
+            log('Git history synchronised.', 'PASS')
         log(f"Pushing current branch '{branch}' to origin...")
-        result = subprocess.run(['git','-C',str(root),'push','--set-upstream','origin',f'HEAD:refs/heads/{branch}'])
-        if result.returncode:
-            raise ValueError('Git push failed. Local commits are retained; resolve authentication or remote conflicts and rerun commit to retry. No force push was attempted.')
+        result = git_code('push','--set-upstream','origin',f'HEAD:refs/heads/{branch}')
+        if result:
+            raise ValueError('Git push failed. Local commits are retained; rerun commit to retry after checking the error. No force push was attempted.')
         log(f"Pushed current branch '{branch}' to origin.", 'PASS')
     if message is not None and (not message.strip() or '\n' in message or '\r' in message):
         raise ValueError('Supply a non-empty, single-line commit subject.')
     if git('diff','--cached','--name-only'):
         raise ValueError('Existing staged changes detected. Review or unstage them before running the updater commit.')
-    scope = ['src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE']
+    fetch_remote()
+    # Append only the required rules, leaving existing repository rules intact.
+    attributes = root/'.gitattributes'
+    if attributes.is_symlink(): raise RuntimeError('Refusing to modify symlink .gitattributes')
+    raw = attributes.read_bytes() if attributes.exists() else b''
+    rules = b'*.sh text eol=lf\n*.bat text eol=crlf\n*.cmd text eol=crlf\n'
+    if not raw.replace(b'\r\n',b'\n').endswith(rules):
+        attributes.write_bytes(raw + (b'\n' if raw and not raw.endswith(b'\n') else b'') + rules)
+    scope = ['src','examples','tests','docs','.devcontainer','.github','setup','update.bat','update.sh','Directory.Build.props','Directory.Build.targets','Directory.Packages.props','HostTaskArchitecture.targets','NuGet.Config','cosmos.slnx','Makefile','.gitignore','.gitattributes','.gitmodules','.editorconfig','README.md','CONTRIBUTING.md','LICENSE']
     exclude = [':(exclude,glob)**/'+pattern for pattern in ('bin/**','obj/**','artifacts/**','Logs/**','output-*/**','*.iso','*.nupkg','*.binlog','*.log','*.zip','*.bak','*.img','*.dll','*.exe','global.json','.env*')]
     paths = [name for name in scope if (root/name).exists() or git('ls-files','--',name)]
     if paths: git('add','-A','--',*paths,*exclude)
@@ -320,7 +383,7 @@ def commit_gen3(message=None):
     summary = git('diff','--cached','--stat')
     if message is None:
         areas = sorted({name.split('/')[1] if name.startswith('src/') else name.split('/')[0] for name in names})
-        message = 'Update Gen3 build, run and GitHub release automation' if set(names)&{'update.bat','update.sh'} else 'Update '+', '.join(areas[:3])
+        message = ('Improve Gen3 Git synchronisation and cross-platform line endings' if '.gitattributes' in names and set(names)&{'update.bat','update.sh'} else 'Update Gen3 build, run and GitHub release automation') if set(names)&{'update.bat','update.sh'} else 'Update '+', '.join(areas[:3])
         if len(areas)>3: message += ' and related files'
     now = datetime.datetime.now(datetime.timezone.utc)
     relative = Path('docs/release') / (now.strftime('%Y%m%d-%H%M%S-%f')+'-'+uuid.uuid4().hex[:8]+'.md')
