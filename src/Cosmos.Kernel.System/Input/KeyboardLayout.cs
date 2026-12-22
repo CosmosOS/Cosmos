@@ -1,4 +1,4 @@
-﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 // Ported from Cosmos.System2/Keyboard/ScanMapBase.cs
 
 namespace Cosmos.Kernel.System.Input;
@@ -9,7 +9,7 @@ namespace Cosmos.Kernel.System.Input;
 public abstract class KeyboardLayout
 {
     /// <summary>Mappings a layout is expected to declare, reserved up front.</summary>
-    private const int InitialKeyCapacity = 105;
+    private const int InitialKeyCapacity = 106;
 
     /// <summary>
     /// Scan code the keyboard devices report for the right Alt key. A layout
@@ -20,6 +20,13 @@ public abstract class KeyboardLayout
     /// no key.
     /// </summary>
     internal const byte RightAltScanCode = 0x60;
+
+    /// <summary>
+    /// Virtual scan code for the numpad divide key (<see cref="Key.NumDivide"/>),
+    /// folded from extended scan code <c>E0 35</c> so it does not collide with
+    /// the main layout's <c>0x35</c> key mapping.
+    /// </summary>
+    internal const byte NumDivideScanCode = 0x61;
 
     private bool _keysInitialized;
 
@@ -137,7 +144,7 @@ public abstract class KeyboardLayout
                 }
 
                 keyEvent.KeyChar = key;
-                keyEvent.Key = numLock ? map.NumLockKey : map.Key;
+                keyEvent.Key = scan == NumDivideScanCode ? map.Key : (numLock ? map.NumLockKey : map.Key);
                 break;
             }
         }

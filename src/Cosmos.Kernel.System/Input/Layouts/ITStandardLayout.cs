@@ -88,6 +88,7 @@ public sealed class ITStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x38, Key.LAlt));
         /* Right Alt: the third-level modifier on this layout */
         Keys.Add(new KeyMapping(RightAltScanCode, Key.AltGr));
+        Keys.Add(new KeyMapping(NumDivideScanCode, '/', '/', '/', '/', '/', '/', Key.NumDivide));
         /* Space */
         Keys.Add(new KeyMapping(0x39, ' ', Key.Spacebar));
         /* Caps */
