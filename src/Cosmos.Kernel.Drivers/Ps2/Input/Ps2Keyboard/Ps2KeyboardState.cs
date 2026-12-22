@@ -162,7 +162,6 @@ internal sealed class Ps2KeyboardState : IKeyboard
         _extendedPending = false;
         bool released = (value & ReleaseBit) != 0;
         byte scanCode = (byte)(value & ~ReleaseBit);
-        
         if (extended)
         {
             scanCode = scanCode switch

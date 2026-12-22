@@ -144,9 +144,16 @@ public abstract class KeyboardLayout
                 }
 
                 keyEvent.KeyChar = key;
-                keyEvent.Key = scan == NumDivideScanCode ? map.Key : (numLock ? map.NumLockKey : map.Key);
+                keyEvent.Key = numLock ? map.NumLockKey : map.Key;
                 break;
             }
+        }
+
+        if (!found && scan == NumDivideScanCode)
+        {
+            keyEvent.KeyChar = '/';
+            keyEvent.Key = Key.NumDivide;
+            return keyEvent;
         }
 
         return found ? keyEvent : null;
