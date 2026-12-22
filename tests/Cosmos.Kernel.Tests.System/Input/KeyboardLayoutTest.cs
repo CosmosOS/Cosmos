@@ -56,6 +56,22 @@ public class KeyboardLayoutTest
             Assert.That(result.KeyChar, Is.EqualTo('/'));
         }
 
+        // The shipped layouts list the key with no Control column, so it
+        // types nothing while Control is held, AltGr included (it converts
+        // as Control and Alt). A layout with no entry must behave the same.
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void WhenNumDivideIsNotMapped_AndControlIsHeld_ResultIsNoCharacter(bool shift, bool alt)
+        {
+            KeyEvent? result = new LegacyLayout().ConvertScanCode(KeypadDivide, ctrl: true, shift, alt, numLock: false, capsLock: false);
+
+            Assert.That(result, Is.Not.Null);
+            Assert.That(result!.Key, Is.EqualTo(Key.NumDivide));
+            Assert.That(result.KeyChar, Is.EqualTo('\0'));
+        }
+
         [Test]
         public void WhenNumDivideIsMapped_UsesMappingWithoutNumLock()
         {

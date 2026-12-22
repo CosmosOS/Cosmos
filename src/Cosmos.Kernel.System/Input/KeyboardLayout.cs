@@ -71,7 +71,9 @@ public abstract class KeyboardLayout
     /// <param name="numLock">Whether num-lock is active.</param>
     /// <param name="capsLock">Whether caps-lock is active.</param>
     /// <returns>The translated <see cref="KeyEvent"/>, an empty one for scan code 0,
-    /// or <see langword="null"/> when no mapping matches the scan code.</returns>
+    /// or <see langword="null"/> when no mapping matches the scan code. The keypad
+    /// divide (<see cref="NumDivideScanCode"/>) is the exception: a layout that lists
+    /// nothing for it gets <see cref="Key.NumDivide"/> and a slash.</returns>
     internal KeyEvent? ConvertScanCode(byte scanKey, bool ctrl, bool shift, bool alt, bool numLock, bool capsLock)
     {
         EnsureKeysInitialized();
@@ -149,9 +151,12 @@ public abstract class KeyboardLayout
             }
         }
 
+        // A layout with no entry for the keypad divide gets what the shipped
+        // layouts list for it: a slash, and no character while Control is
+        // held, so the key reads the same whoever wrote the layout.
         if (!found && scan == NumDivideScanCode)
         {
-            keyEvent.KeyChar = '/';
+            keyEvent.KeyChar = ctrl ? '\0' : '/';
             keyEvent.Key = Key.NumDivide;
             return keyEvent;
         }
