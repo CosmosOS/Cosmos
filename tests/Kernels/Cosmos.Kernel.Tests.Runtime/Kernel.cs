@@ -40,7 +40,7 @@
 //
 // Summary:
 //   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   110 tests written in this file, covering 98 distinct endpoints (78%)
+//   113 tests written in this file, covering 98 distinct endpoints (78%)
 //    27 implemented endpoints are intentionally NOT directly tested (notes below)
 //    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
 //
@@ -167,7 +167,7 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   2   │  33  │ 100  │
+// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   5   │  33  │ 100  │
 // │ RhNewInterfaceDispatchCell (.NET 10)              │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpDispatchResolve (.NET 11)                      │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpRegisterDispatchCache (.NET 11)                │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
@@ -304,7 +304,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 110);
+        TR.Start("Runtime Tests", expectedTests: 113);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -522,6 +522,9 @@ public unsafe class Kernel : Sys.Kernel
         // ==================== Interface Dispatch Stubs ====================
         // -- RhpCidResolve --
         TR.Run("RhpCidResolve_CachedTarget_ServesNextCall", Test_RhpCidResolve_CachedTarget_ServesNextCall);
+        TR.Run("RhpCidResolve_EntryBeingWritten_ResolvesAgain", Test_RhpCidResolve_EntryBeingWritten_ResolvesAgain);
+        TR.Run("RhpCidResolve_EntryOfAnotherCell_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherCell_ResolvesAgain);
+        TR.Run("RhpCidResolve_EntryOfAnotherType_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherType_ResolvesAgain);
         TR.Run("RhpCidResolve_ManyTypes_SpreadOverCache", Test_RhpCidResolve_ManyTypes_SpreadOverCache);
 
         TR.Finish();
@@ -1719,6 +1722,12 @@ public unsafe class Kernel : Sys.Kernel
     /// <summary>What <see cref="DispatchDecoy"/> returns, which no probe does.</summary>
     private const int DispatchDecoyValue = 0x0DEC0;
 
+    /// <summary>
+    /// Flipped in the address of a dispatch cell or of a type, it gives an address that is
+    /// neither that cell's nor that type's.
+    /// </summary>
+    private const nuint DispatchOtherAddressBit = 0x10;
+
     // -- RhpCidResolve --
     private static void Test_RhpCidResolve_CachedTarget_ServesNextCall()
     {
@@ -1759,6 +1768,26 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(cached, "RhpCidResolve must cache the call it resolved");
         Assert.Equal(DispatchDecoyValue, fromDecoy, "the stub must take the next call's target from the cache entry");
         Assert.Equal(1, restored, "the entry's own target serves the call again");
+    }
+
+    private static void Test_RhpCidResolve_EntryBeingWritten_ResolvesAgain()
+    {
+        // Remember leaves an entry's sequence odd while it writes it: the entry's words may then
+        // belong to two calls, so the stub has the call resolved.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.BeingWritten, "an entry being written must not serve the call");
+    }
+
+    private static void Test_RhpCidResolve_EntryOfAnotherCell_ResolvesAgain()
+    {
+        // Two call sites can hash to one entry: the stub compares the entry's cell with its own.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.AnotherCell, "the entry of another call site must not serve the call");
+    }
+
+    private static void Test_RhpCidResolve_EntryOfAnotherType_ResolvesAgain()
+    {
+        // So can two types called through one site: the stub compares the entry's type with the
+        // object's.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.AnotherType, "the entry of another type must not serve the call");
     }
 
     private static void Test_RhpCidResolve_ManyTypes_SpreadOverCache()
@@ -1872,12 +1901,94 @@ public unsafe class Kernel : Sys.Kernel
     }
 
     /// <summary>
+    /// Puts the decoy in the entry of the second probe's call and makes the entry one the stub
+    /// must refuse, then calls again: the probe's own index says the stub had the call resolved,
+    /// the decoy's value that it took the target from the entry.
+    /// </summary>
+    private static void AssertChangedEntryResolvesAgain(DispatchEntryChange change, string refusal)
+    {
+        IDispatchProbe[] probes = CreateDispatchProbes();
+
+        // The dispatch cell of .NET 11 keeps the first type it resolves for, so the entry is the
+        // one of the second type.
+        CallDispatchProbe(probes[0]);
+        int resolved = 0;
+        int restored = 0;
+        bool cached;
+
+        // Interrupts stay off from the call that fills the entry to the last read of it, so no
+        // handler's call can take the entry meanwhile.
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            CallDispatchProbe(probes[1]);
+            DispatchCacheEntry* entry = FindDispatchCacheEntry(probes[1]);
+            cached = entry != null;
+            if (cached)
+            {
+                nuint cell = entry->Cell;
+                MethodTable* type = entry->Type;
+                nuint target = entry->Target;
+                delegate*<object, int> decoy = &DispatchDecoy;
+
+                // Written the way Remember writes an entry, the sequence odd meanwhile, and left
+                // odd for the entry being written.
+                entry->Sequence++;
+                entry->Target = (nuint)decoy;
+                if (change == DispatchEntryChange.AnotherCell)
+                {
+                    entry->Cell = cell ^ DispatchOtherAddressBit;
+                }
+                else if (change == DispatchEntryChange.AnotherType)
+                {
+                    entry->Type = (MethodTable*)((nuint)type ^ DispatchOtherAddressBit);
+                }
+
+                if (change != DispatchEntryChange.BeingWritten)
+                {
+                    entry->Sequence++;
+                }
+
+                resolved = CallDispatchProbe(probes[1]);
+
+                // The call resolved wrote the entry again, unless its sequence was odd. Either
+                // way the entry goes back to what it held.
+                entry->Sequence |= 1;
+                entry->Cell = cell;
+                entry->Type = type;
+                entry->Target = target;
+                entry->Sequence++;
+                restored = CallDispatchProbe(probes[1]);
+            }
+        }
+
+        Assert.True(cached, "RhpCidResolve must cache the call it resolved");
+        Assert.Equal(1, resolved, refusal);
+        Assert.Equal(1, restored, "the call returns the probe's index once the entry is put back");
+    }
+
+    /// <summary>
     /// Stands in for a probe's <see cref="IDispatchProbe.Index"/> as a cache entry's target: it
     /// takes the object alone, as the method does, and returns a value no probe has.
     /// </summary>
     private static int DispatchDecoy(object probe)
     {
         return probe is null ? 0 : DispatchDecoyValue;
+    }
+
+    /// <summary>
+    /// What <see cref="AssertChangedEntryResolvesAgain"/> does to a cache entry before its
+    /// second call.
+    /// </summary>
+    private enum DispatchEntryChange
+    {
+        /// <summary>Leaves the sequence odd, as it is while Remember writes the entry.</summary>
+        BeingWritten,
+
+        /// <summary>Gives the entry the address of another dispatch cell.</summary>
+        AnotherCell,
+
+        /// <summary>Gives the entry the address of another type.</summary>
+        AnotherType,
     }
 
     private interface IDispatchProbe
