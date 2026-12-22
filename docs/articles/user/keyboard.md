@@ -176,6 +176,8 @@ The switch is visible immediately: below, the same six physical keys are typed t
 
 `KeyboardManager.GetLayout()` returns the active layout, and a custom layout is a class deriving from `KeyboardLayout` that overrides `InitializeKeys()` to fill the `Keys` list with `KeyMapping` entries. It runs once, the first time a scan code reaches the layout.
 
+The numeric keypad's Divide key is represented by scan code `0x61`. A custom layout can provide an explicit mapping for it like any other key. When a mapping exists, `Key` is used while Num Lock is off and `NumLockKey` is used while Num Lock is on. For backwards compatibility, layouts that do not define `0x61` still produce `Key.NumDivide` with `KeyChar` set to `'/'`.
+
 Scan codes are set 1 make codes with the `E0` prefix of an extended key dropped, which is how the bundled layouts list the Windows keys and the navigation cluster. The one exception is the right Alt, whose bare code is the left Alt's: the drivers report it as `0x60`, a code set 1 leaves unused. A layout maps that code to `Key.AltGr` to make the key its third-level modifier, and to `Key.RAlt` to keep it a plain Alt. A layout that maps it to neither loses the key. The third level of a key is the `ctrlAlt` argument of `KeyMapping`, and `ctrlAltShift` is its fourth:
 
 ```csharp

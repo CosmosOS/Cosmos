@@ -20,6 +20,50 @@ public class KeyboardLayoutTest
         new USDvorakLayout(),
     ];
 
+    private sealed class LegacyLayout : KeyboardLayout
+    {
+        protected override void InitializeKeys()
+        {
+            Keys.Add(new KeyMapping(0x1E, 'a', Key.A));
+        }
+    }
+
+    private sealed class CustomNumDivideLayout : KeyboardLayout
+    {
+        protected override void InitializeKeys()
+        {
+            Keys.Add(new KeyMapping(0x61, '/', Key.A, Key.B));
+        }
+    }
+
+    [Test]
+    public void WhenNumDivideIsNotMapped_ReturnsNumDivideForLegacyLayouts()
+    {
+        KeyEvent? result = new LegacyLayout().ConvertScanCode(0x61, false, false, false, false, false);
+
+        Assert.That(result, Is.Not.Null);
+        Assert.That(result!.Key, Is.EqualTo(Key.NumDivide));
+        Assert.That(result.KeyChar, Is.EqualTo('/'));
+    }
+
+    [Test]
+    public void WhenNumDivideIsMapped_UsesMappingWithoutNumLock()
+    {
+        KeyEvent? result = new CustomNumDivideLayout().ConvertScanCode(0x61, false, false, false, false, false);
+
+        Assert.That(result, Is.Not.Null);
+        Assert.That(result!.Key, Is.EqualTo(Key.A));
+    }
+
+    [Test]
+    public void WhenNumDivideIsMapped_UsesNumLockMapping()
+    {
+        KeyEvent? result = new CustomNumDivideLayout().ConvertScanCode(0x61, false, false, false, true, false);
+
+        Assert.That(result, Is.Not.Null);
+        Assert.That(result!.Key, Is.EqualTo(Key.B));
+    }
+
     [TestFixture]
     public class ScanCodeMatchesKey : KeyboardLayoutTest
     {
