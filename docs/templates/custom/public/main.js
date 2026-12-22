@@ -1,3 +1,4 @@
+import { configureCsharpHighlight } from './csharp-highlight.js';
 import { initMermaidLoops } from './mermaid-loops.js';
 import { initReader } from './reader.js';
 import { initTocGroups } from './toc.js';
@@ -288,6 +289,9 @@ export default {
     // lunr's stemmer and stop words for the page's language, on top of the
     // English ones the identifiers and the API reference need.
     lunrLanguages: currentLanguage.lang === 'fr' ? ['en', 'fr'] : ['en'],
+    // The theme hands over its highlight.js before it colours the page: the
+    // C# grammar learns to tell the types and the methods a listing names.
+    configureHljs: configureCsharpHighlight,
     start: () => {
         adoptEnglishHeadingIds();
         new MutationObserver(applyDiagramTheme)

@@ -1,5 +1,5 @@
 ---
-source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
+source_hash: cf82976738bdae9627607ecfb794dd7d20793458
 ---
 <a id="visual-basic-kernels"></a>
 
@@ -110,7 +110,7 @@ error BC30668: 'Span(Of Byte)' is obsolete: 'Types with embedded references are 
 
 | 要编写的内容 | 类需要声明 | 说明见 |
 |---|---|---|
-| 你自己的磁盘，例如 RAM 磁盘 | `IBlockDevice.ReadBlock` 和 `IBlockDevice.WriteBlock` | [在 RAM 磁盘上尝试](filesystem.md#try-it-on-a-ram-disk) |
+| 你自己的磁盘，例如 RAM 磁盘 | `IBlockDevice.ReadBlock` 和 `IBlockDevice.WriteBlock` | [在 RAM 磁盘上尝试](filesystem-mount.md#try-it-on-a-ram-disk) |
 | 在读取时即时计算的声音 | `AudioStream.Read` | [生成声音](audio.md#generating-sound) |
 | 驱动程序 | `Driver.Matches` | [编写驱动程序](drivers.md) |
 
@@ -126,7 +126,7 @@ dotnet add MyKernel reference MyKernel.Storage
 
 `<version>` 是 `MyKernel.vbproj` 在 `Sdk="Cosmos.Sdk/..."` 属性中写明的版本，这样类库和内核就是针对同一个 Cosmos 版本编译的。`Cosmos.Kernel.HAL` 是包含 `IBlockDevice` 的包；派生自 `AudioStream` 的类则需要改用 `Cosmos.Kernel.System`，而驱动程序库按[驱动程序库](drivers.md#a-driver-library)所述搭建，其中包括项目用来确认实验性驱动工具包（`COSMOS0003`）的 `NoWarn` 行。内核旁边有了类库之后，请在同时包含两者的文件夹中运行 `cosmos update`：它会在那里找到每个项目的版本，并把两者一起更新。
 
-把模板创建的 `Class1.cs` 换成 `MemoryBlockDevice.cs`。它就是[在 RAM 磁盘上尝试](filesystem.md#try-it-on-a-ram-disk)中的那个类，只是声明为 `public`，以便内核能看到它：
+把模板创建的 `Class1.cs` 换成 `MemoryBlockDevice.cs`。它就是[在 RAM 磁盘上尝试](filesystem-mount.md#try-it-on-a-ram-disk)中的那个类，只是声明为 `public`，以便内核能看到它：
 
 ```csharp
 using Cosmos.Kernel.HAL.Devices.Storage;

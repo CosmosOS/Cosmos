@@ -97,7 +97,7 @@ Overriding or implementing a member means declaring its parameters, so a class c
 
 | To write | The class declares | Described in |
 |---|---|---|
-| A disk of your own, such as a RAM disk | `IBlockDevice.ReadBlock` and `IBlockDevice.WriteBlock` | [Try it on a RAM disk](filesystem.md#try-it-on-a-ram-disk) |
+| A disk of your own, such as a RAM disk | `IBlockDevice.ReadBlock` and `IBlockDevice.WriteBlock` | [Try it on a RAM disk](filesystem-mount.md#try-it-on-a-ram-disk) |
 | A sound computed as it is read | `AudioStream.Read` | [Generating sound](audio.md#generating-sound) |
 | A driver | `Driver.Matches` | [Writing a Driver](drivers.md) |
 
@@ -113,7 +113,7 @@ dotnet add MyKernel reference MyKernel.Storage
 
 `<version>` is the version `MyKernel.vbproj` names in its `Sdk="Cosmos.Sdk/..."` attribute, so that the library and the kernel are compiled against the same Cosmos release. `Cosmos.Kernel.HAL` is the package that holds `IBlockDevice`; a class deriving from `AudioStream` needs `Cosmos.Kernel.System` instead, and a driver library is set up as [A driver library](drivers.md#a-driver-library) describes, with the `NoWarn` line that acknowledges the experimental driver kit (`COSMOS0003`). Once a library sits beside the kernel, run `cosmos update` from the folder that holds both, where it finds the version of each project and moves the two together.
 
-Replace the `Class1.cs` the template created with `MemoryBlockDevice.cs`. It is the class of [Try it on a RAM disk](filesystem.md#try-it-on-a-ram-disk), declared `public` so that the kernel sees it:
+Replace the `Class1.cs` the template created with `MemoryBlockDevice.cs`. It is the class of [Try it on a RAM disk](filesystem-mount.md#try-it-on-a-ram-disk), declared `public` so that the kernel sees it:
 
 ```csharp
 using Cosmos.Kernel.HAL.Devices.Storage;

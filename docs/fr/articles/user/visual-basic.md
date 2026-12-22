@@ -1,5 +1,5 @@
 ---
-source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
+source_hash: cf82976738bdae9627607ecfb794dd7d20793458
 ---
 <a id="visual-basic-kernels"></a>
 
@@ -110,7 +110,7 @@ Redéfinir ou implémenter un membre, c'est déclarer ses paramètres : une clas
 
 | À écrire | La classe déclare | Décrit dans |
 |---|---|---|
-| Un disque à vous, un disque RAM par exemple | `IBlockDevice.ReadBlock` et `IBlockDevice.WriteBlock` | [Essayer sur un disque RAM](filesystem.md#try-it-on-a-ram-disk) |
+| Un disque à vous, un disque RAM par exemple | `IBlockDevice.ReadBlock` et `IBlockDevice.WriteBlock` | [Essayer sur un disque RAM](filesystem-mount.md#try-it-on-a-ram-disk) |
 | Un son calculé au fur et à mesure de sa lecture | `AudioStream.Read` | [Générer du son](audio.md#generating-sound) |
 | Un pilote | `Driver.Matches` | [Écrire un pilote](drivers.md) |
 
@@ -126,7 +126,7 @@ dotnet add MyKernel reference MyKernel.Storage
 
 `<version>` est la version que `MyKernel.vbproj` indique dans son attribut `Sdk="Cosmos.Sdk/..."`, pour que la bibliothèque et le noyau soient compilés avec la même version de Cosmos. `Cosmos.Kernel.HAL` est le paquet qui contient `IBlockDevice` ; une classe dérivée de `AudioStream` a besoin de `Cosmos.Kernel.System` à la place, et une bibliothèque de pilotes se met en place comme le décrit [Une bibliothèque de pilotes](drivers.md#a-driver-library), avec la ligne `NoWarn` par laquelle le projet accepte le kit de pilotes expérimental (`COSMOS0003`). Une fois la bibliothèque posée à côté du noyau, lancez `cosmos update` depuis le dossier qui contient les deux : il y trouve la version de chaque projet et fait avancer les deux ensemble.
 
-Remplacez le `Class1.cs` que le modèle a créé par `MemoryBlockDevice.cs`. C'est la classe de la section [Essayer sur un disque RAM](filesystem.md#try-it-on-a-ram-disk), déclarée `public` pour que le noyau la voie :
+Remplacez le `Class1.cs` que le modèle a créé par `MemoryBlockDevice.cs`. C'est la classe de la section [Essayer sur un disque RAM](filesystem-mount.md#try-it-on-a-ram-disk), déclarée `public` pour que le noyau la voie :
 
 ```csharp
 using Cosmos.Kernel.HAL.Devices.Storage;
