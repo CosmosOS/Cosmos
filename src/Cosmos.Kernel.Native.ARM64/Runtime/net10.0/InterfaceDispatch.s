@@ -2,8 +2,10 @@
 //
 // Modeled after the upstream NativeAOT UniversalTransition thunk.
 // We must save ALL AAPCS64 argument registers (integer x0-x7 and
-// FP d0-d7) before calling RhpCidResolve, then restore them so the
-// resolved target method receives the original arguments intact.
+// FP d0-d7) before calling RhpCidResolve, and x8 with them (the
+// address a result too large for registers is written at), then
+// restore them so the resolved target method receives the original
+// arguments intact.
 
 .global RhpInitialDynamicInterfaceDispatch
 
@@ -30,6 +32,7 @@ g_interfaceDispatchCache:
 //   x0 = 'this' pointer (the object we're dispatching on)
 //   x1-x7 = parameters to the interface method
 //   d0-d7 = floating-point parameters
+//   x8 = the address the method writes a result of more than 16 bytes at
 //   x11 = pointer to the interface dispatch cell
 //
 // x9, x10, x12, x13 and x16 carry no argument: they are free until the target.
@@ -73,7 +76,7 @@ RhpInitialDynamicInterfaceDispatch:
     br      x16
 
 .Lresolve:
-    // Allocate stack frame: 8 int regs (64) + LR (8) + pad (8) + 8 FP regs (64) = 144 bytes
+    // Allocate stack frame: 8 int regs (64) + LR (8) + x8 (8) + 8 FP regs (64) = 144 bytes
     // Frame is 16-byte aligned.
     sub     sp, sp, #144
 
@@ -83,8 +86,9 @@ RhpInitialDynamicInterfaceDispatch:
     stp     x4, x5, [sp, #32]
     stp     x6, x7, [sp, #48]
 
-    // Save link register (return address)
-    str     x30, [sp, #64]
+    // Save link register (return address) and x8, which the call below
+    // is free to change
+    stp     x30, x8, [sp, #64]
 
     // Save all 8 floating-point argument registers
     stp     d0, d1, [sp, #80]
@@ -110,8 +114,8 @@ RhpInitialDynamicInterfaceDispatch:
     ldp     d4, d5, [sp, #112]
     ldp     d6, d7, [sp, #128]
 
-    // Restore link register
-    ldr     x30, [sp, #64]
+    // Restore link register and x8
+    ldp     x30, x8, [sp, #64]
 
     // Restore all 8 integer argument registers
     ldp     x6, x7, [sp, #48]

@@ -40,7 +40,7 @@
 //
 // Summary:
 //   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   113 tests written in this file, covering 98 distinct endpoints (78%)
+//   114 tests written in this file, covering 98 distinct endpoints (78%)
 //    27 implemented endpoints are intentionally NOT directly tested (notes below)
 //    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
 //
@@ -167,7 +167,7 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   5   │  33  │ 100  │
+// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   6   │  67  │ 100  │
 // │ RhNewInterfaceDispatchCell (.NET 10)              │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpDispatchResolve (.NET 11)                      │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhpRegisterDispatchCache (.NET 11)                │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
@@ -225,8 +225,8 @@
 // is Threading's Interlocked_ReferenceExchange_TwoThreads.
 //
 // RhpCidResolve has no caller but the dispatch stub (InterfaceDispatch.s in the same two
-// packages): its cells reach it the way compiled code does, with a call on an interface, and
-// read the cache of resolved calls the stub and the export share.
+// packages): its cells reach it the way compiled code does, with a call on an interface. All
+// but the last also read the cache of resolved calls the stub and the export share.
 //
 // =============================================================================
 // MISSING STUBS (expected by dotnet NativeAOT, not implemented in cosmos)
@@ -304,7 +304,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 113);
+        TR.Start("Runtime Tests", expectedTests: 114);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -526,6 +526,10 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("RhpCidResolve_EntryOfAnotherCell_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherCell_ResolvesAgain);
         TR.Run("RhpCidResolve_EntryOfAnotherType_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherType_ResolvesAgain);
         TR.Run("RhpCidResolve_ManyTypes_SpreadOverCache", Test_RhpCidResolve_ManyTypes_SpreadOverCache);
+
+        // The suite's last cell: a stub that loses the address of a call's result has the method
+        // write its 32 bytes somewhere else.
+        TR.Run("RhpCidResolve_VariantInterface_KeepsResultAddress", Test_RhpCidResolve_VariantInterface_KeepsResultAddress);
 
         TR.Finish();
 
@@ -1819,6 +1823,22 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(cached >= DispatchProbesCached, "the cache must hold the calls resolved for seven eighths of the probe types");
     }
 
+    private static void Test_RhpCidResolve_VariantInterface_KeepsResultAddress()
+    {
+        // A method whose result is over 16 bytes is handed the address to write it at, on ARM64
+        // in x8, which carries no argument: the stub keeps it across the resolve all the same.
+        // The calls go through a covariant interface the probes' types do not name
+        // (IDispatchWideProbe<object>, on probes over string), so the resolve compares type
+        // arguments, and for .NET 11 the code of CoreLib that compares them uses x8.
+        int lost = 0;
+        lost += CountLostWideResults(new DispatchWideProbe<string>(), 1000);
+        lost += CountLostWideResults(new DispatchWideProbe<string[]>(), 2000);
+        lost += CountLostWideResults(new DispatchWideProbe<DispatchWideProbe<string>>(), 3000);
+        lost += CountLostWideResults(new DispatchWideProbe<DispatchWideProbe<string>[]>(), 4000);
+
+        Assert.Equal(0, lost, "a call resolved through the stub must write its result where the caller asked");
+    }
+
     /// <summary>64 probes of 64 types, each returning its index.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IDispatchProbe[] CreateDispatchProbes()
@@ -1976,6 +1996,31 @@ public unsafe class Kernel : Sys.Kernel
     }
 
     /// <summary>
+    /// Calls <paramref name="probe"/> twice, the first call resolved by RhpCidResolve and the
+    /// second served from what it cached, and counts the calls whose result is not the one their
+    /// seed gives.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CountLostWideResults(IDispatchWideProbe<object> probe, long seed)
+    {
+        int lost = 0;
+        lost += CallDispatchWideProbe(probe, seed) == (seed * 4) + 6 ? 0 : 1;
+        lost += CallDispatchWideProbe(probe, seed + 10) == ((seed + 10) * 4) + 6 ? 0 : 1;
+        return lost;
+    }
+
+    /// <summary>
+    /// The one call site every wide probe is called through. Returns the sum of the four numbers
+    /// of the probe's result.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallDispatchWideProbe(IDispatchWideProbe<object> probe, long seed)
+    {
+        DispatchWideResult result = probe.Wide(seed);
+        return result.A + result.B + result.C + result.D;
+    }
+
+    /// <summary>
     /// What <see cref="AssertChangedEntryResolvesAgain"/> does to a cache entry before its
     /// second call.
     /// </summary>
@@ -2009,6 +2054,41 @@ public unsafe class Kernel : Sys.Kernel
         public int Index()
         {
             return _index;
+        }
+    }
+
+    /// <summary>
+    /// A result of 32 bytes, more than the registers hold: its method writes it at an address
+    /// the caller hands over.
+    /// </summary>
+    private struct DispatchWideResult
+    {
+        public long A;
+        public long B;
+        public long C;
+        public long D;
+    }
+
+    /// <summary>
+    /// Covariant, so a probe over string is one over object too, an interface its type does
+    /// not name.
+    /// </summary>
+    private interface IDispatchWideProbe<out T>
+    {
+        DispatchWideResult Wide(long seed);
+    }
+
+    /// <summary>A probe whose result is its seed and the three numbers after it.</summary>
+    private sealed class DispatchWideProbe<T> : IDispatchWideProbe<T>
+    {
+        public DispatchWideResult Wide(long seed)
+        {
+            DispatchWideResult result;
+            result.A = seed;
+            result.B = seed + 1;
+            result.C = seed + 2;
+            result.D = seed + 3;
+            return result;
         }
     }
 }
