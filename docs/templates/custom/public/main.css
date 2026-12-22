@@ -121,3 +121,42 @@ article .reader-current {
         min-width: 0;
     }
 }
+
+/* C# listings. The theme's highlight.js colours leave most of a listing in
+   the colour of the text: in the light theme a number has no colour and the
+   name a class declares is the red of a string, in the dark one the names a
+   declaration gives have none. csharp-highlight.js marks the types and the
+   methods a listing names; these are their colours, the ones Visual Studio
+   Code gives them. In the light theme the type and the number are darkened
+   from Visual Studio Code's (#267f99, #098658) to reach the 4.5:1 contrast
+   of WCAG AA on the listing's background; in the dark one the number keeps
+   the theme's colour. Only C# listings are concerned: the other languages
+   keep the theme's colours. */
+:root {
+    --csharp-type: #20758f;
+    --csharp-method: #795e26;
+    --csharp-number: #07754c;
+}
+
+[data-bs-theme="dark"] {
+    --csharp-type: #4ec9b0;
+    --csharp-method: #dcdcaa;
+    --csharp-number: #b8d7a3;
+}
+
+/* A type that is named, and the name a class, struct, enum or interface
+   declaration gives. */
+code.lang-csharp .hljs-type,
+code.lang-csharp .hljs-title {
+    color: var(--csharp-type);
+}
+
+/* A method that is called, and the name a method declaration gives. */
+code.lang-csharp .hljs-title.function_,
+code.lang-csharp .hljs-function > .hljs-title {
+    color: var(--csharp-method);
+}
+
+code.lang-csharp .hljs-number {
+    color: var(--csharp-number);
+}
