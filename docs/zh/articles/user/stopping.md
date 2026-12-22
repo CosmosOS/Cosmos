@@ -21,14 +21,6 @@ Power.Shutdown();  // power off; does not return
 
 如果要结束主循环而不关闭机器，请在你的内核上调用 `Stop()`。此后 `Run()` 不再被调用，`AfterRun()` 运行一次，然后 CPU 停机。
 
-没有 `this` 可供调用的静态代码，可以通过 `Kernel.Current` 访问正在运行的实例；[生成的入口点](startup-entry-point.md)会在你的内核启动之前设置它（在此之前它为 `null`，在你的内核构造函数中也是如此）：
-
-```csharp
-using Cosmos.Kernel.System;
-
-Kernel.Current?.Stop();
-```
-
 <a id="summary"></a>
 
 ## 总结

@@ -38,6 +38,3 @@ Un noyau créé avant que Cosmos ne prenne en charge .NET 11 cible `net10.0` et 
 ## Démarrage rapide
 
 Une fois l'installation terminée, consultez [Démarrage du noyau](startup.md) pour créer votre premier noyau et découvrir le déroulement du démarrage.
-
-> [!NOTE]
-> Pour l'écrire en Visual Basic, consultez [Noyaux en Visual Basic](visual-basic.md).

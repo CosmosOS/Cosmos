@@ -12,6 +12,8 @@
   items:
   - name: Introduction
     href: startup.md
+  - name: Visual Basic Kernels
+    href: visual-basic.md
   - name: The Boot Chain
     href: startup-boot-chain.md
   - name: How the Managed Kernel Comes Up
@@ -22,8 +24,6 @@
     href: startup-lifecycle.md
 - name: Stopping the Machine
   href: stopping.md
-- name: Visual Basic Kernels
-  href: visual-basic.md
 - name: File System
   items:
   - name: Introduction
