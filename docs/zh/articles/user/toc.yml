@@ -1,4 +1,4 @@
-# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
+# source_hash: 691195b631c8a31449c48328f2a20d467a1b1d21
 - name: 安装指南
   items:
   - name: 简介
@@ -26,7 +26,21 @@
 - name: Visual Basic 内核
   href: visual-basic.md
 - name: 文件系统
-  href: filesystem.md
+  items:
+  - name: 简介
+    href: filesystem.md
+  - name: 磁盘
+    href: filesystem-disks.md
+  - name: 挂载文件系统
+    href: filesystem-mount.md
+  - name: CD-ROM 与 ISO 镜像
+    href: filesystem-iso.md
+  - name: 分区与格式化
+    href: filesystem-partitions.md
+  - name: 操作文件
+    href: filesystem-files.md
+  - name: 压缩文件
+    href: filesystem-compression.md
 - name: 网络
   href: network.md
 - name: 定时器与闹钟

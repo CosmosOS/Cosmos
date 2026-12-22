@@ -25,7 +25,21 @@
 - name: Visual Basic Kernels
   href: visual-basic.md
 - name: File System
-  href: filesystem.md
+  items:
+  - name: Introduction
+    href: filesystem.md
+  - name: Disks
+    href: filesystem-disks.md
+  - name: Mounting a Filesystem
+    href: filesystem-mount.md
+  - name: CD-ROMs and ISO Images
+    href: filesystem-iso.md
+  - name: Partitioning and Formatting
+    href: filesystem-partitions.md
+  - name: Working with Files
+    href: filesystem-files.md
+  - name: Compressed Files
+    href: filesystem-compression.md
 - name: Network
   href: network.md
 - name: Timers and Alarms

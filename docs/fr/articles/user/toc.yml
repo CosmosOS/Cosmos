@@ -1,4 +1,4 @@
-# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
+# source_hash: 691195b631c8a31449c48328f2a20d467a1b1d21
 - name: Guide d'installation
   items:
   - name: Introduction
@@ -26,7 +26,21 @@
 - name: Noyaux en Visual Basic
   href: visual-basic.md
 - name: Système de fichiers
-  href: filesystem.md
+  items:
+  - name: Introduction
+    href: filesystem.md
+  - name: Disques
+    href: filesystem-disks.md
+  - name: Monter un système de fichiers
+    href: filesystem-mount.md
+  - name: CD-ROM et images ISO
+    href: filesystem-iso.md
+  - name: Partitionner et formater
+    href: filesystem-partitions.md
+  - name: Manipuler des fichiers
+    href: filesystem-files.md
+  - name: Fichiers compressés
+    href: filesystem-compression.md
 - name: Réseau
   href: network.md
 - name: Minuteurs et alarmes
