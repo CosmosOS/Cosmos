@@ -4,7 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.CompilerServices;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Display;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
 using Cosmos.Kernel.System.Graphics.Fonts;
@@ -397,7 +397,7 @@ public class Canvas
             if (!_unsupportedDepthLogged)
             {
                 _unsupportedDepthLogged = true;
-                Serial.WriteString($"[Display] {Name}: {mode.BitsPerPixel} bits per pixel is not supported, nothing is drawn\n");
+                Log.WriteString($"[Display] {Name}: {mode.BitsPerPixel} bits per pixel is not supported, nothing is drawn\n");
             }
 
             return;

@@ -30,10 +30,13 @@ public class DhcpOption
     /// </summary>
     public byte Length => (byte)Data.Length;
 
+    // Retain the current required DHCP option payload array contract for callers.
+#pragma warning disable CA1819
     /// <summary>
     /// Gets the raw option payload, without the option code and length bytes.
     /// </summary>
     public required byte[] Data { get; init; }
+#pragma warning restore CA1819
 }
 
 /// <summary>

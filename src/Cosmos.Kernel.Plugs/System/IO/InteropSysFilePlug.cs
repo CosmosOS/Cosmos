@@ -181,6 +181,8 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static int CopyFile(SafeFileHandle source, SafeFileHandle destination, long sourceLength)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = sourceLength;
         PalError error = FileDescriptorTable.CopyDescriptor(DescriptorOf(source), DescriptorOf(destination));
         return error == PalError.SUCCESS ? 0 : Fail(error);
     }
@@ -189,19 +191,54 @@ internal static unsafe class InteropSysFilePlug
     // SafeFileHandle.Init and FileStream.Lock/Unlock on their happy paths.
 
     [PlugMember]
-    public static int FLock(SafeFileHandle fd, PalSys.LockOperations operation) => 0;
+    public static int FLock(SafeFileHandle fd, PalSys.LockOperations operation)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = operation;
+        return 0;
+    }
 
     [PlugMember]
-    public static int FLock(IntPtr fd, PalSys.LockOperations operation) => 0;
+    public static int FLock(IntPtr fd, PalSys.LockOperations operation)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = operation;
+        return 0;
+    }
 
     [PlugMember]
-    public static int LockFileRegion(SafeHandle fd, long offset, long length, PalSys.LockType lockType) => 0;
+    public static int LockFileRegion(SafeHandle fd, long offset, long length, PalSys.LockType lockType)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = offset;
+        _ = length;
+        _ = lockType;
+        return 0;
+    }
 
     [PlugMember]
-    public static int FAllocate(SafeFileHandle fd, long offset, long length) => 0;
+    public static int FAllocate(SafeFileHandle fd, long offset, long length)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = offset;
+        _ = length;
+        return 0;
+    }
 
     [PlugMember]
-    public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice) => 0;
+    public static int PosixFAdvise(SafeFileHandle fd, long offset, long length, PalSys.FileAdvice advice)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = offset;
+        _ = length;
+        _ = advice;
+        return 0;
+    }
 
 #if NET11_0_OR_GREATER
     /// <summary>
@@ -210,7 +247,14 @@ internal static unsafe class InteropSysFilePlug
     /// <see cref="FLock(SafeFileHandle, PalSys.LockOperations)"/>, which succeeds.
     /// </summary>
     [PlugMember]
-    public static bool FileSystemSupportsLocking(SafeFileHandle fd, PalSys.LockOperations lockOperation, bool accessWrite) => true;
+    public static bool FileSystemSupportsLocking(SafeFileHandle fd, PalSys.LockOperations lockOperation, bool accessWrite)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = lockOperation;
+        _ = accessWrite;
+        return true;
+    }
 #else
     /// <summary>
     /// The question <c>FileSystemSupportsLocking</c> replaces in .NET 11, as .NET 10 asks it:
@@ -218,7 +262,12 @@ internal static unsafe class InteropSysFilePlug
     /// filesystems (nfs, smb, cifs) for which CoreLib skips the lock, so it locks.
     /// </summary>
     [PlugMember]
-    public static uint GetFileSystemType(SafeFileHandle fd) => MsdosSuperMagic;
+    public static uint GetFileSystemType(SafeFileHandle fd)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        return MsdosSuperMagic;
+    }
 #endif
 
     // ---------------- path metadata ----------------
@@ -242,6 +291,8 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static int Access(string path, PalSys.AccessMode mode)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = mode;
         PalError error = FileDescriptorTable.StatPath(path, out _);
         return error == PalError.SUCCESS ? 0 : Fail(error);
     }
@@ -270,10 +321,22 @@ internal static unsafe class InteropSysFilePlug
     }
 
     [PlugMember]
-    public static int UTimensat(string path, PalSys.TimeSpec* times) => 0;
+    public static int UTimensat(string path, PalSys.TimeSpec* times)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = path;
+        _ = times;
+        return 0;
+    }
 
     [PlugMember]
-    public static int FUTimens(SafeHandle fd, PalSys.TimeSpec* times) => 0;
+    public static int FUTimens(SafeHandle fd, PalSys.TimeSpec* times)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = fd;
+        _ = times;
+        return 0;
+    }
 
     // ---------------- namespace operations ----------------
 
@@ -316,14 +379,28 @@ internal static unsafe class InteropSysFilePlug
     // link-then-unlink fast path falls back to copy on ENOTSUP.
 
     [PlugMember]
-    public static int Link(string source, string link) => Fail(PalError.ENOTSUP);
+    public static int Link(string source, string link)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = source;
+        _ = link;
+        return Fail(PalError.ENOTSUP);
+    }
 
     [PlugMember]
-    public static int SymLink(string target, string linkPath) => Fail(PalError.EPERM);
+    public static int SymLink(string target, string linkPath)
+    {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = target;
+        _ = linkPath;
+        return Fail(PalError.EPERM);
+    }
 
     [PlugMember]
     public static string? ReadLink(ReadOnlySpan<char> path)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = path;
         Marshal.SetLastPInvokeError((int)PalError.EINVAL);
         return null;
     }

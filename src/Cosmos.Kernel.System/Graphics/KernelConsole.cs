@@ -3,7 +3,8 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
-using Cosmos.Kernel.Core.CPU;
+using Cosmos.Kernel.HAL.Boot;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.System.Graphics.Fonts;
 
 namespace Cosmos.Kernel.System.Graphics;
@@ -15,7 +16,7 @@ namespace Cosmos.Kernel.System.Graphics;
 /// </summary>
 public class KernelConsole
 {
-    private Cosmos.Kernel.Core.Scheduler.SpinLock _lock;
+    private KernelSpinLock _lock;
 
     // Cursor position in character coordinates (column, row)
     private int _cursorX;
@@ -108,7 +109,7 @@ public class KernelConsole
             // Under the lock, like every other mutator: this replaces the cell
             // buffer and both grid dimensions at once, and a concurrent write
             // indexes _cells with a position computed against the old grid.
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -150,7 +151,7 @@ public class KernelConsole
         get => _cursorX;
         set
         {
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -177,7 +178,7 @@ public class KernelConsole
         get => _cursorY;
         set
         {
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -203,7 +204,7 @@ public class KernelConsole
         get => _cursorVisible;
         set
         {
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -241,7 +242,7 @@ public class KernelConsole
         get => _visible;
         set
         {
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -346,7 +347,7 @@ public class KernelConsole
     [MemberNotNullWhen(true, nameof(Default))]
     public static bool Initialize()
     {
-        if (!Core.CosmosFeatures.GraphicsEnabled)
+        if (!KernelFeatures.Graphics)
         {
             return false;
         }
@@ -433,7 +434,7 @@ public class KernelConsole
         ArgumentOutOfRangeException.ThrowIfLessThan(cols, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(rows, 1);
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try
@@ -550,7 +551,7 @@ public class KernelConsole
     /// </summary>
     internal void SetCursorPosition(int x, int y)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try
@@ -587,7 +588,7 @@ public class KernelConsole
     /// </summary>
     private void MoveCursorBy(int dx, int dy)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try
@@ -723,7 +724,7 @@ public class KernelConsole
     /// </summary>
     internal void Write(char c)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try
@@ -810,7 +811,7 @@ public class KernelConsole
         {
             int count = Math.Min(ChunkSize, buffer.Length - i);
             ReadOnlySpan<char> chunk = buffer.Slice(i, count);
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 _lock.Acquire();
                 try
@@ -837,7 +838,7 @@ public class KernelConsole
     /// </summary>
     internal void WriteLine()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try
@@ -972,7 +973,7 @@ public class KernelConsole
     /// </summary>
     internal void Clear()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _lock.Acquire();
             try

@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 
 namespace Cosmos.Kernel.System.Timers;
 
@@ -30,7 +30,7 @@ public static class AlarmManager
     /// <returns>The alarm ID to pass to <see cref="Cancel"/>, or 0 when the alarm could not be scheduled because the scheduler is not running.</returns>
     public static ulong Schedule(Action callback, TimeSpan delay)
     {
-        return AlarmSystem.Add(delay, callback);
+        return KernelAlarms.Add(delay, callback);
     }
 
     /// <summary>
@@ -44,7 +44,7 @@ public static class AlarmManager
     /// <returns>The alarm ID to pass to <see cref="Cancel"/>, or 0 when the alarm could not be scheduled because the scheduler is not running or the period is not positive.</returns>
     public static ulong ScheduleRecurring(Action callback, TimeSpan period)
     {
-        return AlarmSystem.AddRecurring(period, callback);
+        return KernelAlarms.AddRecurring(period, callback);
     }
 
     /// <summary>
@@ -54,6 +54,6 @@ public static class AlarmManager
     /// <returns>True when the alarm was pending and has been cancelled; false when it had already fired or the ID is unknown.</returns>
     public static bool Cancel(ulong id)
     {
-        return AlarmSystem.Remove(id);
+        return KernelAlarms.Remove(id);
     }
 }

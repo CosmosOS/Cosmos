@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 
 namespace Cosmos.Kernel.System.Network.Protocols.IPv6;
@@ -88,7 +88,7 @@ internal static class IPv6OutgoingBuffer
                 iterations++;
                 if (iterations >= MaxIterations)
                 {
-                    Serial.WriteString("[IPv6] Queue abandoned: no neighbor advertisement, or the device kept refusing frames\n");
+                    Log.WriteString("[IPv6] Queue abandoned: no neighbor advertisement, or the device kept refusing frames\n");
                     foreach (Entry entry in s_queue)
                     {
                         entry.Packet.ReleaseFrame();
@@ -148,9 +148,9 @@ internal static class IPv6OutgoingBuffer
 
             if (!entry.SolicitationSent)
             {
-                Serial.WriteString("[IPv6] Sending neighbor solicitation for ");
-                Serial.WriteString(packet.DestinationIP.ToString());
-                Serial.WriteString("\n");
+                Log.WriteString("[IPv6] Sending neighbor solicitation for ");
+                Log.WriteString(packet.DestinationIP.ToString());
+                Log.WriteString("\n");
 
                 // A solicitation the device refuses is sent again on the next pass.
                 NeighborSolicitation solicitation = new(packet.SourceIP, packet.DestinationIP, entry.Nic.MacAddress);

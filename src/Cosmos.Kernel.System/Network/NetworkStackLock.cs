@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.Scheduler;
-using SchedMutex = Cosmos.Kernel.Core.Scheduler.Mutex;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 
 namespace Cosmos.Kernel.System.Network;
 
@@ -29,12 +28,12 @@ namespace Cosmos.Kernel.System.Network;
 /// acknowledgment, an ARP reply) comes from the receive path, which needs the
 /// lock to make progress. A wait that looks at the stack under the lock
 /// first lets it go through <see cref="Wait"/>. Thread context only. Before
-/// the scheduler runs the lock is a no-op, as <see cref="SchedMutex"/> is.
+/// the scheduler runs the lock is a no-op, as <see cref="KernelMutex"/> is.
 /// </para>
 /// </summary>
 internal static class NetworkStackLock
 {
-    private static readonly SchedMutex s_mutex = new();
+    private static readonly KernelMutex s_mutex = new();
 
     /// <summary>Takes the lock, blocking while another thread holds it, until the returned scope is disposed.</summary>
     /// <returns>The scope that releases the lock once.</returns>
@@ -53,7 +52,7 @@ internal static class NetworkStackLock
     /// it cannot slip in before the wait. Without a scheduler thread it
     /// returns at once.
     /// </summary>
-    public static void Wait(ConditionVariable condition, uint timeoutMs)
+    public static void Wait(KernelConditionVariable condition, uint timeoutMs)
     {
         condition.WaitTimeout(s_mutex, timeoutMs);
     }

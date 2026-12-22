@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- This package supplies build assets only and has no managed library dependencies. -->
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <PackageId>Cosmos.Kernel.Native.MultiArch</PackageId>
     <Title>Cosmos Kernel Multi-Arch Native C</Title>
     <Description>Shared native C sources for Cosmos kernel (x64 and arm64).</Description>

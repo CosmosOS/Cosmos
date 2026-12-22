@@ -46,6 +46,9 @@ internal static unsafe class ModuleHelpers
     [RuntimeExport("RhpGetClasslibFunctionFromCodeAddress")]
     internal static unsafe void* RhpGetClasslibFunctionFromCodeAddress(IntPtr address, ClassLibFunctionId id)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = address;
+        _ = id;
         //Requires some work;
         return (void*)IntPtr.Zero;
     }
@@ -59,6 +62,8 @@ internal static unsafe class ModuleHelpers
     [RuntimeExport("RhGetOSModuleFromPointer")]
     internal static IntPtr RhGetOSModuleFromPointer(IntPtr ptr)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = ptr;
         return (nint)OsModule;
     }
 

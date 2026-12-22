@@ -26,7 +26,7 @@
     <Content Include="build\*.targets" PackagePath="build\" />
     <Content Include="..\Cosmos.Build.Templates\Linker\*.ld" PackagePath="build\Linker\" />
     <!-- Limine bootloader files (cloned into artifacts/limine/ by postCreateCommand) -->
-    <Content Include="$(ArtifactsPath)/limine/*" PackagePath="tools\Limine\" />
+    <Content Include="$(ArtifactsPath)/limine/*" Exclude="$(ArtifactsPath)/limine/.gitignore" PackagePath="tools\Limine\" />
   </ItemGroup>
   <PropertyGroup>
     <!-- Host-side tools must not inherit the kernel architecture. -->

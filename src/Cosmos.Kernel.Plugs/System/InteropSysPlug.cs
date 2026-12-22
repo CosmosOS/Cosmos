@@ -111,6 +111,8 @@ public static class InteropSysPlug
     [PlugMember]
     public static void SetErrNo(int value)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = value;
         // No-op for now
     }
 

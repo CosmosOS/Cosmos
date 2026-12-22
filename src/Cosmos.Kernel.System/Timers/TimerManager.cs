@@ -1,6 +1,5 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
 using Cosmos.Kernel.HAL.Timers;
 
 namespace Cosmos.Kernel.System.Timers;
@@ -22,7 +21,7 @@ public static class TimerManager
     /// Whether timer support is compiled into this kernel
     /// (the <c>CosmosEnableTimer</c> feature switch).
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.TimerEnabled;
+    public static bool IsEnabled => KernelFeatures.Timer;
 
     /// <summary>
     /// Gets whether a tick source is registered. False when the timer is

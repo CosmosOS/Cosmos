@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
 using Cosmos.Kernel.System.Timers;
 
@@ -170,7 +170,7 @@ public class UdpClient : IDisposable
         Address? source = IPConfig.FindNetwork(dest);
         if (source is null)
         {
-            Serial.WriteString("[UdpClient] ERROR: IPConfig.FindNetwork returned null!\n");
+            Log.WriteString("[UdpClient] ERROR: IPConfig.FindNetwork returned null!\n");
             throw new InvalidOperationException("No configured interface can reach the destination address.");
         }
 

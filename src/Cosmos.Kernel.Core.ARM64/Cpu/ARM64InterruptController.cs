@@ -339,6 +339,9 @@ internal class ARM64InterruptController : IInterruptController
         uint ec = (uint)(cpuFlags >> EsrEcShift) & EsrEcMask;
 
         Serial.Write("[INT] FATAL: Synchronous exception\n");
+        Serial.Write("[INT] Interrupt: 0x");
+        Serial.WriteHex(interrupt);
+        Serial.Write("\n");
         Serial.Write("[INT] ESR_EL1: 0x");
         Serial.WriteHex(cpuFlags);
         Serial.Write(" (EC=0x");

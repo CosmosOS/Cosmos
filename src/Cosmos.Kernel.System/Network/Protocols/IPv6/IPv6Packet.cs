@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
@@ -206,7 +206,7 @@ internal class IPv6Packet : InternetPacket
 
         if (PayloadOffset + packet.PayloadLength > packetData.Length)
         {
-            Serial.WriteString("[IPv6] Payload length past the frame, dropping\n");
+            Log.WriteString("[IPv6] Payload length past the frame, dropping\n");
             return;
         }
 

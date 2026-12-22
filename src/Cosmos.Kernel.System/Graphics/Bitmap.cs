@@ -1,9 +1,9 @@
-﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System;
 using System.IO;
 using System.Security;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Graphics;
 
@@ -45,7 +45,7 @@ public sealed class Bitmap : Image
         RawData = new int[width * height];
         if (colorDepth != ColorDepth.ColorDepth32 && colorDepth != ColorDepth.ColorDepth24)
         {
-            Serial.WriteString("Only color depths 24 and 32 are supported!");
+            Log.WriteString("Only color depths 24 and 32 are supported!");
             throw new NotImplementedException("Only color depths 24 and 32 are supported!");
         }
 
@@ -172,7 +172,7 @@ public sealed class Bitmap : Image
         stream.ReadExactly(buffer16, 0, 2);
         if ("42-4D" != BitConverter.ToString(buffer16))
         {
-            throw new Exception("Header is not from a BMP");
+            throw new InvalidDataException("Header is not from a BMP");
         }
 
         // read size of BMP file - byte 2 -> 6
@@ -188,7 +188,7 @@ public sealed class Bitmap : Image
         uint infoHeaderSize = BitConverter.ToUInt32(buffer32, 0);
         if (infoHeaderSize is not 40 and not 56 and not 124) // 124 - is BITMAPV5INFOHEADER, 56 - is BITMAPV3INFOHEADER, where we ignore the additional values see https://web.archive.org/web/20150127132443/https://forums.adobe.com/message/3272950
         {
-            throw new Exception("The information header size is incorrect.");
+            throw new InvalidDataException("The information header size is incorrect.");
         }
 
         // Now reading width of image in pixels - bytes 18 -> 22
@@ -204,7 +204,7 @@ public sealed class Bitmap : Image
         ushort planes = BitConverter.ToUInt16(buffer16, 0);
         if (planes != 1)
         {
-            throw new Exception("The number of planes is not 1.");
+            throw new InvalidDataException("The number of planes is not 1.");
         }
 
         // Now reading size of bits per pixel (1, 4, 8, 24, 32) - bytes 28 - 30
@@ -254,7 +254,7 @@ public sealed class Bitmap : Image
             int remainder = (int)totalImageSize - pureImageSize;
             if (remainder < 0)
             {
-                throw new Exception("The total image size is smaller than the pure image size.");
+                throw new InvalidDataException("The total image size is smaller than the pure image size.");
             }
 
             paddingPerRow = remainder / (int)imageHeight;

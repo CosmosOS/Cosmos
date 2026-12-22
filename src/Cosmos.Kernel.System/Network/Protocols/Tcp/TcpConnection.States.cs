@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Net.Sockets;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
@@ -112,7 +112,7 @@ internal partial class TcpConnection
                         ProcessLastAck(packet);
                         break;
                     default:
-                        Serial.WriteString($"[TCP] Unknown TCP connection state = {(int)Status}\n");
+                        Log.WriteString($"[TCP] Unknown TCP connection state = {(int)Status}\n");
                         break;
                 }
             }
@@ -200,7 +200,7 @@ internal partial class TcpConnection
 
             // The listener stays in LISTEN: the SYN opens a connection of
             // its own, which the port holds until a socket accepts it.
-            Address localAddress = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
+            Address localAddress = IPConfig.FindNetwork(packet.SourceIP) ?? throw new InvalidOperationException("Address can not be null");
             TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, localAddress, packet.SourceIP);
             connection._listener = this;
             _children.Add(connection);
@@ -267,7 +267,7 @@ internal partial class TcpConnection
             if (acknowledgesSyn)
             {
                 Abort(SocketError.ConnectionRefused);
-                Serial.WriteString("[TCP] Connection refused by remote computer.\n");
+                Log.WriteString("[TCP] Connection refused by remote computer.\n");
             }
 
             return;
@@ -276,7 +276,7 @@ internal partial class TcpConnection
         if (packet._ack && !acknowledgesSyn)
         {
             SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
-            Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
+            Log.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
             return;
         }
 
@@ -309,7 +309,7 @@ internal partial class TcpConnection
         else
         {
             Status = Status.CLOSED;
-            Serial.WriteString("[TCP] Simultaneous open not supported.\n");
+            Log.WriteString("[TCP] Simultaneous open not supported.\n");
         }
     }
 

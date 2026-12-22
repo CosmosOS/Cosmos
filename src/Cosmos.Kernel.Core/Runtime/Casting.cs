@@ -95,6 +95,8 @@ internal static unsafe class Casting
     [RuntimeExport("RhTypeCast_CheckCastAny")]
     internal static unsafe object RhTypeCast_CheckCastAny(object obj, MethodTable* typeHandle)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = typeHandle;
         return obj;
     }
 

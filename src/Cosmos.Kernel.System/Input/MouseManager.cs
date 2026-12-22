@@ -1,9 +1,9 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core;
 using Cosmos.Kernel.HAL.Devices.Input;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Input;
 
@@ -18,7 +18,7 @@ public static class MouseManager
     /// <summary>
     /// Whether mouse support is enabled. Uses centralized feature flag.
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.MouseEnabled;
+    public static bool IsEnabled => KernelFeatures.Mouse;
 
     /// <summary>
     /// The published pointers, kept for the registration log and the count.
@@ -147,9 +147,9 @@ public static class MouseManager
 
         s_mice = [.. s_mice, mouse];
 
-        Core.IO.Serial.Write("[MouseManager] Registered mouse, total: ");
-        Core.IO.Serial.WriteNumber((uint)s_mice.Length);
-        Core.IO.Serial.Write("\n");
+        Log.Write("[MouseManager] Registered mouse, total: ");
+        Log.WriteNumber((uint)s_mice.Length);
+        Log.Write("\n");
     }
 
     /// <summary>
@@ -177,9 +177,9 @@ public static class MouseManager
 
         s_mice = kept.ToArray();
 
-        Core.IO.Serial.Write("[MouseManager] Unregistered mouse, total: ");
-        Core.IO.Serial.WriteNumber((uint)s_mice.Length);
-        Core.IO.Serial.Write("\n");
+        Log.Write("[MouseManager] Unregistered mouse, total: ");
+        Log.WriteNumber((uint)s_mice.Length);
+        Log.Write("\n");
     }
 
     /// <summary>

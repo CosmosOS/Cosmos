@@ -1,8 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.CPU;
-using Cosmos.Kernel.Core.IO;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.Boot;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Input;
 
@@ -56,7 +56,7 @@ public static class SessionManager
     private static int s_switchRequest;
 
     /// <summary>Wakes the switching thread; null until keys are routed.</summary>
-    private static InterruptEvent? s_switchSignal;
+    private static KernelInterruptEvent? s_switchSignal;
 
     /// <summary>
     /// The primary console, tty1, or null while there is no
@@ -115,7 +115,7 @@ public static class SessionManager
         _ = Primary;
 
         List<ConsoleSession> sessions = [];
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_slots is not null)
             {
@@ -139,7 +139,7 @@ public static class SessionManager
     {
         _ = Primary;
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             return s_slots is not null && id >= 1 && id <= MaxSessions ? s_slots[id - 1] : null;
         }
@@ -193,7 +193,7 @@ public static class SessionManager
             throw new InvalidOperationException("A console session needs a thread of its own. Set CosmosEnableScheduler=true in your csproj to enable it.");
         }
 
-        if (!KernelThread.TryStart(() => Run(session, body)))
+        if (!KernelThreadLauncher.TryStart(() => Run(session, body)))
         {
             throw new InvalidOperationException($"The thread of console session {session.Name} did not start: the scheduler is not running.");
         }
@@ -230,7 +230,7 @@ public static class SessionManager
 
         int count = 0;
         bool registered = false;
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             // Checked masked: a session closed before this point is not
             // listed, one closed after it is unlisted by its Close().
@@ -273,7 +273,7 @@ public static class SessionManager
     internal static void Unregister(ConsoleSession session)
     {
         bool wasActive;
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_slots is not null && session.Id >= 1 && ReferenceEquals(s_slots[session.Id - 1], session))
             {
@@ -292,7 +292,7 @@ public static class SessionManager
     /// <summary>Makes <see cref="KernelConsole.Default"/> the primary console, tty1, on the display.</summary>
     private static void CreatePrimary(KernelConsole screen)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_primary is not null)
             {
@@ -312,7 +312,7 @@ public static class SessionManager
     {
         // Masked throughout, so two switches cannot interleave and leave two
         // screens painting the one canvas.
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             ConsoleSession? previous = Active;
             if (ReferenceEquals(previous, target))
@@ -356,7 +356,7 @@ public static class SessionManager
         }
         catch (Exception exception)
         {
-            Serial.WriteString($"[Sessions] {session.Name} ended with {exception.GetType().Name}: {exception.Message}\n");
+            Log.WriteString($"[Sessions] {session.Name} ended with {exception.GetType().Name}: {exception.Message}\n");
         }
         finally
         {
@@ -378,27 +378,27 @@ public static class SessionManager
             return;
         }
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_switchSignal is not null)
             {
                 return;
             }
 
-            s_switchSignal = new InterruptEvent();
+            s_switchSignal = new KernelInterruptEvent();
         }
 
-        if (!KernelThread.TryStart(SwitchOnRequest))
+        if (!KernelThreadLauncher.TryStart(SwitchOnRequest))
         {
             // Without the switching thread the primary console keeps taking
             // the keyboard's keys itself; other sessions get keys remotely.
-            Serial.WriteString("[Sessions] Keyboard routing did not start: the scheduler is not running\n");
+            Log.WriteString("[Sessions] Keyboard routing did not start: the scheduler is not running\n");
             return;
         }
 
         // Masked, so no key lands in the keyboard's queue between the drain
         // and the router taking over.
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             while (KeyboardManager.TryReadKey(out KeyEvent? pending))
             {
@@ -431,7 +431,7 @@ public static class SessionManager
     /// <summary>The switching thread: waits for a switch key, and shows the session it asks for.</summary>
     private static void SwitchOnRequest()
     {
-        InterruptEvent? signal = s_switchSignal;
+        KernelInterruptEvent? signal = s_switchSignal;
         if (signal is null)
         {
             return;

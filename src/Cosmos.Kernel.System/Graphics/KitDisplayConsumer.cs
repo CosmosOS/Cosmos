@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Display;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
@@ -110,18 +110,18 @@ internal sealed class KitDisplayConsumer : DisplayConsumer
         }
 
         DisplayMode mode = display.Display.Mode;
-        Serial.WriteString(Prefix);
-        Serial.WriteString("mode changed: ");
-        Serial.WriteString(display.DriverName);
-        Serial.WriteString(" \"");
-        Serial.WriteString(display.Name);
-        Serial.WriteString("\" now ");
-        Serial.WriteNumber(mode.Width);
-        Serial.WriteString("x");
-        Serial.WriteNumber(mode.Height);
-        Serial.WriteString("x");
-        Serial.WriteNumber(mode.BitsPerPixel);
-        Serial.WriteString("\n");
+        Log.WriteString(Prefix);
+        Log.WriteString("mode changed: ");
+        Log.WriteString(display.DriverName);
+        Log.WriteString(" \"");
+        Log.WriteString(display.Name);
+        Log.WriteString("\" now ");
+        Log.WriteNumber(mode.Width);
+        Log.WriteString("x");
+        Log.WriteNumber(mode.Height);
+        Log.WriteString("x");
+        Log.WriteNumber(mode.BitsPerPixel);
+        Log.WriteString("\n");
     }
 
     /// <summary>
@@ -186,7 +186,7 @@ internal sealed class KitDisplayConsumer : DisplayConsumer
     {
         if (displays.Length == 0)
         {
-            Serial.WriteString($"{Prefix}primary: none\n");
+            Log.WriteString($"{Prefix}primary: none\n");
             return;
         }
 
@@ -209,7 +209,7 @@ internal sealed class KitDisplayConsumer : DisplayConsumer
             reason = "driver published, first by node path";
         }
 
-        Serial.WriteString($"{Prefix}primary: {primary.DriverName} \"{primary.Name}\" ({reason})\n");
+        Log.WriteString($"{Prefix}primary: {primary.DriverName} \"{primary.Name}\" ({reason})\n");
     }
 
     /// <summary>The display of a published device, by reference: a scan of a copy-on-write array, allocation-free. Any context.</summary>

@@ -7,6 +7,8 @@ namespace Cosmos.Kernel.System.Graphics;
 /// </summary>
 public abstract class Image
 {
+    // The image API exposes its live pixel storage; an allocating copy would change pixel-buffer semantics.
+#pragma warning disable CA1819
     /// <summary>
     /// The raw data of the image. This array holds all of the pixel
     /// values of the raster image.
@@ -19,6 +21,7 @@ public abstract class Image
     /// nothing outside it derives an image.
     /// </remarks>
     public int[] RawData { get; internal set; } = null!;
+#pragma warning restore CA1819
 
     /// <summary>
     /// The width of the image.

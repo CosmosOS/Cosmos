@@ -8,7 +8,7 @@
 */
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
@@ -67,10 +67,13 @@ public class TcpOption
     /// </summary>
     public byte Length { get; internal set; }
 
+    // Retain the current nullable TCP option payload array contract.
+#pragma warning disable CA1819
     /// <summary>
     /// Gets the option payload (the bytes after the kind and length bytes), or null when the option has no payload.
     /// </summary>
     public byte[]? Data { get; internal set; }
+#pragma warning restore CA1819
 }
 
 /// <summary>
@@ -132,10 +135,13 @@ public class TcpPacket
     /// </summary>
     public InternetPacket Network { get; }
 
+    // This experimental packet seam forwards the live Ethernet frame, not a copy.
+#pragma warning disable CA1819
     /// <summary>
     /// The complete wire image of the frame, Ethernet header included.
     /// </summary>
     public byte[] RawData => Network.RawData;
+#pragma warning restore CA1819
 
     /// <summary>
     /// The source address of the carrying internet packet.
@@ -370,7 +376,7 @@ public class TcpPacket
         }
         else
         {
-            Serial.WriteString("[TCP] Checksum incorrect, segment dropped.\n");
+            Log.WriteString("[TCP] Checksum incorrect, segment dropped.\n");
         }
     }
 

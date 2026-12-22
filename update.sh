@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the newest Cosmos/Gen3 ZIP to the directory from which this script was invoked.
+# Install the newest Gen3 update ZIP, then run its gitcommand, then the requested action.
 set -euo pipefail
 exec python3 - "$@" <<'PY'
 import os, re, shutil, stat, sys, tempfile, zipfile
@@ -14,6 +14,132 @@ def log(message, status=None, stream=sys.stdout):
         print(prefix + body + '\033[0m', file=stream, flush=True)
     else:
         print('[UPDATE] ' + ((status + ': ') if status else '') + message, file=stream, flush=True)
+
+
+
+from contextlib import contextmanager
+
+@contextmanager
+def update_spinner(message):
+    import threading, time
+    if not sys.stdout.isatty():
+        log(message)
+        yield
+        return
+    stop = threading.Event()
+    start = time.monotonic()
+    width = 0
+    prefix = '\033[94m[UPDATE]\033[97m ' if 'NO_COLOR' not in os.environ else '[UPDATE] '
+    def animate():
+        nonlocal width
+        index = 0
+        while not stop.is_set():
+            try:
+                frame = "|/-\\"[index % 4]
+                body = f'{frame} {message} ({int(time.monotonic()-start)}s)'
+                body = body[:max(1,shutil.get_terminal_size((80,24)).columns-10)]
+                length = 9+len(body)
+                sys.stdout.write('\r'+prefix+body+' '*max(0,width-length))
+                sys.stdout.flush()
+                width = length
+            except (OSError, ValueError):
+                return
+            index += 1
+            stop.wait(.12)
+    thread = threading.Thread(target=animate,daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        try:
+            sys.stdout.write('\r'+' '*width+'\r')
+            sys.stdout.flush()
+        except (OSError,ValueError): pass
+
+
+def run_gitcommand(root, lock):
+    """Process local patch and intent-to-add commands without executing a shell."""
+    import subprocess, datetime, uuid
+    queue, running = root/'gitcommand', root/'gitcommand.running'
+    if running.exists() or running.is_symlink():
+        raise RuntimeError('An interrupted gitcommand remains in gitcommand.running. Review git status and the file before removing or renaming it.')
+    if lock is None: raise ValueError('Run the gitcommand queue from the Gen3 repository root.')
+    bootstrap = root/'artifacts/gitcommand-bootstrap/gitcommand'
+    if bootstrap.exists() or bootstrap.is_symlink():
+        if queue.exists() or queue.is_symlink():
+            raise ValueError('Both bootstrap and normal gitcommand queues are pending; review before proceeding.')
+        if bootstrap.is_symlink() or bootstrap.parent.is_symlink() or bootstrap.parent.parent.is_symlink() or not bootstrap.is_file():
+            raise ValueError('Bootstrap gitcommand must be a regular local file.')
+        bootstrap.rename(queue)
+    if not queue.exists() and not queue.is_symlink(): return
+    if queue.is_symlink() or not queue.is_file():
+        raise ValueError('gitcommand must be a regular local file.')
+    git = ['git', '-C', str(root)]
+    if Path(subprocess.check_output([*git,'rev-parse','--show-toplevel'],text=True).strip()).resolve() != root:
+        raise ValueError('Run the gitcommand queue from the Git repository root.')
+    pattern = re.compile(r"""^git\s+apply\s+(?:(--check)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"';|&<>]+))$""")
+    # One literal maintained file per command. No globs, directory staging,
+    # force, commit, deletion, shell evaluation or paths outside source roots.
+    add_pattern = re.compile(r'^git add --intent-to-add -- (?:"([A-Za-z0-9_ ./+-]+)"|([A-Za-z0-9_./+-]+))$')
+    source_roots = {'src','examples','tests','docs'}
+    source_extensions = {'.cs','.csproj','.fs','.fsproj','.vb','.vbproj','.c','.cc','.cpp','.h','.hpp','.s','.asm','.props','.targets','.slnx','.xml','.json','.md','.txt','.sh','.ps1','.bat','.cmd','.yml','.yaml','.config'}
+    def validate_add_name(name):
+        parts = name.split('/')
+        if len(parts)<2 or parts[0] not in source_roots or any(not part or part in ('.','..') or part.endswith((' ','.')) or part.lower() in {'bin','obj','artifacts','logs','.git'} or part.lower().startswith(('output-','.env')) for part in parts):
+            raise ValueError(f'Not a maintained source path: {name}')
+        if parts[-1].lower() not in {'.editorconfig','nuget.empty._'} and (Path(parts[-1]).suffix.lower() not in source_extensions or parts[-1][0]=='.' or parts[-1].lower()=='global.json'):
+            raise ValueError(f'Not a maintained source file: {name}')
+        return name
+    def validate_add_file(name):
+        path = root/name
+        for item in [path,*path.parents]:
+            if item==root: break
+            if item.is_symlink(): raise ValueError(f'Linked source path: {name}')
+        if not path.is_file(): raise ValueError(f'Expected one regular source file: {name}')
+    commands = []
+    for number, raw in enumerate(queue.read_text(encoding='utf-8-sig').splitlines(),1):
+        line = raw.strip()
+        if not line or line.startswith('#'): continue
+        if line in ('git status','git status --short'):
+            commands.append((number,line,line.split()[1:])); continue
+        add = add_pattern.fullmatch(line)
+        if add:
+            name = validate_add_name(add.group(1) or add.group(2))
+            commands.append((number,line,['--literal-pathspecs','add','--intent-to-add','--',name])); continue
+        match = pattern.fullmatch(line)
+        if not match:
+            raise ValueError(f'gitcommand line {number}: expected git apply [--check] <patch>, git add --intent-to-add -- <source-file>, or git status [--short].')
+        check, double, single, bare = match.groups()
+        name = double or single or bare
+        if re.match(r'^\$HOME[\\/]',name):
+            relative = name[6:].replace('\\','/')
+            path = Path.home()/relative
+            if not path.is_file() and ('WSL_DISTRO_NAME' in os.environ or 'microsoft' in os.uname().release.lower()):
+                try:
+                    profile = subprocess.check_output(['cmd.exe','/d','/c','echo %USERPROFILE%'],text=True,stderr=subprocess.DEVNULL,cwd='/mnt/c').strip()
+                    path = Path(subprocess.check_output(['wslpath','-u',profile],text=True).strip())/relative
+                except (OSError, subprocess.CalledProcessError): pass
+        else:
+            path = root/name
+        path = path.resolve()
+        if not path.is_file(): raise ValueError(f'gitcommand line {number}: patch not found: {path}')
+        commands.append((number,line,['apply', *(['--check'] if check else []),'--',str(path)]))
+    queue.rename(running)
+    for number,line,args in commands:
+        log(f'gitcommand line {number}: {line}')
+        if args[0] == '--literal-pathspecs':
+            validate_add_file(args[-1])
+        result = subprocess.run([*git,*args])
+        if result.returncode:
+            raise RuntimeError(f'gitcommand line {number} failed (exit {result.returncode}). Review gitcommand.running; requested action not started.')
+    history = root/'artifacts/gitcommand-history'
+    history.mkdir(parents=True,exist_ok=True)
+    completed = history/(datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S-%f')+'-'+uuid.uuid4().hex+'.txt')
+    running.rename(completed)
+    log(f'gitcommand completed; archived to {completed}', 'PASS')
+
 
 def build_gen3(root, logs, iso):
     import hashlib, json, struct, subprocess, time, xml.etree.ElementTree as ET
@@ -80,7 +206,14 @@ def build_gen3(root, logs, iso):
             return True
         except (OSError,ValueError,zipfile.BadZipFile,struct.error): return False
     # Back up configuration to survive an interrupted process; do not touch global NuGet settings.
-    backup=Path(tempfile.mkdtemp(prefix='config-',dir=logs)); (backup/'global.json').write_bytes(original_global)
+    config_logs = logs/'config'
+    config_logs.mkdir(exist_ok=True)
+    for old_backup in logs.glob('config-*'):
+        if not old_backup.is_dir() or old_backup.is_symlink(): continue
+        destination = config_logs/old_backup.name
+        if not destination.exists(): old_backup.rename(destination)
+        else: log(f'Configuration backup already exists; preserving {old_backup}', 'WARN')
+    backup=Path(tempfile.mkdtemp(prefix='config-',dir=config_logs)); (backup/'global.json').write_bytes(original_global)
     if original_cfg is not None: (backup/'NuGet.Config').write_bytes(original_cfg)
     if original_dev_cfg is not None: (backup/'DevKernel.NuGet.Config').write_bytes(original_dev_cfg)
     try:
@@ -231,8 +364,9 @@ def build_gen3(root, logs, iso):
             if not (sdk_imports/name).is_file(): raise RuntimeError(f'SDK restore did not extract {name} into {sdk_imports}; see {logfile}')
         log('SDK package and cached imports verified.','PASS')
         if iso.exists(): iso.replace(iso.with_suffix('.iso.previous'))
-        run(['dotnet','publish',str(root/'examples/DevKernel/DevKernel.csproj'),'--no-restore','-c','Debug','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:UseSharedCompilation=false','-m:1','-nr:false','--disable-build-servers','-o',str(iso.parent),'-bl:'+str(logs/'Update-Build.binlog')])
-        if not iso.is_file() or not iso.stat().st_size: raise RuntimeError(f'New ISO not found: {iso}')
+        with update_spinner('Building DevKernel and creating ISO'):
+            run(['dotnet','publish',str(root/'examples/DevKernel/DevKernel.csproj'),'--no-restore','-c','Debug','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:UseSharedCompilation=false','-m:1','-nr:false','--disable-build-servers','-o',str(iso.parent),'-bl:'+str(logs/'Update-Build.binlog')])
+            if not iso.is_file() or not iso.stat().st_size: raise RuntimeError(f'New ISO not found: {iso}')
         log(f'Build completed in {time.monotonic()-start:.1f}s. ISO: {iso}','PASS')
     finally:
         globalfile.write_bytes(original_global)
@@ -431,26 +565,17 @@ def commit_gen3(message=None):
     log(f"Committed {git('rev-parse','--short','HEAD')} locally.", 'PASS')
     push_current_branch()
 
-lock = None
-try:
-    root = Path.cwd().resolve()
-    if (root/'global.json').is_file() and (root/'src').is_dir():
-        candidate = root/'artifacts'/'.updater-lock'
-        candidate.parent.mkdir(exist_ok=True)
-        try: candidate.mkdir()
-        except FileExistsError: raise RuntimeError(f'Another updater is active, or a stale lock exists: {candidate}. Do not remove while an updater is running.')
-        lock = candidate
-    if len(sys.argv) in (2,3) and sys.argv[1].lower() == 'commit':
-        commit_gen3(sys.argv[2] if len(sys.argv)==3 else None)
-        sys.exit(0)
-    if len(sys.argv) == 2 and sys.argv[1].lower() in ('build', 'run'):
-        action(sys.argv[1].lower())
-        sys.exit(0)
-    if len(sys.argv) > 2:
-        raise ValueError('Usage: update.sh [build|run|commit [message]|path-to-update.zip]')
-    root = Path.cwd().resolve()
-    if len(sys.argv) == 2:
-        archive = Path(sys.argv[1]).expanduser().resolve(strict=True)
+def install_gen3_archive(root, explicit=None):
+    import hashlib
+    history = root/'artifacts/updater-zip-history'
+    version_pattern = re.compile(r'^Gen3-Update-(\d+)-(\d+)-(\d+)(?: \(\d+\))?\.zip$',re.I)
+    def version(name):
+        match = version_pattern.fullmatch(name)
+        return tuple(map(int,match.groups())) if match else None
+    if explicit:
+        supplied = Path(explicit).expanduser()
+        if supplied.is_symlink() or not supplied.is_file() or supplied.suffix.lower() != '.zip': raise ValueError('Expected a regular ZIP file.')
+        archive = supplied.resolve()
     else:
         downloads = os.environ.get('COSMOS_DOWNLOADS')
         if not downloads and ('WSL_DISTRO_NAME' in os.environ or 'microsoft' in os.uname().release.lower()):
@@ -460,16 +585,42 @@ try:
                 home = Path(subprocess.check_output(['wslpath','-u',profile],text=True).strip())
                 downloads = next((str(d) for d in (home/'Documents/Downloads',home/'Downloads') if d.is_dir()),None)
             except (OSError, subprocess.CalledProcessError): pass
+        if not downloads and (Path.home()/'Documents/Downloads').is_dir():
+            downloads = str(Path.home()/'Documents/Downloads')
         if not downloads:
             import subprocess
             try:
                 downloads = subprocess.check_output(['xdg-user-dir', 'DOWNLOAD'], text=True, stderr=subprocess.DEVNULL).strip()
             except (OSError, subprocess.CalledProcessError):
-                downloads = str(Path.home() / 'Downloads')
-        candidates = [p for p in Path(downloads).expanduser().iterdir() if p.is_file() and not p.is_symlink() and re.match(r'^(Cosmos|Gen3)(?:[-_. ]|$)', p.stem, re.I) and p.suffix.lower() == '.zip']
+                downloads = str(Path.home()/'Documents/Downloads' if (Path.home()/'Documents/Downloads').is_dir() else Path.home()/'Downloads')
+        # Windows/WSL users share Documents/Downloads; prefer it on native Linux too if present.
+        folder = Path(downloads).expanduser()
+        if not folder.is_dir():
+            log('No pending Gen3 update ZIP.')
+            return
+        candidates = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink() and version(p.name)]
         if not candidates:
-            raise ValueError(f'No Cosmos/Gen3 update ZIP found in {downloads}')
-        archive = max(candidates, key=lambda p: (p.stat().st_mtime_ns, p.name)).resolve()
+            log('No pending Gen3 update ZIP.')
+            return
+        archive = max(candidates,key=lambda p:(version(p.name),p.stat().st_mtime_ns,p.name)).resolve()
+    current = version(archive.name)
+    if current and not explicit and history.is_dir():
+        for prior in history.glob('Gen3-Update-*.zip.sha256'):
+            installed = version(prior.name.removesuffix('.sha256'))
+            if installed and installed > current:
+                log('No newer Gen3 update ZIP.')
+                return
+    receipt_name = 'Gen3-Update-'+'-'.join(map(str,current))+'.zip.sha256' if current else archive.name+'.sha256'
+    history.mkdir(parents=True,exist_ok=True)
+    receipt = history/receipt_name
+    digest = hashlib.sha256()
+    with archive.open('rb') as source:
+        for block in iter(lambda: source.read(1024*1024),b''): digest.update(block)
+    digest = digest.hexdigest()
+    if receipt.exists():
+        if receipt.read_text(encoding='ascii').strip() != digest: raise ValueError(f'ZIP version already installed with different contents: {archive.name}. Use a new version.')
+        log(f'ZIP already installed: {archive.name}','PASS')
+        return
     log(f'ZIP: {archive}')
     log(f'Destination: {root}')
     with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(prefix='cosmos-update-') as temp:
@@ -487,6 +638,7 @@ try:
             if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
                 raise ValueError(f'Unsupported archive entry: {name}')
             key = '/'.join(parts).casefold()
+            if re.match(r'^(gitcommand\.running|artifacts/(\.updater-lock|updater-zip-history|gitcommand-history))(/|$)',key): raise ValueError(f'Protected update state: {name}')
             if key in seen: raise ValueError(f'Duplicate archive path: {name}')
             seen.add(key)
             relative = Path(*parts)
@@ -507,8 +659,18 @@ try:
             with z.open(info) as source, target.open('xb') as output:
                 shutil.copyfileobj(source, output)
             if mode & 0o111: target.chmod(0o755)
+        if 'gitcommand' in seen and ((root/'gitcommand').exists() or (root/'gitcommand').is_symlink()):
+            for _,relative,is_dir,_ in entries:
+                if is_dir: continue
+                target = root/relative
+                if not target.is_file() or not __import__('filecmp').cmp(target,stage/relative,shallow=False):
+                    raise ValueError('A different gitcommand is already pending or the bootstrap files differ. Complete or move the queue before installing.')
+            receipt.write_text(digest+'\n',encoding='ascii')
+            log('ZIP already extracted; recorded installation.','PASS')
+            return
         count = 0
-        for _, relative, is_dir, _ in entries:
+        # Publish the queue after the other files are installed.
+        for _, relative, is_dir, _ in sorted(entries,key=lambda entry: entry[1].as_posix().casefold()=='gitcommand'):
             target = root / relative
             if is_dir: target.mkdir(parents=True, exist_ok=True); continue
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +683,40 @@ try:
             finally:
                 if tmp.exists(): tmp.unlink()
             count += 1
+    receipt.write_text(digest+'\n',encoding='ascii')
     log(f'Applied {count} files successfully.', 'PASS')
+
+
+lock = None
+try:
+    root = Path.cwd().resolve()
+    if (root/'global.json').is_file() and (root/'src').is_dir():
+        candidate = root/'artifacts'/'.updater-lock'
+        candidate.parent.mkdir(exist_ok=True)
+        try: candidate.mkdir()
+        except FileExistsError: raise RuntimeError(f'Another updater is active, or a stale lock exists: {candidate}. Do not remove while an updater is running.')
+        lock = candidate
+    if lock is None: raise ValueError('Run the updater from the Gen3 repository root.')
+    import subprocess
+    if Path(subprocess.check_output(['git','-C',str(root),'rev-parse','--show-toplevel'],text=True).strip()).resolve() != root:
+        raise ValueError('Run the updater from the Git repository root.')
+    if (root/'gitcommand.running').exists() or (root/'gitcommand.running').is_symlink():
+        raise RuntimeError('An interrupted gitcommand remains. Review gitcommand.running before installing an update.')
+    args = sys.argv[1:]
+    explicit = None
+    if args and args[0].lower() not in ('build','run','commit'):
+        explicit = args.pop(0)
+    action_name = args.pop(0).lower() if args else None
+    if (action_name not in (None,'build','run','commit') or len(args)>1 or (args and action_name!='commit')):
+        raise ValueError('Usage: update.sh [ZIP] [build|run|commit [message]]')
+    if (root/'artifacts/gitcommand-bootstrap/gitcommand').exists():
+        run_gitcommand(root,lock)
+    install_gen3_archive(root,explicit)
+    run_gitcommand(root,lock)
+    if action_name == 'commit':
+        commit_gen3(args[0] if args else None)
+    elif action_name in ('build','run'):
+        action(action_name)
 except Exception as exc:
     log(str(exc), 'FAIL', sys.stderr)
     sys.exit(1)

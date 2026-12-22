@@ -213,6 +213,8 @@ public static class UdpClientPlug
     [PlugMember]
     public static void Dispose(UdpClient aThis, bool disposing)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = disposing;
         int id = GetId(aThis);
         if (s_clientSockets.TryGetValue(id, out var socket))
         {

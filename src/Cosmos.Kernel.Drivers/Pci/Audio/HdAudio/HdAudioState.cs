@@ -353,6 +353,8 @@ internal sealed class HdAudioState : IAudioOutput
     /// <param name="context">The kit's interrupt context.</param>
     internal void OnInterrupt(InterruptContext context)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = context;
         byte status = _registers.Read8(_streamBase + HdAudioRegisters.StreamStatus);
         if ((status & HdAudioRegisters.StreamStatusWriteClearMask) == 0)
         {

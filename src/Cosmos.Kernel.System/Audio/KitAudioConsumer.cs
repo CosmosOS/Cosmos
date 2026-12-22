@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Audio;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
@@ -77,7 +77,7 @@ internal sealed class KitAudioConsumer : AudioConsumer
         Volatile.Write(ref _devices, devices);
 
         AudioDevice published = devices[0];
-        Serial.WriteString($"{Prefix}primary: {published.DriverName} \"{published.Name}\"\n");
+        Log.WriteString($"{Prefix}primary: {published.DriverName} \"{published.Name}\"\n");
     }
 
     /// <inheritdoc/>
@@ -101,7 +101,7 @@ internal sealed class KitAudioConsumer : AudioConsumer
         }
 
         Volatile.Write(ref _devices, devices);
-        Serial.WriteString($"{Prefix}withdrawn: \"{found.Name}\"\n");
+        Log.WriteString($"{Prefix}withdrawn: \"{found.Name}\"\n");
     }
 
     /// <inheritdoc/>
@@ -119,16 +119,16 @@ internal sealed class KitAudioConsumer : AudioConsumer
             return;
         }
 
-        Serial.WriteString(Prefix);
-        Serial.WriteString("format changed: \"");
-        Serial.WriteString(found.Name);
-        Serial.WriteString("\" now ");
-        Serial.WriteNumber(found.SampleRate);
-        Serial.WriteString(" Hz, ");
-        Serial.WriteNumber(found.Format.Channels);
-        Serial.WriteString(" ch, ");
-        Serial.WriteNumber((uint)found.Format.ChannelSize * 8);
-        Serial.WriteString("-bit\n");
+        Log.WriteString(Prefix);
+        Log.WriteString("format changed: \"");
+        Log.WriteString(found.Name);
+        Log.WriteString("\" now ");
+        Log.WriteNumber(found.SampleRate);
+        Log.WriteString(" Hz, ");
+        Log.WriteNumber(found.Format.Channels);
+        Log.WriteString(" ch, ");
+        Log.WriteNumber((uint)found.Format.ChannelSize * 8);
+        Log.WriteString("-bit\n");
     }
 
     /// <summary>A stable insertion sort by node path: equal entries keep their publication order.</summary>

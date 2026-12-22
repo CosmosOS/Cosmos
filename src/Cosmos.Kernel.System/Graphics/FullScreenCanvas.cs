@@ -1,6 +1,5 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
 using Cosmos.Kernel.System.Graphics.Rendering3D;
 
 namespace Cosmos.Kernel.System.Graphics;
@@ -146,7 +145,7 @@ internal static class FullScreenCanvas
     /// <exception cref="InvalidOperationException">Graphics support is compiled out.</exception>
     private static void ThrowIfGraphicsDisabled()
     {
-        if (!CosmosFeatures.GraphicsEnabled)
+        if (!KernelFeatures.Graphics)
         {
             throw new InvalidOperationException("Graphics support is disabled. Set CosmosEnableGraphics=true in your csproj to enable it.");
         }

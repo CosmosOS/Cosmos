@@ -145,6 +145,7 @@ public sealed class WaveAudioStream : SeekableAudioStream
 
         long offset = WaveHeader.FirstChunkOffset;
         Span<byte> chunk = stackalloc byte[WaveHeader.ChunkHeaderBytes];
+        Span<byte> fields = stackalloc byte[WaveHeader.MinimumFormatChunkBytes];
 
         for (int walked = 0; walked < MaxChunks; walked++)
         {
@@ -158,11 +159,7 @@ public sealed class WaveAudioStream : SeekableAudioStream
 
             if (WaveHeader.Tagged(chunk, 0, "fmt "))
             {
-                int wanted = length > WaveHeader.MinimumFormatChunkBytes
-                    ? WaveHeader.MinimumFormatChunkBytes
-                    : (int)length;
-                Span<byte> fields = stackalloc byte[WaveHeader.MinimumFormatChunkBytes];
-                if (file.Read(fields[..wanted]) != wanted)
+                if (length < fields.Length || file.Read(fields) != fields.Length)
                 {
                     return false;
                 }

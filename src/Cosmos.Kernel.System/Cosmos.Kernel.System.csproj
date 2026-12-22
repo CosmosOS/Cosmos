@@ -44,6 +44,7 @@
     </PropertyGroup>
     <ItemGroup>
       <_KernelVersionCsLine Include="// &lt;auto-generated/&gt;" />
+      <_KernelVersionCsLine Include="#nullable enable" />
       <_KernelVersionCsLine Include="namespace Cosmos.Kernel.System%3B" />
       <_KernelVersionCsLine Include="public abstract partial class Kernel" />
       <_KernelVersionCsLine Include="{" />

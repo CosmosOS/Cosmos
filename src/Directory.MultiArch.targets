@@ -33,6 +33,12 @@
   <!-- Static inclusion of staged files - evaluated at project load time -->
   <!-- These files exist from previous build/staging -->
   <ItemGroup Condition="'$(IsMultiArchPackage)' == 'true'">
+    <!-- Like Cosmospolitan, advertise compatibility without placing an
+         architecture-specific DLL in the architecture-neutral lib folder.
+         Gen3 supports both kernel target frameworks; its generated build
+         props still resolve the correct RID-specific DLL. -->
+    <None Include="$(MSBuildThisFileDirectory)NuGet.Empty._" Pack="true"
+          PackagePath="lib/net10.0/_._;lib/net11.0/_._" />
     <None Include="$(MultiArchStagingBase)build/$(PackageId).props"
           Condition="Exists('$(MultiArchStagingBase)build/$(PackageId).props')">
       <Pack>true</Pack>

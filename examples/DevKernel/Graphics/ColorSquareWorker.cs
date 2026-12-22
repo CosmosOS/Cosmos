@@ -49,16 +49,23 @@ internal static class ColorSquareWorker
 
     private static void Run()
     {
-        if (KernelConsole.Default.Canvas.Mode.Width == 0 || KernelConsole.Default.Canvas.Mode.Height == 0)
+        KernelConsole? console = KernelConsole.Default;
+        if (console is null)
         {
             return;
         }
 
-        int x = KernelConsole.Default.Canvas.Mode.Width >= SquareSize + Margin * HalfDivisor
-            ? KernelConsole.Default.Canvas.Mode.Width - SquareSize - Margin
+        Canvas canvas = console.Canvas;
+        if (canvas.Mode.Width == 0 || canvas.Mode.Height == 0)
+        {
+            return;
+        }
+
+        int x = canvas.Mode.Width >= SquareSize + Margin * HalfDivisor
+            ? canvas.Mode.Width - SquareSize - Margin
             : Margin;
-        int y = KernelConsole.Default.Canvas.Mode.Height >= SquareSize + Margin * HalfDivisor
-            ? KernelConsole.Default.Canvas.Mode.Height - SquareSize - Margin
+        int y = canvas.Mode.Height >= SquareSize + Margin * HalfDivisor
+            ? canvas.Mode.Height - SquareSize - Margin
             : Margin;
 
         int frame = 0;
@@ -66,10 +73,10 @@ internal static class ColorSquareWorker
         while (true)
         {
             GetPhaseColor(frame % ColorCyclePhaseCount, out byte r, out byte g, out byte b);
-            DrawShadedSquare(x, y, r, g, b);
+            DrawShadedSquare(canvas, x, y, r, g, b);
 
             frame++;
-            KernelConsole.Default.Canvas.Display();
+            canvas.Display();
             SysThread.Sleep(FrameDelayMs);
         }
     }
@@ -116,7 +123,7 @@ internal static class ColorSquareWorker
     }
 
     /// <summary>Fills the square, dimming each pixel with its squared distance from the center.</summary>
-    private static void DrawShadedSquare(int x, int y, byte r, byte g, byte b)
+    private static void DrawShadedSquare(Canvas canvas, int x, int y, byte r, byte g, byte b)
     {
         for (int dy = 0; dy < SquareSize; dy++)
         {
@@ -136,7 +143,7 @@ internal static class ColorSquareWorker
                 byte pb = (byte)((b * factor) / ColorChannelMax);
                 uint pixelColor = (uint)((pr << RedShiftBits) | (pg << GreenShiftBits) | pb);
 
-                KernelConsole.Default.Canvas.DrawPoint(pixelColor, x + dx, y + dy);
+                canvas.DrawPoint(pixelColor, x + dx, y + dy);
             }
         }
     }

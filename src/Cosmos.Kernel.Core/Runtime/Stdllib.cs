@@ -17,13 +17,20 @@ namespace System
             Optimized
         }
 
-        internal sealed class RuntimeExportAttribute(string entry) : Attribute
+        internal sealed class RuntimeExportAttribute : Attribute
         {
+            // Retain the compiler-recognised export name as attribute metadata.
+            public string EntryPoint { get; }
+
+            public RuntimeExportAttribute(string entry)
+            {
+                EntryPoint = entry;
+            }
         }
 
         internal sealed class RuntimeImportAttribute : Attribute
         {
-            public string DllName { get; }
+            public string? DllName { get; }
             public string EntryPoint { get; }
 
             public RuntimeImportAttribute(string entry)

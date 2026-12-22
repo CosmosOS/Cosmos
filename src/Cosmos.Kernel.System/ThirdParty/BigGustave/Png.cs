@@ -1,4 +1,6 @@
-﻿namespace BigGustave
+﻿#nullable enable annotations
+
+namespace BigGustave
 {
     using System;
     using System.IO;

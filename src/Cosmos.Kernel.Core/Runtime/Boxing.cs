@@ -110,6 +110,8 @@ internal static class Boxing
     [RuntimeExport("RhUnbox2")]
     public static unsafe byte* RhUnbox2(MethodTable* pUnboxToEEType, void* obj)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = pUnboxToEEType;
         Serial.WriteString(nameof(RhUnbox2));
         return (byte*)obj + sizeof(MethodTable*);
     }

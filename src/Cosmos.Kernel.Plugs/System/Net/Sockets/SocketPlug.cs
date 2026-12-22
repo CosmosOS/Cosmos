@@ -59,6 +59,8 @@ public static class SocketPlug
     [PlugMember(".ctor")]
     public static void Ctor(Socket aThis, AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = addressFamily;
         CheckSocket(aThis, socketType, protocolType);
     }
 
@@ -445,7 +447,7 @@ public static class SocketPlug
         if (sm.Status == Status.ESTABLISHED)
         {
             Log.WriteString("[SocketPlug] Client must be closed before setting a new connection.\n");
-            throw new Exception("Client must be closed before setting a new connection.");
+            throw new InvalidOperationException("Client must be closed before setting a new connection.");
         }
 
         // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
@@ -542,6 +544,8 @@ public static class SocketPlug
     [PlugMember]
     public static int Send(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = socketFlags;
         int id = GetId(aThis);
         if (!s_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
@@ -611,7 +615,7 @@ public static class SocketPlug
             }
 
             Log.WriteString("[SocketPlug] Client must be connected before sending data.\n");
-            throw new Exception("Client must be connected before sending data.");
+            throw new InvalidOperationException("Client must be connected before sending data.");
         }
 
         int timeout = s_sendTimeouts.TryGetValue(id, out int sendTimeout) ? sendTimeout : 0;
@@ -648,6 +652,8 @@ public static class SocketPlug
     [PlugMember]
     public static int SendTo(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, global::System.Net.EndPoint remoteEP)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = socketFlags;
         int id = GetId(aThis);
         if (!s_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {
@@ -689,6 +695,8 @@ public static class SocketPlug
     [PlugMember]
     public static int Receive(Socket aThis, Span<byte> buffer, SocketFlags socketFlags)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = socketFlags;
         int id = GetId(aThis);
         if (!s_protocolTypes.TryGetValue(id, out var proto))
         {
@@ -810,6 +818,8 @@ public static class SocketPlug
     [PlugMember]
     public static int ReceiveFrom(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, ref global::System.Net.EndPoint remoteEP)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = socketFlags;
         int id = GetId(aThis);
         if (!s_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {

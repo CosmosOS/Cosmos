@@ -2,8 +2,7 @@
 
 using System.Diagnostics;
 using System.Net.Sockets;
-using Cosmos.Kernel.Core.IO;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Timers;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -141,7 +140,7 @@ internal partial class TcpConnection
     /// </summary>
     private static void EnsureTimersRun()
     {
-        if (s_timerAlarm != 0 || !SchedulerManager.IsRunning)
+        if (s_timerAlarm != 0 || !SchedulerDiagnostics.IsRunning)
         {
             return;
         }
@@ -214,7 +213,7 @@ internal partial class TcpConnection
 
         if (_retransmissions >= MaximumRetransmissions)
         {
-            Serial.WriteString("[TCP] No acknowledgment after the last retransmission, connection given up\n");
+            Log.WriteString("[TCP] No acknowledgment after the last retransmission, connection given up\n");
             Abort(SocketError.TimedOut);
             return;
         }

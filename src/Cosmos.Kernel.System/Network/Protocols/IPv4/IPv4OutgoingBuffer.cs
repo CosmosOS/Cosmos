@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols.Arp;
 
@@ -119,7 +119,7 @@ internal static class IPv4OutgoingBuffer
                 iterations++;
                 if (iterations >= MaxIterations)
                 {
-                    Serial.WriteString("[IPv4OutgoingBuffer] Queue abandoned: no ARP reply, or the device kept refusing frames\n");
+                    Log.WriteString("[IPv4OutgoingBuffer] Queue abandoned: no ARP reply, or the device kept refusing frames\n");
                     foreach (BufferEntry entry in s_queue)
                     {
                         entry.Packet.ReleaseFrame();
@@ -238,7 +238,7 @@ internal static class IPv4OutgoingBuffer
             return Transmit(entry, mac);
         }
 
-        Serial.WriteString("[IPv4OutgoingBuffer] Sending ARP request\n");
+        Log.WriteString("[IPv4OutgoingBuffer] Sending ARP request\n");
         ArpRequestEthernet request = new(
             entry.NIC.MacAddress,
             entry.Packet.SourceIP,

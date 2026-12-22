@@ -17,8 +17,11 @@ public sealed class SyntheticAccess
     private readonly SyntheticPage? _page;
     private readonly int _windowBytes;
 
+    // The synthetic device exposes the same caller-owned test buffer; copying it would break test mutation semantics.
+#pragma warning disable CA1819
     /// <summary>The bytes the test attached.</summary>
     public byte[] Data { get; }
+#pragma warning restore CA1819
 
     /// <summary>True when the device has a register window (resource 0).</summary>
     public bool HasWindow => _page is not null;

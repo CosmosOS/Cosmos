@@ -121,6 +121,9 @@ public class IPPacket : InternetPacket
     /// </summary>
     internal override bool TransportChecksumRequired => false;
 
+    // Intentional IPv4 extension seam: base constructors and protocol internals
+    // are restricted to this assembly; retain external IPPacket derivation.
+#pragma warning disable RS0022
     /// <summary>
     /// Initializes a new instance of the <see cref="IPPacket"/> class over
     /// existing frame bytes. The array is aliased, not copied, and neither
@@ -133,6 +136,7 @@ public class IPPacket : InternetPacket
         _sourceIP = new Address4(RawData, 26);
         _destinationIP = new Address4(RawData, 30);
     }
+#pragma warning restore RS0022
 
     /// <summary>
     /// Initializes a new instance of the <see cref="IPPacket"/> class. The
@@ -183,6 +187,9 @@ public class IPPacket : InternetPacket
     {
     }
 
+    // Intentional IPv4 extension seam: base constructors and protocol internals
+    // are restricted to this assembly; retain external IPPacket derivation.
+#pragma warning disable RS0022
     /// <summary>
     /// Initializes a new instance of the <see cref="IPPacket"/> class,
     /// writing the complete IPv4 header: TTL 0x80, a fragment ID drawn from
@@ -200,6 +207,7 @@ public class IPPacket : InternetPacket
         : this(srcMac, destMac, dataLength, protocol, source, dest, flags, new byte[dataLength + 14 + 20])
     {
     }
+#pragma warning restore RS0022
 
     /// <summary>
     /// Writes the Ethernet header and the complete IPv4 header into

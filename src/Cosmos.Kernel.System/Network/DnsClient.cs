@@ -7,7 +7,7 @@
 *                   Port of Cosmos Code.
 */
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network.Protocols.Dns;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
 using Cosmos.Kernel.System.Timers;
@@ -114,7 +114,7 @@ public sealed class DnsClient : UdpClient
             // The parser stopped at a malformed section. The reply is dropped
             // whole, as a reply with a server error is: an address list cut
             // short would read as a shorter list.
-            Serial.WriteString("[DNS] Malformed reply, dropping\n");
+            Log.WriteString("[DNS] Malformed reply, dropping\n");
             return null;
         }
 

@@ -108,8 +108,8 @@ internal static class NetworkCommands
         }
 
         Terminal.Success("Network configured!\n");
-        Terminal.InfoLine("IP", session.LocalIp!.ToString());
-        Terminal.InfoLine("Gateway", session.GatewayIp!.ToString());
+        Terminal.InfoLine("IP", session.LocalIp?.ToString() ?? "(unconfigured)");
+        Terminal.InfoLine("Gateway", session.GatewayIp?.ToString() ?? "(unconfigured)");
     }
 
     private static void ShowNetworkInfo(NetworkSession session)
@@ -141,9 +141,9 @@ internal static class NetworkCommands
             }
         }
 
-        if (session.IsConfigured && session.LocalIp != null)
+        if (session.IsConfigured && session.LocalIp is not null)
         {
-            Terminal.InfoLine("IP Address", session.LocalIp.ToString());
+            Terminal.InfoLine("IP Address", session.LocalIp.ToString() ?? "(unknown)");
         }
     }
 
@@ -219,7 +219,7 @@ internal static class NetworkCommands
     private static void PrintDatagram(EndPoint source, byte[] data)
     {
         Log.Write("[UDP] Received datagram from ");
-        Log.WriteString(source.Address.ToString());
+        Log.WriteString(source.Address.ToString() ?? "(unknown)");
         Log.Write(":");
         Log.WriteNumber((ulong)source.Port);
         Log.Write(" -> port ");
@@ -293,9 +293,9 @@ internal static class NetworkCommands
         session.AdoptLease(netConfig.Address, netConfig.DefaultGateway);
 
         Terminal.Success("DHCP configuration successful!");
-        Terminal.InfoLine("IP Address", netConfig.Address.ToString());
-        Terminal.InfoLine("Subnet", netConfig.SubnetMask.ToString());
-        Terminal.InfoLine("Gateway", netConfig.DefaultGateway.ToString());
+        Terminal.InfoLine("IP Address", netConfig.Address.ToString() ?? "(unknown)");
+        Terminal.InfoLine("Subnet", netConfig.SubnetMask.ToString() ?? "(unknown)");
+        Terminal.InfoLine("Gateway", netConfig.DefaultGateway.ToString() ?? "(unknown)");
         Console.WriteLine();
     }
 
@@ -324,7 +324,7 @@ internal static class NetworkCommands
         Address? resolvedIP = dnsClient.Receive(DnsReceiveTimeoutMs);
 
         // TODO support IPv6
-        if (resolvedIP != null && resolvedIP != Address4.Zero)
+        if (resolvedIP is not null && resolvedIP != Address4.Zero)
         {
             Terminal.Success(domain + " -> " + resolvedIP.ToString());
         }

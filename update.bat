@@ -4,6 +4,7 @@ set "COSMOS_UPDATER_SELF=%~f0"
 set "COSMOS_UPDATER_ZIP=%~1"
 set "COSMOS_UPDATER_EXTRA=%~2"
 set "COSMOS_UPDATER_THIRD=%~3"
+set "COSMOS_UPDATER_FOURTH=%~4"
 powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $text=[IO.File]::ReadAllText($env:COSMOS_UPDATER_SELF); $marker='# POWERSHELL_PAYLOAD'; $i=$text.LastIndexOf($marker); if($i -lt 0){throw 'Missing updater payload'}; & ([scriptblock]::Create($text.Substring($i+$marker.Length)))" & if errorlevel 1 (exit /b 1) else (exit /b 0)
 # POWERSHELL_PAYLOAD
 $ErrorActionPreference = 'Stop'
@@ -53,6 +54,147 @@ function Write-UpdateLog([string]$Message, [string]$Status = '') {
         Write-Host $body -ForegroundColor $colour
     }
 }
+
+
+# Native timer writes only the console status line; child output remains in the build log.
+function Start-UpdateSpinner([string]$message) {
+    if ([Console]::IsOutputRedirected) { Write-UpdateLog $message; return $null }
+    try {
+        if (-not ('CosmosUpdateSpinner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+public sealed class CosmosUpdateSpinner : IDisposable {
+    private readonly object gate = new object();
+    private readonly string prefix, message;
+    private readonly Stopwatch watch = Stopwatch.StartNew();
+    private readonly Timer timer;
+    private int frame, width;
+    private bool stopped;
+    public CosmosUpdateSpinner(string message, bool ansi) {
+        this.message = message;
+        prefix = ansi ? "\u001b[94m[UPDATE]\u001b[97m " : "[UPDATE] ";
+        Render(null);
+        timer = new Timer(Render, null, 120, 120);
+    }
+    private void Render(object state) {
+        lock (gate) {
+            if (stopped) return;
+            try {
+                string body = "|/-\\"[frame++ & 3] + " " + message + " (" +
+                    (int)watch.Elapsed.TotalSeconds + "s)";
+                int limit = Math.Max(1, Console.WindowWidth - 10);
+                if (body.Length > limit) body = body.Substring(0, limit);
+                int length = 9 + body.Length;
+                Console.Write("\r" + prefix + body + new string(' ', Math.Max(0, width - length)));
+                width = length;
+            } catch (Exception) { /* Console may disappear; never interrupt a build. */ }
+        }
+    }
+    public void Dispose() {
+        lock (gate) {
+            if (stopped) return;
+            stopped = true;
+            timer.Dispose();
+            try { Console.Write("\r" + new string(' ', width) + "\r"); } catch (Exception) {}
+        }
+    }
+}
+'@
+        }
+        return (New-Object CosmosUpdateSpinner -ArgumentList $message,$ansi)
+    } catch { Write-UpdateLog $message; return $null }
+}
+
+# A gitcommand file is a local, one-shot patch queue, never a shell script.
+function Invoke-GitCommandFile([string]$root) {
+    $queue = Join-Path $root 'gitcommand'
+    $running = Join-Path $root 'gitcommand.running'
+    if (Test-Path -LiteralPath $running) { throw 'An interrupted gitcommand remains in gitcommand.running. Review git status and the file before removing or renaming it.' }
+    if (-not $updaterLock) { throw 'Run the gitcommand queue from the Gen3 repository root.' }
+    $bootstrap = Join-Path $root 'artifacts/gitcommand-bootstrap/gitcommand'
+    if (Test-Path -LiteralPath $bootstrap) {
+        if (Test-Path -LiteralPath $queue) { throw 'Both bootstrap and normal gitcommand queues are pending; review before proceeding.' }
+        $item = Get-Item -LiteralPath $bootstrap -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($item.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($item.Directory.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Bootstrap gitcommand must be a regular local file.' }
+        [IO.File]::Move($bootstrap,$queue)
+    }
+    if (-not (Test-Path -LiteralPath $queue)) { return }
+    $item = Get-Item -LiteralPath $queue -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'gitcommand must be a regular local file.' }
+    $top = & git -C $root rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($top) -ine [IO.Path]::GetFullPath($root)) { throw 'Run the gitcommand queue from the Git repository root.' }
+    # Validate the complete file before running any command. Intent-to-add
+    # accepts one literal maintained source file; commit/push remain explicit.
+    $addPattern = '^git add --intent-to-add -- (?:"([A-Za-z0-9_ ./+-]+)"|([A-Za-z0-9_./+-]+))$'
+    $sourceRoots = @('src','examples','tests','docs')
+    $sourceExtensions = @('.cs','.csproj','.fs','.fsproj','.vb','.vbproj','.c','.cc','.cpp','.h','.hpp','.s','.asm','.props','.targets','.slnx','.xml','.json','.md','.txt','.sh','.ps1','.bat','.cmd','.yml','.yaml','.config')
+
+    $pattern = '^git\s+apply\s+(?:(--check)\s+)?(?:"([^"]+)"|''([^'']+)''|([^\s"'';|&<>]+))$'
+    $commands = @()
+    $lineNo = 0
+    foreach ($raw in [IO.File]::ReadAllLines($queue)) {
+        $lineNo++
+        $line = $raw.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -ceq 'git status' -or $line -ceq 'git status --short') {
+            $commands += [pscustomobject]@{ Line=$lineNo; Text=$line; Args=@($line.Split(' ') | Select-Object -Skip 1) }
+            continue
+        }
+        if ($line -cmatch $addPattern) {
+            $name = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+            $parts = $name.Split('/')
+            if ($parts.Count -lt 2 -or $parts[0] -cnotin $sourceRoots) { throw "Not a maintained source path: $name" }
+            foreach ($part in $parts) {
+                if (-not $part -or $part -in '.', '..', 'bin', 'obj', 'artifacts', 'logs', '.git' -or $part -match '[ .]$|^output-|^\.env|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$') { throw "Not a maintained source path: $name" }
+            }
+            $leaf = $parts[-1]
+            if ($leaf -notin '.editorconfig','NuGet.Empty._' -and ([IO.Path]::GetExtension($leaf) -notin $sourceExtensions -or $leaf.StartsWith('.') -or $leaf -ieq 'global.json')) { throw "Not a maintained source file: $name" }
+            $commands += [pscustomobject]@{ Line=$lineNo; Text=$line; Args=@('--literal-pathspecs','add','--intent-to-add','--',$name); AddPath=$name }
+            continue
+        }
+        if ($line -cnotmatch $pattern) { throw "gitcommand line ${lineNo}: expected git apply [--check] <patch>, git add --intent-to-add -- <source-file>, or git status [--short]." }
+        $check = $Matches[1]
+        $path = if ($Matches[2]) { $Matches[2] } elseif ($Matches[3]) { $Matches[3] } else { $Matches[4] }
+        if ($path -match '^\$HOME[\\/]') { $path = Join-Path $HOME $path.Substring(6) }
+        if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $root $path }
+        $path = [IO.Path]::GetFullPath($path)
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "gitcommand line ${lineNo}: patch not found: $path" }
+        $gitArgs = @('apply')
+        if ($check) { $gitArgs += '--check' }
+        $gitArgs += @('--', $path)
+        $commands += [pscustomobject]@{ Line=$lineNo; Text=$line; Args=$gitArgs }
+    }
+    # Claim the queue before any mutation. An interrupted or failed queue is
+    # never automatically replayed; keep it for manual review instead.
+    [IO.File]::Move($queue,$running)
+    foreach ($command in $commands) {
+        Write-UpdateLog "gitcommand line $($command.Line): $($command.Text)"
+        $gitArgs = $command.Args
+        if ($command.AddPath) {
+            $cursor = $root
+            $parts = $command.AddPath.Split('/')
+            for ($j=0; $j -lt $parts.Count; $j++) {
+                $cursor = Join-Path $cursor $parts[$j]
+                $item = Get-Item -LiteralPath $cursor -Force
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (($j -lt $parts.Count-1) -ne $item.PSIsContainer)) { throw "Expected one regular source file: $($command.AddPath)" }
+            }
+        }
+        $old = $ErrorActionPreference
+        try { $ErrorActionPreference = 'Continue'; & git -C $root @gitArgs; $code = $LASTEXITCODE }
+        finally { $ErrorActionPreference = $old }
+        if ($code -ne 0) { throw "gitcommand line $($command.Line) failed (exit $code). Review gitcommand.running; requested action not started." }
+    }
+    $history = Join-Path $root 'artifacts/gitcommand-history'
+    [void][IO.Directory]::CreateDirectory($history)
+    $completed = Join-Path $history ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::Move($running,$completed)
+    Write-UpdateLog "gitcommand completed; archived to $completed" PASS
+}
+
 function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -78,7 +220,15 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
     $feed = Join-Path $artifacts 'package\release'; $state = Join-Path $artifacts 'updater'
     $cache = Join-Path $state 'nuget'; $stamp = Join-Path $state 'packages.json'; $staging = Join-Path $state 'package-staging'
     foreach ($d in @($feed,$state,$cache)) { [void][IO.Directory]::CreateDirectory($d) }
-    $backup = Join-Path $logs ('config-' + [Guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($backup)
+    $configLogs = Join-Path $logs 'config'
+    [void][IO.Directory]::CreateDirectory($configLogs)
+    foreach ($oldBackup in @(Get-ChildItem -LiteralPath $logs -Directory -Filter 'config-*')) {
+        if ($oldBackup.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $destination = Join-Path $configLogs $oldBackup.Name
+        if (-not (Test-Path -LiteralPath $destination)) { Move-Item -LiteralPath $oldBackup.FullName -Destination $destination }
+        else { Write-UpdateLog "Configuration backup already exists; preserving $($oldBackup.FullName)" WARN }
+    }
+    $backup = Join-Path $configLogs ('config-' + [Guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($backup)
     [IO.File]::WriteAllBytes((Join-Path $backup 'global.json'), $originalGlobal)
     if ($null -ne $originalCfg) { [IO.File]::WriteAllBytes((Join-Path $backup 'NuGet.Config'), $originalCfg) }
     if ($null -ne $originalDevCfg) { [IO.File]::WriteAllBytes((Join-Path $backup 'DevKernel.NuGet.Config'), $originalDevCfg) }
@@ -263,8 +413,11 @@ function Invoke-Gen3Build([string]$root, [string]$logs, [string]$iso) {
         foreach ($name in @('Sdk.props','Sdk.targets')) { if (-not (Test-Path -LiteralPath (Join-Path $sdkImports $name) -PathType Leaf)) { throw "SDK restore did not extract $name into $sdkImports; see $logfile" } }
         Write-UpdateLog 'SDK package and cached imports verified.' PASS
         if (Test-Path -LiteralPath $iso) { Move-Item -LiteralPath $iso -Destination "$iso.previous" -Force }
-        Invoke-Checked 'dotnet' @('publish',(Join-Path $root 'examples\DevKernel\DevKernel.csproj'),'--no-restore','-c','Debug','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:UseSharedCompilation=false','-m:1','-nr:false','--disable-build-servers','-o',(Split-Path -Parent $iso),"-bl:$(Join-Path $logs 'Update-Build.binlog')")
-        if (-not (Test-Path -LiteralPath $iso -PathType Leaf) -or (Get-Item -LiteralPath $iso).Length -eq 0) { throw "New ISO not found: $iso" }
+        $spinner = Start-UpdateSpinner 'Building DevKernel and creating ISO'
+        try {
+            Invoke-Checked 'dotnet' @('publish',(Join-Path $root 'examples\DevKernel\DevKernel.csproj'),'--no-restore','-c','Debug','-r','linux-x64','-p:CosmosArch=x64','-p:DefineConstants=ARCH_X64','-p:Platform=AnyCPU','-p:PlatformTarget=AnyCPU','-p:UseSharedCompilation=false','-m:1','-nr:false','--disable-build-servers','-o',(Split-Path -Parent $iso),"-bl:$(Join-Path $logs 'Update-Build.binlog')")
+            if (-not (Test-Path -LiteralPath $iso -PathType Leaf) -or (Get-Item -LiteralPath $iso).Length -eq 0) { throw "New ISO not found: $iso" }
+        } finally { if ($null -ne $spinner) { $spinner.Dispose() } }
         Write-UpdateLog ("Build completed in {0:F1}s. ISO: {1}" -f $timer.Elapsed.TotalSeconds,$iso) PASS
     } finally {
         [IO.File]::WriteAllBytes($globalfile,$originalGlobal)
@@ -437,6 +590,130 @@ function Invoke-Gen3Commit([string]$root, [string]$message) {
     Push-CurrentBranch
 }
 
+function Install-Gen3Archive([string]$root, [string]$explicit) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $history = Join-Path $root 'artifacts/updater-zip-history'
+    $versionPattern = '^Gen3-Update-(\d+)-(\d+)-(\d+)(?: \(\d+\))?\.zip$'
+    $version = $null
+    if ($explicit) {
+        $archive = Get-Item -LiteralPath $explicit -ErrorAction Stop
+        if ($archive.PSIsContainer -or ($archive.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $archive.Extension -ine '.zip') { throw 'Expected a regular ZIP file.' }
+    } else {
+        $downloads = $env:COSMOS_DOWNLOADS
+        if (-not $downloads) {
+            $downloads = Join-Path $env:USERPROFILE 'Documents\Downloads'
+            if (-not (Test-Path -LiteralPath $downloads -PathType Container)) { $downloads = Join-Path $env:USERPROFILE 'Downloads' }
+        }
+        if (-not (Test-Path -LiteralPath $downloads -PathType Container)) { Write-UpdateLog 'No pending Gen3 update ZIP.'; return }
+        $candidates = @(Get-ChildItem -LiteralPath $downloads -File | Where-Object {
+            $_.Name -match $versionPattern -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } | ForEach-Object {
+            if ($_.Name -match $versionPattern) {
+                [pscustomobject]@{File=$_; Version=[version]::new([int]$Matches[1],[int]$Matches[2],[int]$Matches[3])}
+            }
+        } | Sort-Object -Property @{Expression='Version';Descending=$true}, @{Expression={$_.File.LastWriteTimeUtc};Descending=$true})
+        if (-not $candidates.Count) { Write-UpdateLog 'No pending Gen3 update ZIP.'; return }
+        $archive = $candidates[0].File
+    }
+    if ($archive.Name -match $versionPattern) { $version = [version]::new([int]$Matches[1],[int]$Matches[2],[int]$Matches[3]) }
+    if ($version -and -not $explicit -and (Test-Path -LiteralPath $history)) {
+        foreach ($prior in @(Get-ChildItem -LiteralPath $history -File -Filter 'Gen3-Update-*.zip.sha256')) {
+            if ($prior.Name -match '^Gen3-Update-(\d+)-(\d+)-(\d+)\.zip\.sha256$') {
+                $installed = [version]::new([int]$Matches[1],[int]$Matches[2],[int]$Matches[3])
+                if ($installed -gt $version) { Write-UpdateLog 'No newer Gen3 update ZIP.'; return }
+            }
+        }
+    }
+    $receiptName = if ($version) { 'Gen3-Update-' + $version.ToString().Replace('.','-') + '.zip.sha256' } else { $archive.Name + '.sha256' }
+    [void][IO.Directory]::CreateDirectory($history)
+    $receipt = Join-Path $history $receiptName
+    $digest = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (Test-Path -LiteralPath $receipt) {
+        if ([IO.File]::ReadAllText($receipt).Trim() -ne $digest) { throw "ZIP version already installed with different contents: $($archive.Name). Use a new version." }
+        Write-UpdateLog "ZIP already installed: $($archive.Name)" PASS
+        return
+    }
+    Write-UpdateLog "ZIP: $($archive.FullName)"
+    Write-UpdateLog "Destination: $root"
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('cosmos-update-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+    $entries = New-Object 'System.Collections.Generic.List[object]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            $parts = $name.TrimEnd('/').Split('/')
+            foreach ($part in $parts) {
+                if (-not $part -or $part -in '.', '..', '.git' -or $part -match '[<>:"|?*\x00-\x1f]' -or $part -match '[ .]$' -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$') { throw "Unsafe archive path: $name" }
+            }
+            $relative = $parts -join '\'
+            if ($name -match '^(gitcommand\.running|artifacts/(\.updater-lock|updater-zip-history|gitcommand-history))(/|$)') { throw "Protected update state: $name" }
+            if (-not $seen.Add($relative)) { throw "Duplicate archive path: $name" }
+            # Unix file type, if present; reject links and special files.
+            $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
+            if ($kind -notin 0, 0x8000, 0x4000) { throw "Unsupported archive entry: $name" }
+            $directory = $name.EndsWith('/')
+            $dest = Join-Path $root $relative
+            if ($dest -ieq $archive.FullName) { throw 'Archive would overwrite itself' }
+            $cursor = $root
+            for ($j=0; $j -lt $parts.Count; $j++) {
+                $cursor = Join-Path $cursor $parts[$j]
+                $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
+                if ($item) {
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link or junction destination: $cursor" }
+                    if (($j -lt $parts.Count-1 -or $directory) -ne $item.PSIsContainer) { throw "File/directory conflict: $cursor" }
+                }
+            }
+            $entries.Add([pscustomobject]@{Entry=$entry; Relative=$relative; Directory=$directory})
+        }
+        # Extract to a temporary folder first, so invalid paths or ZIP data do not affect the repository.
+        foreach ($record in $entries) {
+            $target = Join-Path $stage $record.Relative
+            if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($record.Entry, $target, $false)
+        }
+    } finally { $zip.Dispose() }
+    if ($seen.Contains('gitcommand') -and (Test-Path -LiteralPath (Join-Path $root 'gitcommand'))) {
+        foreach ($record in $entries) {
+            if ($record.Directory) { continue }
+            $installedFile = Join-Path $root $record.Relative
+            $stagedFile = Join-Path $stage $record.Relative
+            if (-not (Test-Path -LiteralPath $installedFile -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $stagedFile -Algorithm SHA256).Hash) {
+                throw 'A different gitcommand is already pending or the bootstrap files differ. Complete or move the queue before installing.'
+            }
+        }
+        [IO.File]::WriteAllText($receipt,$digest,[Text.Encoding]::ASCII)
+        Write-UpdateLog 'ZIP already extracted; recorded installation.' PASS
+        return
+    }
+    $count = 0
+    # Publish the command queue only after every other archive file is in place.
+    foreach ($record in @($entries | Sort-Object @{Expression={if ($_.Relative -ieq 'gitcommand') {1} else {0}}})) {
+        $target = Join-Path $root $record.Relative
+        if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        $tmp = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-update-' + [Guid]::NewGuid().ToString('N'))
+        try {
+            [IO.File]::Copy((Join-Path $stage $record.Relative), $tmp, $false)
+            if ([IO.File]::Exists($target)) {
+                $backupFile = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-backup-' + [Guid]::NewGuid().ToString('N'))
+                [IO.File]::Replace($tmp, $target, $backupFile)
+                try { [IO.File]::Delete($backupFile) }
+                catch { Write-UpdateLog "Replacement succeeded; backup retained: $backupFile" WARN }
+            }
+            else { [IO.File]::Move($tmp, $target) }
+        } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+        $count++
+    }
+    [IO.File]::WriteAllText($receipt,$digest,[Text.Encoding]::ASCII)
+    Write-UpdateLog "Applied $count files successfully." PASS
+    } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+
 try {
     $root = (Get-Location).ProviderPath
     if ((Test-Path -LiteralPath (Join-Path $root 'global.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $root 'src') -PathType Container)) {
@@ -446,9 +723,24 @@ try {
         catch { throw "Another updater is active, or a stale lock exists: $candidate. Do not remove while an updater is running." }
         $updaterLock = $candidate
     }
+    if (-not $updaterLock) { throw 'Run the updater from the Gen3 repository root.' }
+    $top = & git -C $root rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($top) -ine [IO.Path]::GetFullPath($root)) { throw 'Run the updater from the Git repository root.' }
+    if (Test-Path -LiteralPath (Join-Path $root 'gitcommand.running')) { throw 'An interrupted gitcommand remains. Review gitcommand.running before installing an update.' }
+    if ($env:COSMOS_UPDATER_FOURTH) { throw 'Usage: update.bat [ZIP] [build|run|commit ["message"]]' }
     $action = $env:COSMOS_UPDATER_ZIP
-    if ($env:COSMOS_UPDATER_THIRD -or ($env:COSMOS_UPDATER_EXTRA -and $action -ine 'commit')) { throw 'Usage: update.bat [build|run|commit ["message"]|path-to-update.zip]' }
-    if ($action -ieq 'commit') { Invoke-Gen3Commit $root $env:COSMOS_UPDATER_EXTRA; exit 0 }
+    $message = $env:COSMOS_UPDATER_EXTRA
+    $explicit = $null
+    if ($action -and $action -notin 'build','run','commit') {
+        $explicit = $action
+        $action = $env:COSMOS_UPDATER_EXTRA
+        $message = $env:COSMOS_UPDATER_THIRD
+    } elseif ($env:COSMOS_UPDATER_THIRD) { throw 'Usage: update.bat [ZIP] [build|run|commit ["message"]]' }
+    if (($action -and $action -notin 'build','run','commit') -or ($message -and $action -ine 'commit')) { throw 'Usage: update.bat [ZIP] [build|run|commit ["message"]]' }
+    if (Test-Path -LiteralPath (Join-Path $root 'artifacts/gitcommand-bootstrap/gitcommand')) { Invoke-GitCommandFile $root }
+    Install-Gen3Archive $root $explicit
+    Invoke-GitCommandFile $root
+    if ($action -ieq 'commit') { Invoke-Gen3Commit $root $message; exit 0 }
     if ($action -in 'build', 'run') {
         $logs = Join-Path $root 'Logs\Windows'
         [void][IO.Directory]::CreateDirectory($logs)
@@ -525,83 +817,6 @@ try {
         Invoke-Gen3Build $root $logs $iso
         exit 0
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $root = (Get-Location).ProviderPath
-    if ($env:COSMOS_UPDATER_ZIP) {
-        $archive = Get-Item -LiteralPath $env:COSMOS_UPDATER_ZIP -ErrorAction Stop
-    } else {
-        $downloads = $env:COSMOS_DOWNLOADS
-        if (-not $downloads) {
-            $downloads = Join-Path $env:USERPROFILE 'Documents\Downloads'
-            if (-not (Test-Path -LiteralPath $downloads -PathType Container)) {
-                $downloads = Join-Path $env:USERPROFILE 'Downloads'
-            }
-        }
-        $archive = Get-ChildItem -LiteralPath $downloads -File | Where-Object {
-            $_.Extension -ieq '.zip' -and $_.BaseName -match '^(Cosmos|Gen3)([-_. ]|$)' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
-        } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
-        if (-not $archive) { throw "No Cosmos/Gen3 update ZIP found in $downloads" }
-    }
-    Write-UpdateLog "ZIP: $($archive.FullName)"
-    Write-UpdateLog "Destination: $root"
-    $stage = Join-Path ([IO.Path]::GetTempPath()) ('cosmos-update-' + [Guid]::NewGuid().ToString('N'))
-    [void][IO.Directory]::CreateDirectory($stage)
-    $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
-    $entries = New-Object 'System.Collections.Generic.List[object]'
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    try {
-        foreach ($entry in $zip.Entries) {
-            $name = $entry.FullName.Replace('\','/')
-            $parts = $name.TrimEnd('/').Split('/')
-            foreach ($part in $parts) {
-                if (-not $part -or $part -in '.', '..', '.git' -or $part -match '[<>:"|?*\x00-\x1f]' -or $part -match '[ .]$' -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$') { throw "Unsafe archive path: $name" }
-            }
-            $relative = $parts -join '\'
-            if (-not $seen.Add($relative)) { throw "Duplicate archive path: $name" }
-            # Unix file type, if present; reject links and special files.
-            $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
-            if ($kind -notin 0, 0x8000, 0x4000) { throw "Unsupported archive entry: $name" }
-            $directory = $name.EndsWith('/')
-            $dest = Join-Path $root $relative
-            if ($dest -ieq $archive.FullName) { throw 'Archive would overwrite itself' }
-            $cursor = $root
-            for ($j=0; $j -lt $parts.Count; $j++) {
-                $cursor = Join-Path $cursor $parts[$j]
-                $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
-                if ($item) {
-                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link or junction destination: $cursor" }
-                    if (($j -lt $parts.Count-1 -or $directory) -ne $item.PSIsContainer) { throw "File/directory conflict: $cursor" }
-                }
-            }
-            $entries.Add([pscustomobject]@{Entry=$entry; Relative=$relative; Directory=$directory})
-        }
-        # Extract to a temporary folder first, so invalid paths or ZIP data do not affect the repository.
-        foreach ($record in $entries) {
-            $target = Join-Path $stage $record.Relative
-            if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($record.Entry, $target, $false)
-        }
-    } finally { $zip.Dispose() }
-    $count = 0
-    foreach ($record in $entries) {
-        $target = Join-Path $root $record.Relative
-        if ($record.Directory) { [void][IO.Directory]::CreateDirectory($target); continue }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        $tmp = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-update-' + [Guid]::NewGuid().ToString('N'))
-        try {
-            [IO.File]::Copy((Join-Path $stage $record.Relative), $tmp, $false)
-            if ([IO.File]::Exists($target)) {
-                $backupFile = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.cosmos-backup-' + [Guid]::NewGuid().ToString('N'))
-                [IO.File]::Replace($tmp, $target, $backupFile)
-                try { [IO.File]::Delete($backupFile) }
-                catch { Write-UpdateLog "Replacement succeeded; backup retained: $backupFile" WARN }
-            }
-            else { [IO.File]::Move($tmp, $target) }
-        } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
-        $count++
-    }
-    Write-UpdateLog "Applied $count files successfully." PASS
 } catch {
     Write-UpdateLog $_.Exception.Message FAIL
     exit 1

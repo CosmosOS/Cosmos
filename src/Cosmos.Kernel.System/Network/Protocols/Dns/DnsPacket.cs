@@ -9,7 +9,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Dns;
@@ -149,12 +149,15 @@ public class DnsAnswer
     /// </summary>
     public ushort DataLength { get; internal set; }
 
+    // Preserve the existing nullable raw RDATA array contract for DNS record consumers.
+#pragma warning disable CA1819
     /// <summary>
     /// The raw RDATA bytes of the record: the four address bytes for an A record, but the encoded
     /// (possibly compressed) name bytes for a CNAME record. <see langword="null"/> on an answer
     /// this packet built rather than parsed: only the parse path fills it in.
     /// </summary>
     public byte[]? Address { get; internal set; }
+#pragma warning restore CA1819
 
     /// <summary>
     /// The decompressed CNAME target, set only for CNAME records; null for every other record type.
@@ -501,7 +504,7 @@ public class DnsPacketAnswer : DnsPacket
 
         if ((ushort)(DnsFlags & 0x0F) != (ushort)ReplyCode.OK)
         {
-            Serial.WriteString("[DNS] Packet response not OK. Passing packet.\n");
+            Log.WriteString("[DNS] Packet response not OK. Passing packet.\n");
             return;
         }
 

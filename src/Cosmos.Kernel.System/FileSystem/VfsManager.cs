@@ -1,10 +1,10 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Storage;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Storage;
-using SchedSpinLock = Cosmos.Kernel.Core.Scheduler.SpinLock;
 
 namespace Cosmos.Kernel.System.FileSystem;
 
@@ -46,7 +46,7 @@ public static partial class VfsManager
     private static VfsMount[] s_mounts = [];
 
     /// <summary>Serializes the replacement of <see cref="s_mounts"/>.</summary>
-    private static SchedSpinLock s_mountLock;
+    private static KernelSpinLock s_mountLock;
 
     /// <summary>
     /// All currently active mounts in registration order. The list returned
@@ -344,9 +344,9 @@ public static partial class VfsManager
 
         foreach (VfsMount mount in detached)
         {
-            Serial.WriteString("[VFS] ");
-            Serial.WriteString(mount.MountPoint);
-            Serial.WriteString(" detached: its disk is gone\n");
+            Log.WriteString("[VFS] ");
+            Log.WriteString(mount.MountPoint);
+            Log.WriteString(" detached: its disk is gone\n");
         }
     }
 

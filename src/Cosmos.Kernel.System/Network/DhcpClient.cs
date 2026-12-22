@@ -8,7 +8,7 @@
 *                   Port of Cosmos Code.
 */
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network.Protocols.IPv4;
 using Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
@@ -105,7 +105,7 @@ public sealed class DhcpClient : UdpClient
             byte messageType = packet.RawData[MessageTypeOffset];
             if (messageType == OfferMessageType)
             {
-                Serial.WriteString("[DHCP] Offer received.\n");
+                Log.WriteString("[DHCP] Offer received.\n");
                 return SendRequestPacket(device, packet.Client ?? throw new InvalidOperationException($"{nameof(packet.Client)} can not be null"));
             }
 
@@ -118,7 +118,7 @@ public sealed class DhcpClient : UdpClient
 
             if (messageType == NakMessageType)
             {
-                Serial.WriteString("[DHCP] Request declined by the server (NAK), no lease.\n");
+                Log.WriteString("[DHCP] Request declined by the server (NAK), no lease.\n");
                 Close();
                 return NoLease;
             }
@@ -227,12 +227,12 @@ public sealed class DhcpClient : UdpClient
             throw new InvalidOperationException("Parsing DHCP ACK Packet failed, can't apply network configuration.");
         }
 
-        Serial.WriteString("[DHCP ACK] Packet received, applying IP configuration...\n");
-        Serial.WriteString($"   Device      : {device.Name}\n");
-        Serial.WriteString($"   IP Address  : {packet.Client}\n");
-        Serial.WriteString($"   Subnet mask : {packet.Subnet?.ToString() ?? "null"}\n");
-        Serial.WriteString($"   Gateway     : {packet.Gateway?.ToString() ?? "null"}\n");
-        Serial.WriteString($"   DNS server  : {packet.DNS?.ToString() ?? "null"}\n");
+        Log.WriteString("[DHCP ACK] Packet received, applying IP configuration...\n");
+        Log.WriteString($"   Device      : {device.Name}\n");
+        Log.WriteString($"   IP Address  : {packet.Client}\n");
+        Log.WriteString($"   Subnet mask : {packet.Subnet?.ToString() ?? "null"}\n");
+        Log.WriteString($"   Gateway     : {packet.Gateway?.ToString() ?? "null"}\n");
+        Log.WriteString($"   DNS server  : {packet.DNS?.ToString() ?? "null"}\n");
 
         IPConfig.Enable(device, packet.Client, packet.Subnet ?? new Address4(255, 255, 255, 0), packet.Gateway ?? Address4.Zero);
         if (packet.DNS is not null)
@@ -240,6 +240,6 @@ public sealed class DhcpClient : UdpClient
             DnsConfig.Add(packet.DNS);
         }
 
-        Serial.WriteString("[DHCP CONFIG] IP configuration applied.\n");
+        Log.WriteString("[DHCP CONFIG] IP configuration applied.\n");
     }
 }

@@ -1,8 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.Memory;
-using Cosmos.Kernel.Core.Memory.GarbageCollector;
-using KernelHeap = Cosmos.Kernel.Core.Memory.Heap.Heap;
+using Cosmos.Kernel.HAL.Diagnostics;
 
 namespace Cosmos.Kernel.System.Diagnostics;
 
@@ -21,39 +19,39 @@ public static class MemoryDiagnostics
     /// <summary>
     /// Size of a physical page in bytes.
     /// </summary>
-    public static ulong PageSizeBytes => PageAllocator.PageSize;
+    public static ulong PageSizeBytes => MemoryQuery.PageSizeBytes;
 
     /// <summary>
     /// Total number of physical pages managed by the page allocator.
     /// </summary>
-    public static ulong TotalPages => PageAllocator.TotalPageCount;
+    public static ulong TotalPages => MemoryQuery.TotalPages;
 
     /// <summary>
     /// Number of physical pages currently free.
     /// </summary>
-    public static ulong FreePages => PageAllocator.FreePageCount;
+    public static ulong FreePages => MemoryQuery.FreePages;
 
     /// <summary>
     /// Total usable RAM in bytes, as reported by the bootloader memory map.
     /// </summary>
-    public static ulong RamSizeBytes => PageAllocator.RamSize;
+    public static ulong RamSizeBytes => MemoryQuery.RamSizeBytes;
 
     /// <summary>
     /// Percentage of time spent in the garbage collector during the most
     /// recent collection window, from 0 to 100.
     /// </summary>
-    public static int GcTimePercent => GarbageCollector.GetLastGCPercentTimeInGC();
+    public static int GcTimePercent => MemoryQuery.GcTimePercent;
 
     /// <summary>
     /// Number of collections the kernel collector has run since boot.
     /// </summary>
-    public static int TotalCollections => GarbageCollector.GetCollectionIndex();
+    public static int TotalCollections => MemoryQuery.TotalCollections;
 
     /// <summary>
     /// Number of objects the sweep phase has freed since boot, summed over
     /// every collection.
     /// </summary>
-    public static int TotalObjectsFreed => GarbageCollector.GetTotalObjectsFreed();
+    public static int TotalObjectsFreed => MemoryQuery.TotalObjectsFreed;
 
     /// <summary>
     /// Forces an immediate garbage collection and returns the number of
@@ -63,6 +61,6 @@ public static class MemoryDiagnostics
     /// <returns>Number of objects freed by the collection.</returns>
     public static int Collect()
     {
-        return KernelHeap.Collect();
+        return MemoryQuery.Collect();
     }
 }

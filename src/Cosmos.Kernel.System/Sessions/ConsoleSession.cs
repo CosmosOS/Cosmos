@@ -3,9 +3,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.Text;
-using Cosmos.Kernel.Core.CPU;
-using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.HAL.Boot;
+using Cosmos.Kernel.HAL.Diagnostics;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Input;
 
@@ -43,7 +43,7 @@ public abstract class ConsoleSession
     /// Keys the queue holds before it grows. The keyboard's interrupt handler
     /// queues onto it, and growing allocates, so it is sized for a burst of
     /// typing the reader has not caught up with rather than left to grow
-    /// from empty, as <see cref="InterruptEvent"/> pre-sizes its waiter list.
+    /// from empty, as <see cref="KernelInterruptEvent"/> pre-sizes its waiter list.
     /// </summary>
     private const int InputQueueCapacity = 64;
 
@@ -105,7 +105,7 @@ public abstract class ConsoleSession
     protected Color? ExplicitBackgroundColor { get; private set; }
 
     /// <summary>What a reader blocks on: signaled for every key queued, when the session closes, and by whatever else brings input, such as a remote session's connection.</summary>
-    private protected InterruptEvent InputSignal { get; } = new();
+    private protected KernelInterruptEvent InputSignal { get; } = new();
 
     /// <summary>The text colour as a console colour; white until set, and the nearest console colour once <see cref="ExactForegroundColor"/> was set to a colour outside the sixteen.</summary>
     /// <exception cref="ArgumentException">The value set is not one of the sixteen console colours.</exception>
@@ -115,7 +115,7 @@ public abstract class ConsoleSession
         set
         {
             ThrowIfUndefined(value);
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 Screen.SetForegroundColor(value);
                 ExplicitForeground = value;
@@ -133,7 +133,7 @@ public abstract class ConsoleSession
         set
         {
             ThrowIfUndefined(value);
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 Screen.SetBackgroundColor(value);
                 ExplicitBackground = value;
@@ -150,7 +150,7 @@ public abstract class ConsoleSession
         set
         {
             ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 Screen.ForegroundColor = value;
                 ExplicitForeground = nearest;
@@ -167,7 +167,7 @@ public abstract class ConsoleSession
         set
         {
             ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 Screen.BackgroundColor = value;
                 ExplicitBackground = nearest;
@@ -189,7 +189,7 @@ public abstract class ConsoleSession
         get => Screen.CursorVisible;
         set
         {
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 Screen.CursorVisible = value;
                 OnCursorVisibilityChanged(value);
@@ -213,7 +213,7 @@ public abstract class ConsoleSession
             }
 
             PollInput();
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 return _input.Count > 0 || IsClosed;
             }
@@ -269,7 +269,7 @@ public abstract class ConsoleSession
     /// <summary>Writes a character at the cursor.</summary>
     internal void Write(char value)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             WriteCore(value);
         }
@@ -278,7 +278,7 @@ public abstract class ConsoleSession
     /// <summary>Writes characters at the cursor.</summary>
     internal void Write(ReadOnlySpan<char> text)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             foreach (char c in text)
             {
@@ -290,7 +290,7 @@ public abstract class ConsoleSession
     /// <summary>Clears the screen and homes the cursor.</summary>
     internal void Clear()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.Clear();
             OnCleared();
@@ -300,7 +300,7 @@ public abstract class ConsoleSession
     /// <summary>Puts back the default colours.</summary>
     internal void ResetColors()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.ResetColors();
             ExplicitForeground = null;
@@ -314,7 +314,7 @@ public abstract class ConsoleSession
     /// <summary>Moves the cursor; a position off the screen is ignored.</summary>
     internal void SetCursorPosition(int left, int top)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.SetCursorPosition(left, top);
             OnCursorMoved();
@@ -324,7 +324,7 @@ public abstract class ConsoleSession
     /// <summary>Moves the cursor one column left; a no-op in the first column.</summary>
     internal void MoveCursorLeft()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.MoveCursorLeft();
             OnCursorMoved();
@@ -334,7 +334,7 @@ public abstract class ConsoleSession
     /// <summary>Moves the cursor one column right; a no-op in the last column.</summary>
     internal void MoveCursorRight()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.MoveCursorRight();
             OnCursorMoved();
@@ -362,7 +362,7 @@ public abstract class ConsoleSession
     /// </summary>
     protected internal void EnqueueInput(KeyEvent key)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             _input.Enqueue(key);
         }
@@ -377,7 +377,7 @@ public abstract class ConsoleSession
     internal bool TryReadKey([NotNullWhen(true)] out KeyEvent? key)
     {
         PollInput();
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             return _input.TryDequeue(out key);
         }
@@ -387,7 +387,7 @@ public abstract class ConsoleSession
     internal bool TryPeekKey([NotNullWhen(true)] out KeyEvent? key)
     {
         PollInput();
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             return _input.TryPeek(out key);
         }
@@ -519,7 +519,7 @@ public abstract class ConsoleSession
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="cols"/> or <paramref name="rows"/> is less than 1.</exception>
     protected void Resize(int cols, int rows)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             Screen.Resize(cols, rows);
             OnCursorMoved();
@@ -619,13 +619,9 @@ public abstract class ConsoleSession
     /// </summary>
     private void WaitForInput()
     {
-        SchedulerThread? current = SchedulerManager.IsReady
-            ? SchedulerManager.CurrentCpuState?.CurrentThread
-            : null;
-
-        if (current is null || current.IsIdle)
+        if (!SchedulerQuery.CanBlockCurrentThread())
         {
-            PlatformHAL.CpuOps?.Halt();
+            CpuControl.HaltIfAvailable();
         }
         else
         {

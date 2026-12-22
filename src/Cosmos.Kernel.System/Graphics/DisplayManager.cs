@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
 namespace Cosmos.Kernel.System.Graphics;
@@ -23,7 +22,7 @@ public static class DisplayManager
     /// Whether graphics support is compiled into this kernel
     /// (the <c>CosmosEnableGraphics</c> feature switch).
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.GraphicsEnabled;
+    public static bool IsEnabled => KernelFeatures.Graphics;
 
     /// <summary>How many displays are published now. Any context.</summary>
     public static int Count => s_consumer?.Count ?? 0;

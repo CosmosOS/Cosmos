@@ -18,6 +18,8 @@ public static class TcpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
         // Default constructor - socket will be created on connect
     }
 
@@ -65,24 +67,34 @@ public static class TcpClientPlug
     [PlugMember("get_ReceiveBufferSize")]
     public static int get_ReceiveBufferSize(TcpClient aThis)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
         return Kernel.System.Network.Protocols.Tcp.TcpConnection.TcpWindowSize;
     }
 
     [PlugMember("set_ReceiveBufferSize")]
     public static void set_ReceiveBufferSize(TcpClient aThis, int value)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
+        _ = value;
         // Not implemented - using fixed window size
     }
 
     [PlugMember("get_SendBufferSize")]
     public static int get_SendBufferSize(TcpClient aThis)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
         return Kernel.System.Network.Protocols.Tcp.TcpConnection.TcpWindowSize;
     }
 
     [PlugMember("set_SendBufferSize")]
     public static void set_SendBufferSize(TcpClient aThis, int value)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
+        _ = value;
         // Not implemented - using fixed window size
     }
 
@@ -160,6 +172,8 @@ public static class TcpClientPlug
     [PlugMember]
     public static void Dispose(TcpClient aThis, bool disposing)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = disposing;
         int id = GetId(aThis);
         NetworkStream? stream = null;
         Socket? socket = null;

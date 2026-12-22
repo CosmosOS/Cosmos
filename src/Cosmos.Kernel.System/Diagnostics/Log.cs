@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.HAL.Diagnostics;
 
 namespace Cosmos.Kernel.System.Diagnostics;
 
@@ -20,7 +20,7 @@ public static class Log
     /// <param name="text">Text to write.</param>
     public static void WriteString(string text)
     {
-        Serial.WriteString(text);
+        SerialLog.WriteString(text);
     }
 
     /// <summary>
@@ -30,7 +30,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteNumber(ulong number)
     {
-        Serial.WriteNumber(number);
+        SerialLog.WriteNumber(number);
     }
 
     /// <summary>
@@ -40,7 +40,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteNumber(uint number)
     {
-        Serial.WriteNumber(number);
+        SerialLog.WriteNumber(number);
     }
 
     /// <summary>
@@ -50,7 +50,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteNumber(int number)
     {
-        Serial.WriteNumber(number);
+        SerialLog.WriteNumber(number);
     }
 
     /// <summary>
@@ -60,7 +60,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteNumber(long number)
     {
-        Serial.WriteNumber(number);
+        SerialLog.WriteNumber(number);
     }
 
     /// <summary>
@@ -70,7 +70,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteHex(ulong number)
     {
-        Serial.WriteHex(number);
+        SerialLog.WriteHex(number);
     }
 
     /// <summary>
@@ -80,7 +80,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteHex(uint number)
     {
-        Serial.WriteHex(number);
+        SerialLog.WriteHex(number);
     }
 
     /// <summary>
@@ -90,7 +90,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteHexWithPrefix(ulong number)
     {
-        Serial.WriteHexWithPrefix(number);
+        SerialLog.WriteHexWithPrefix(number);
     }
 
     /// <summary>
@@ -100,7 +100,7 @@ public static class Log
     /// <param name="number">Value to write.</param>
     public static void WriteHexWithPrefix(uint number)
     {
-        Serial.WriteHexWithPrefix(number);
+        SerialLog.WriteHexWithPrefix(number);
     }
 
     /// <summary>
@@ -116,7 +116,7 @@ public static class Log
     /// <param name="args">Values to write.</param>
     public static void Write(params ReadOnlySpan<object?> args)
     {
-        Serial.Write(args);
+        SerialLog.Write(args);
     }
 
     /// <summary>
@@ -130,6 +130,6 @@ public static class Log
     /// <param name="bytes">Bytes to write.</param>
     public static void WriteBytes(ReadOnlySpan<byte> bytes)
     {
-        Serial.WriteBytes(bytes);
+        SerialLog.WriteBytes(bytes);
     }
 }

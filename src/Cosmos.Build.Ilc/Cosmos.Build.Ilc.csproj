@@ -8,6 +8,12 @@
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);CopyProjectReferencesToPackage</TargetsForTfmSpecificBuildOutput>
     <!-- This property tells MSBuild where the root folder of the package's build assets should be. Because we are not a library package, we should not pack to 'lib'. Instead, we choose 'tasks' by convention. -->
     <BuildOutputTargetFolder>tasks</BuildOutputTargetFolder>
+    <!-- Like the other Cosmos.Build task packages, these DLLs are loaded by
+         MSBuild, not referenced by the kernel. Cecil is copied alongside
+         the task by CopyProjectReferencesToPackage; MSBuild provides its own
+         runtime assemblies. Do not advertise these as library dependencies. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <GenerateDependencyFile>true</GenerateDependencyFile>
     <IncludeBuildOutput>true</IncludeBuildOutput>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>

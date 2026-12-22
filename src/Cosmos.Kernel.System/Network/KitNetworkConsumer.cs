@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
@@ -144,9 +144,9 @@ internal sealed class KitNetworkConsumer : NetworkConsumer
         }
         catch (Exception exception)
         {
-            Serial.WriteString("[NetworkManager] packet handler threw: ");
-            Serial.WriteString(exception.Message);
-            Serial.WriteString("\n");
+            Log.WriteString("[NetworkManager] packet handler threw: ");
+            Log.WriteString(exception.Message);
+            Log.WriteString("\n");
         }
     }
 

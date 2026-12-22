@@ -1,3 +1,5 @@
+#nullable enable annotations
+
 using System;
 using ICSharpCode.SharpZipLib.Checksum;
 using ICSharpCode.SharpZipLib.Zip.Compression.Streams;

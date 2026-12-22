@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Threading;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.HAL.Devices.Audio;
 using Cosmos.Kernel.System.Timers;
 
@@ -276,16 +276,9 @@ public sealed class AudioPlayer
     /// <param name="milliseconds">How long to wait.</param>
     private static void Pause(uint milliseconds)
     {
-        SchedulerThread? current = SchedulerManager.IsReady
-            ? SchedulerManager.CurrentCpuState?.CurrentThread
-            : null;
-
-        if (current is not null && !current.IsIdle)
+        if (!KernelThreadLauncher.TrySleep(milliseconds))
         {
-            SchedulerManager.Sleep(milliseconds);
-            return;
+            TimerManager.Wait(milliseconds);
         }
-
-        TimerManager.Wait(milliseconds);
     }
 }

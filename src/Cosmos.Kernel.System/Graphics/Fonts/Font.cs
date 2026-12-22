@@ -10,10 +10,13 @@ namespace Cosmos.Kernel.System.Graphics.Fonts;
 /// </summary>
 public abstract class Font
 {
+    // Retain the existing public bitmap-font array contract; changing its type would break consumers.
+#pragma warning disable CA1819
     /// <summary>
     /// Gets the raw pixel data of the bitmap font.
     /// </summary>
     public byte[] Data { get; }
+#pragma warning restore CA1819
 
     /// <summary>
     /// The height of a single character in pixels.

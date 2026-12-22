@@ -12,6 +12,8 @@ public static unsafe partial class NativeMemoryPlug
     [PlugMember]
     public static void* AlignedAlloc(nuint byteCount, nuint alignment)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = alignment;
         return Alloc(byteCount);
     }
 
@@ -24,6 +26,8 @@ public static unsafe partial class NativeMemoryPlug
     [PlugMember]
     public static void* AlignedRealloc(void* ptr, nuint byteCount, nuint alignment)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = alignment;
         return Realloc(ptr, byteCount);
     }
 

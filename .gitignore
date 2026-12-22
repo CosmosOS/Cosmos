@@ -479,3 +479,7 @@ disk-audio.img
 
 /output-windows-x64/
 /output-linux-x64/
+
+# Local one-shot updater Git command queue; never commit it.
+/gitcommand
+/gitcommand.running

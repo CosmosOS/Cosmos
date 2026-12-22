@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
@@ -24,7 +24,7 @@ internal partial class TcpConnection
     /// when a segment, a timer or a close changes it: a thread waiting for
     /// bytes, for room in the send buffer or for a status looks again.
     /// </summary>
-    private readonly ConditionVariable _changed = new();
+    private readonly KernelConditionVariable _changed = new();
 
     /// <summary>
     /// How many times the connection changed, moved under the stack's lock

@@ -23,6 +23,8 @@ public class EthernetPacket
     /// <summary>Parsed destination MAC address backing <see cref="DestinationMac"/>.</summary>
     private protected MacAddress _destMAC;
 
+    // This experimental packet seam intentionally exposes the live frame for custom protocol construction.
+#pragma warning disable CA1819
     /// <summary>
     /// The complete wire image of the frame. The property is get-only but
     /// the array contents are mutable; header properties parsed from it do
@@ -30,6 +32,7 @@ public class EthernetPacket
     /// not recomputed.
     /// </summary>
     public byte[] RawData { get; }
+#pragma warning restore CA1819
 
     /// <summary>
     /// True while <see cref="RawData"/> is a frame <see cref="FramePool"/>

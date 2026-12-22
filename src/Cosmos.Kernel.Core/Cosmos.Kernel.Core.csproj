@@ -78,8 +78,12 @@
     <ItemGroup>
       <_VendoredCompile Include="@(Compile)"
                         Condition="$([System.String]::Copy('%(Compile.FullPath)').Replace('\', '/').Contains('/dotnet/runtime/'))" />
+      <_VendoredCompile Update="@(_VendoredCompile)">
+        <!-- Keep the unmodified upstream legacy nullable context local to these two files. -->
+        <NullableDiagnostics Condition="'%(_VendoredCompile.Filename)' == 'NativeFormatWriter' Or '%(_VendoredCompile.Filename)' == 'MethodNameFormatter'">%0adotnet_diagnostic.CS8600.severity = none%0adotnet_diagnostic.CS8603.severity = none%0adotnet_diagnostic.CS8604.severity = none%0adotnet_diagnostic.CS8618.severity = none%0adotnet_diagnostic.CS8619.severity = none%0adotnet_diagnostic.CS8625.severity = none%0adotnet_diagnostic.CS8765.severity = none</NullableDiagnostics>
+      </_VendoredCompile>
       <_VendoredConfigLine Include="is_global = true" />
-      <_VendoredConfigLine Include="[$([System.String]::Copy('%(_VendoredCompile.FullPath)').Replace('\', '/'))]%0adotnet_diagnostic.RS0016.severity = none%0adotnet_diagnostic.RS0017.severity = none%0adotnet_diagnostic.CS1591.severity = none" />
+      <_VendoredConfigLine Include="[$([System.String]::Copy('%(_VendoredCompile.FullPath)').Replace('\', '/'))]%0adotnet_diagnostic.RS0016.severity = none%0adotnet_diagnostic.RS0017.severity = none%0adotnet_diagnostic.CS1591.severity = none%(_VendoredCompile.NullableDiagnostics)" />
     </ItemGroup>
     <WriteLinesToFile File="$(_VendoredGlobalConfigFile)"
                       Lines="@(_VendoredConfigLine)"

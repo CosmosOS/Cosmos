@@ -1,12 +1,11 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
 using Cosmos.Kernel.System.FileSystem.Fat;
-using SchedSpinLock = Cosmos.Kernel.Core.Scheduler.SpinLock;
 
 namespace Cosmos.Kernel.System.Storage;
 
@@ -106,12 +105,12 @@ public static class StorageManager
     private static Partition[]? s_partitions;
 
     /// <summary>Serializes the replacement of the device and partition tables.</summary>
-    private static SchedSpinLock s_mutationLock;
+    private static KernelSpinLock s_mutationLock;
 
     /// <summary>
     /// Whether storage support is enabled. Uses centralized feature flag.
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.StorageEnabled;
+    public static bool IsEnabled => KernelFeatures.Storage;
 
     /// <summary>
     /// Throws when storage support is compiled out. Guards actions, not reads:
@@ -309,16 +308,16 @@ public static class StorageManager
         // this one.
         if (driverName is not null)
         {
-            Serial.WriteString("[StorageManager] ");
-            Serial.WriteString(device.Name);
-            Serial.WriteString(" registered by ");
-            Serial.WriteString(driverName);
+            Log.WriteString("[StorageManager] ");
+            Log.WriteString(device.Name);
+            Log.WriteString(" registered by ");
+            Log.WriteString(driverName);
             if (primary)
             {
-                Serial.WriteString(" (primary)");
+                Log.WriteString(" (primary)");
             }
 
-            Serial.WriteString("\n");
+            Log.WriteString("\n");
         }
 
         return BlockRegistration.Added;
@@ -374,24 +373,24 @@ public static class StorageManager
             s_mutationLock.Release();
         }
 
-        Serial.WriteString("[StorageManager] ");
-        Serial.WriteString(device.Name);
-        Serial.WriteString(" unregistered");
+        Log.WriteString("[StorageManager] ");
+        Log.WriteString(device.Name);
+        Log.WriteString(" unregistered");
         if (wasPrimary)
         {
             if (next is not null)
             {
-                Serial.WriteString(" (primary now ");
-                Serial.WriteString(next.Name);
-                Serial.WriteString(")");
+                Log.WriteString(" (primary now ");
+                Log.WriteString(next.Name);
+                Log.WriteString(")");
             }
             else
             {
-                Serial.WriteString(" (no primary)");
+                Log.WriteString(" (no primary)");
             }
         }
 
-        Serial.WriteString("\n");
+        Log.WriteString("\n");
     }
 
     /// <summary>
@@ -623,9 +622,9 @@ public static class StorageManager
         {
             if (Gpt.IsGpt(device))
             {
-                Serial.WriteString("[StorageManager] GPT detected on ");
-                Serial.WriteString(device.Name);
-                Serial.WriteString("\n");
+                Log.WriteString("[StorageManager] GPT detected on ");
+                Log.WriteString(device.Name);
+                Log.WriteString("\n");
                 List<GptPartitionEntry> entries = Gpt.Parse(device);
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -637,9 +636,9 @@ public static class StorageManager
 
             if (Mbr.IsMbr(device))
             {
-                Serial.WriteString("[StorageManager] MBR detected on ");
-                Serial.WriteString(device.Name);
-                Serial.WriteString("\n");
+                Log.WriteString("[StorageManager] MBR detected on ");
+                Log.WriteString(device.Name);
+                Log.WriteString("\n");
                 List<MbrPartitionEntry> entries = Mbr.Parse(device);
                 uint slot = 0;
                 for (int i = 0; i < entries.Count; i++)
@@ -651,7 +650,7 @@ public static class StorageManager
 
                 if (Mbr.TryGetExtendedPartition(device, out ulong extendedStart))
                 {
-                    Serial.WriteString("[StorageManager] Extended partition found, walking EBR chain\n");
+                    Log.WriteString("[StorageManager] Extended partition found, walking EBR chain\n");
                     List<MbrPartitionEntry> logicals = Ebr.Parse(device, extendedStart);
                     for (int i = 0; i < logicals.Count; i++)
                     {
@@ -683,9 +682,9 @@ public static class StorageManager
                 && volume.BytesPerSector == device.BlockSize
                 && volume.TotalSectorCount <= device.BlockCount)
             {
-                Serial.WriteString("[StorageManager] Unpartitioned filesystem volume detected on ");
-                Serial.WriteString(device.Name);
-                Serial.WriteString("\n");
+                Log.WriteString("[StorageManager] Unpartitioned filesystem volume detected on ");
+                Log.WriteString(device.Name);
+                Log.WriteString("\n");
                 partitions.Add(new Partition(device, 0, device.BlockCount, 0u));
             }
         }
@@ -696,9 +695,9 @@ public static class StorageManager
             // IBlockDevice error contract) is indistinguishable from "no
             // partition table". String-only output: this can run in the
             // phase-3 window where int formatting is off-limits.
-            Serial.WriteString("[StorageManager] Partition scan failed on ");
-            Serial.WriteString(device.Name);
-            Serial.WriteString("\n");
+            Log.WriteString("[StorageManager] Partition scan failed on ");
+            Log.WriteString(device.Name);
+            Log.WriteString("\n");
         }
 
         return partitions;

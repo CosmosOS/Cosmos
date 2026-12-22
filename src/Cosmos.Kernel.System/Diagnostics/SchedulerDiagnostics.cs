@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.Diagnostics;
 
 namespace Cosmos.Kernel.System.Diagnostics;
 
@@ -40,29 +39,29 @@ public static class SchedulerDiagnostics
     /// Whether scheduler support is compiled into this kernel
     /// (the <c>CosmosEnableScheduler</c> feature switch).
     /// </summary>
-    public static bool IsSupported => CosmosFeatures.SchedulerEnabled;
+    public static bool IsSupported => SchedulerQuery.IsSupported;
 
     /// <summary>
     /// Whether a scheduler has been installed and per-CPU state exists.
     /// </summary>
-    public static bool IsInitialized => SchedulerManager.Current is not null;
+    public static bool IsInitialized => SchedulerQuery.IsInitialized;
 
     /// <summary>
     /// Whether the scheduler is processing timer ticks and preempting
     /// threads.
     /// </summary>
-    public static bool IsRunning => SchedulerManager.IsRunning;
+    public static bool IsRunning => SchedulerQuery.IsRunning;
 
     /// <summary>
     /// Name of the installed scheduler, or <see langword="null"/> before
     /// initialization.
     /// </summary>
-    public static string? SchedulerName => SchedulerManager.Current?.Name;
+    public static string? SchedulerName => SchedulerQuery.SchedulerName;
 
     /// <summary>
     /// Number of CPUs the scheduler manages.
     /// </summary>
-    public static uint CpuCount => SchedulerManager.CpuCount;
+    public static uint CpuCount => SchedulerQuery.CpuCount;
 
     /// <summary>
     /// Interval between scheduler ticks in nanoseconds, as the timer last
@@ -72,14 +71,14 @@ public static class SchedulerDiagnostics
     /// the timer fires. A policy's own slice is a policy-private number;
     /// nothing on the scheduler seam reports one.
     /// </summary>
-    public static ulong TickPeriodNs => SchedulerManager.TickPeriodNs;
+    public static ulong TickPeriodNs => SchedulerQuery.TickPeriodNs;
 
     /// <summary>
     /// Total busy CPU time in nanoseconds, summed over all CPUs and all
     /// non-idle threads since boot. Monotonic across thread exits; sample
     /// it over a wall-clock window to derive CPU utilization.
     /// </summary>
-    public static ulong BusyCpuTimeNs => SchedulerManager.GetBusyCpuTimeNs();
+    public static ulong BusyCpuTimeNs => SchedulerQuery.BusyCpuTimeNs;
 
     /// <summary>
     /// Number of live threads in the registry. This is a population count,
@@ -87,14 +86,14 @@ public static class SchedulerDiagnostics
     /// its slot empty while later slots stay occupied. Enumerate with
     /// <see cref="ThreadSlotCount"/> and <see cref="TryGetThreadInSlot"/>.
     /// </summary>
-    public static int ThreadCount => SchedulerManager.ThreadCount;
+    public static int ThreadCount => SchedulerQuery.ThreadCount;
 
     /// <summary>
     /// Number of slots in the thread registry, and the only valid bound for
     /// enumerating it. Slots can be empty; iterate from 0 to this value and
     /// probe each with <see cref="TryGetThreadInSlot"/>.
     /// </summary>
-    public static int ThreadSlotCount => SchedulerManager.Threads?.Length ?? 0;
+    public static int ThreadSlotCount => SchedulerQuery.ThreadSlotCount;
 
     /// <summary>
     /// Snapshots the thread in the given registry slot.
@@ -104,15 +103,9 @@ public static class SchedulerDiagnostics
     /// <returns><see langword="false"/> when the slot is out of range or empty.</returns>
     public static bool TryGetThreadInSlot(int slot, out KernelThreadInfo info)
     {
-        SchedulerThread?[]? threads = SchedulerManager.Threads;
-        if (threads is null || slot < 0 || slot >= threads.Length || threads[slot] is not SchedulerThread thread)
-        {
-            info = default;
-            return false;
-        }
-
-        info = Snapshot(thread);
-        return true;
+        bool found = SchedulerQuery.TryGetThreadInSlot(slot, out SchedulerSnapshot snapshot);
+        info = found ? Project(snapshot) : default;
+        return found;
     }
 
     /// <summary>
@@ -123,17 +116,9 @@ public static class SchedulerDiagnostics
     /// <returns><see langword="false"/> when the CPU ID is out of range or no thread is current.</returns>
     public static bool TryGetCurrentThread(uint cpuId, out KernelThreadInfo info)
     {
-        SchedulerThread? thread = cpuId < SchedulerManager.CpuCount
-            ? SchedulerManager.GetCpuState(cpuId)?.CurrentThread
-            : null;
-        if (thread is null)
-        {
-            info = default;
-            return false;
-        }
-
-        info = Snapshot(thread);
-        return true;
+        bool found = SchedulerQuery.TryGetCurrentThread(cpuId, out SchedulerSnapshot snapshot);
+        info = found ? Project(snapshot) : default;
+        return found;
     }
 
     /// <summary>
@@ -143,9 +128,7 @@ public static class SchedulerDiagnostics
     /// <returns>Queue length, or 0 when the CPU ID is out of range or the scheduler is not initialized.</returns>
     public static int GetRunQueueCount(uint cpuId)
     {
-        IScheduler? scheduler = SchedulerManager.Current;
-        PerCpuState? state = cpuId < SchedulerManager.CpuCount ? SchedulerManager.GetCpuState(cpuId) : null;
-        return scheduler is not null && state is not null ? scheduler.GetRunQueueCount(state) : 0;
+        return SchedulerQuery.GetRunQueueCount(cpuId);
     }
 
     /// <summary>
@@ -163,17 +146,9 @@ public static class SchedulerDiagnostics
     /// <returns><see langword="false"/> when the CPU ID or index is out of range.</returns>
     public static bool TryGetRunQueueThread(uint cpuId, int index, out KernelThreadInfo info)
     {
-        IScheduler? scheduler = SchedulerManager.Current;
-        PerCpuState? state = cpuId < SchedulerManager.CpuCount ? SchedulerManager.GetCpuState(cpuId) : null;
-        SchedulerThread? thread = scheduler is not null && state is not null ? scheduler.GetRunQueueThread(state, index) : null;
-        if (thread is null)
-        {
-            info = default;
-            return false;
-        }
-
-        info = Snapshot(thread);
-        return true;
+        bool found = SchedulerQuery.TryGetRunQueueThread(cpuId, index, out SchedulerSnapshot snapshot);
+        info = found ? Project(snapshot) : default;
+        return found;
     }
 
     /// <summary>
@@ -190,91 +165,30 @@ public static class SchedulerDiagnostics
     /// <returns>What happened to the thread; see <see cref="ThreadKillResult"/>.</returns>
     public static ThreadKillResult RequestKill(uint threadId)
     {
-        IScheduler? scheduler = SchedulerManager.Current;
-        SchedulerThread?[]? threads = SchedulerManager.Threads;
-        if (scheduler is null || threads is null)
+        return SchedulerQuery.RequestKill(threadId) switch
         {
-            return ThreadKillResult.NotFound;
-        }
-
-        // Resolve against the registry rather than the run queues: a blocked
-        // or sleeping thread is dequeued by OnThreadBlocked but stays
-        // registered, and reporting it as NotFound would contradict the
-        // snapshot TryGetThreadInSlot just handed the caller.
-        SchedulerThread? target = null;
-        for (int slot = 0; slot < threads.Length; slot++)
-        {
-            if (threads[slot] is SchedulerThread candidate && candidate.Id == threadId)
-            {
-                target = candidate;
-                break;
-            }
-        }
-
-        if (target is null)
-        {
-            return ThreadKillResult.NotFound;
-        }
-
-        if (target.IsIdle)
-        {
-            return ThreadKillResult.RefusedIdle;
-        }
-
-        for (uint cpuId = 0; cpuId < SchedulerManager.CpuCount; cpuId++)
-        {
-            PerCpuState? state = SchedulerManager.GetCpuState(cpuId);
-            if (state is null)
-            {
-                continue;
-            }
-
-            if (ReferenceEquals(state.CurrentThread, target))
-            {
-                target.State = SchedulerThreadState.Dead;
-                return ThreadKillResult.MarkedForExit;
-            }
-
-            int count = scheduler.GetRunQueueCount(state);
-            for (int i = 0; i < count; i++)
-            {
-                if (ReferenceEquals(scheduler.GetRunQueueThread(state, i), target))
-                {
-                    SchedulerManager.ExitThread(cpuId, target);
-                    return ThreadKillResult.Killed;
-                }
-            }
-        }
-
-        return ThreadKillResult.RefusedBlocked;
+            SchedulerKillOutcome.Killed => ThreadKillResult.Killed,
+            SchedulerKillOutcome.MarkedForExit => ThreadKillResult.MarkedForExit,
+            SchedulerKillOutcome.RefusedIdle => ThreadKillResult.RefusedIdle,
+            SchedulerKillOutcome.RefusedBlocked => ThreadKillResult.RefusedBlocked,
+            _ => ThreadKillResult.NotFound,
+        };
     }
 
-    private static KernelThreadInfo Snapshot(SchedulerThread thread)
+    private static KernelThreadInfo Project(SchedulerSnapshot snapshot)
     {
-        bool hasPriority = thread.SchedulerData is not null;
-        long priority = hasPriority ? SchedulerManager.Current?.GetPriority(thread) ?? 0 : 0;
-        return new KernelThreadInfo(
-            thread.Id,
-            thread.CpuId,
-            MapState(thread.State),
-            thread.IsIdle,
-            (thread.Flags & SchedulerThreadFlags.Managed) != 0,
-            thread.TotalRuntime,
-            thread.StackSize,
-            priority,
-            hasPriority);
-    }
-
-    private static KernelThreadState MapState(SchedulerThreadState state)
-    {
-        return state switch
+        KernelThreadState state = snapshot.State switch
         {
-            SchedulerThreadState.Created => KernelThreadState.Created,
-            SchedulerThreadState.Ready => KernelThreadState.Ready,
-            SchedulerThreadState.Running => KernelThreadState.Running,
-            SchedulerThreadState.Blocked => KernelThreadState.Blocked,
-            SchedulerThreadState.Sleeping => KernelThreadState.Sleeping,
+            SchedulerSnapshotState.Created => KernelThreadState.Created,
+            SchedulerSnapshotState.Ready => KernelThreadState.Ready,
+            SchedulerSnapshotState.Running => KernelThreadState.Running,
+            SchedulerSnapshotState.Blocked => KernelThreadState.Blocked,
+            SchedulerSnapshotState.Sleeping => KernelThreadState.Sleeping,
             _ => KernelThreadState.Dead,
         };
+
+        return new KernelThreadInfo(snapshot.Id, snapshot.CpuId, state,
+            snapshot.IsIdle, snapshot.IsManaged, snapshot.TotalRuntimeNs,
+            snapshot.StackSizeBytes, snapshot.Priority, snapshot.HasPriority);
     }
 }

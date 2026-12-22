@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp;
 
@@ -44,10 +44,13 @@ public class UdpPacket
     /// </summary>
     public InternetPacket Network { get; }
 
+    // This experimental packet seam forwards the live Ethernet frame, not a copy.
+#pragma warning disable CA1819
     /// <summary>
     /// The complete wire image of the frame, Ethernet header included.
     /// </summary>
     public byte[] RawData => Network.RawData;
+#pragma warning restore CA1819
 
     /// <summary>
     /// The source address of the carrying internet packet.
@@ -241,7 +244,7 @@ public class UdpPacket
 
         if (!udpPacket.VerifyChecksum())
         {
-            Serial.WriteString("[UDP] Bad checksum, dropping\n");
+            Log.WriteString("[UDP] Bad checksum, dropping\n");
             return;
         }
 

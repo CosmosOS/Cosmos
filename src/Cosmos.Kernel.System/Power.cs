@@ -18,18 +18,14 @@ public static class Power
     /// <see cref="Halt"/> itself needs no such check: it parks the CPU either
     /// way.
     /// </summary>
-    public static bool IsSupported => PlatformHAL.PowerOps is not null;
+    public static bool IsSupported => CpuControl.IsPowerSupported;
 
     /// <summary>
     /// Park the CPU. Returns when an interrupt wakes it.
     /// </summary>
     public static void Halt()
     {
-        if (PlatformHAL.CpuOps is not null)
-        {
-            PlatformHAL.CpuOps.Halt();
-        }
-        else
+        if (!CpuControl.TryPlatformHalt())
         {
             while (true) { }
         }
@@ -42,7 +38,7 @@ public static class Power
     [DoesNotReturn]
     public static void Reboot()
     {
-        PlatformHAL.PowerOps?.Reboot();
+        CpuControl.RebootIfAvailable();
         while (true)
         {
             Halt();
@@ -56,7 +52,7 @@ public static class Power
     [DoesNotReturn]
     public static void Shutdown()
     {
-        PlatformHAL.PowerOps?.Shutdown();
+        CpuControl.ShutdownIfAvailable();
         while (true)
         {
             Halt();

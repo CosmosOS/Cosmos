@@ -1,10 +1,9 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.CPU;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Boot;
+using Cosmos.Kernel.System;
 using Cosmos.Kernel.System.Audio;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Input;
 using Cosmos.Kernel.System.Network;
@@ -27,20 +26,20 @@ internal static class LibraryInitializer
         if (initializer is not null)
         {
             // Skipped if CosmosEnableTimer=false.
-            if (CosmosFeatures.TimerEnabled)
+            if (KernelFeatures.Timer)
             {
-                Serial.WriteString("[KERNEL]   - Initializing timer manager...\n");
+                Log.WriteString("[KERNEL]   - Initializing timer manager...\n");
                 TimerManager.RegisterTickSource(initializer.CreateTickSource());
             }
 
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
                 // The keyboard manager's consumer registers every keyboard a
                 // kit driver publishes (the PS/2, virtio and USB keyboards)
                 // once the driver stage runs.
                 if (KeyboardManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing keyboard manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing keyboard manager...\n");
                     KeyboardManager.Initialize();
                 }
 
@@ -48,7 +47,7 @@ internal static class LibraryInitializer
                 // driver publishes (the PS/2 and virtio mice).
                 if (MouseManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing mouse manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing mouse manager...\n");
                     MouseManager.Initialize();
                 }
 
@@ -56,7 +55,7 @@ internal static class LibraryInitializer
                 // kit driver publishes once the driver stage runs.
                 if (NetworkManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing network manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing network manager...\n");
                     NetworkManager.Initialize();
                 }
 
@@ -65,7 +64,7 @@ internal static class LibraryInitializer
                 // driver publishes once the driver stage runs.
                 if (DisplayManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing display manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing display manager...\n");
                     DisplayManager.Initialize();
                 }
 
@@ -73,7 +72,7 @@ internal static class LibraryInitializer
                 // driver publishes once the driver stage runs.
                 if (AudioManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing audio manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing audio manager...\n");
                     AudioManager.Initialize();
                 }
 
@@ -81,7 +80,7 @@ internal static class LibraryInitializer
                 // a kit driver publishes once the driver stage runs.
                 if (StorageManager.IsEnabled)
                 {
-                    Serial.WriteString("[KERNEL]   - Initializing storage manager...\n");
+                    Log.WriteString("[KERNEL]   - Initializing storage manager...\n");
                     StorageManager.Initialize();
                 }
             }

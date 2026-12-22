@@ -33,6 +33,8 @@ internal static unsafe partial class GarbageCollector
     /// <returns>Pointer to the allocated object, or <c>null</c> if allocation fails.</returns>
     private static GCObject* AllocPinnedObject(nint size, GC_ALLOC_FLAGS flags)
     {
+        // Retain the existing signature; these arguments are not used here.
+        _ = flags;
         uint allocSize = Align((uint)size);
         if (allocSize < MinBlockSize)
         {

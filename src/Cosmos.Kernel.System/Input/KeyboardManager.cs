@@ -2,13 +2,12 @@
 // Ported from Cosmos.System2/Keyboard/KeyboardManager.cs
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.HAL.Boot;
 using Cosmos.Kernel.HAL.Devices.Input;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.HAL.Structures;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Input.Layouts;
 using Cosmos.Kernel.System.Sessions;
 
@@ -25,7 +24,7 @@ public static class KeyboardManager
     /// <summary>
     /// Whether keyboard support is enabled. Uses centralized feature flag.
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.KeyboardEnabled;
+    public static bool IsEnabled => KernelFeatures.Keyboard;
 
     /// <summary>
     /// The published keyboards. Replaced on every change, never changed in
@@ -170,9 +169,9 @@ public static class KeyboardManager
 
         s_keyboards = [.. s_keyboards, keyboard];
 
-        Core.IO.Serial.Write("[KeyboardManager] Registered keyboard, total: ");
-        Core.IO.Serial.WriteNumber((uint)s_keyboards.Length);
-        Core.IO.Serial.Write("\n");
+        Log.Write("[KeyboardManager] Registered keyboard, total: ");
+        Log.WriteNumber((uint)s_keyboards.Length);
+        Log.Write("\n");
     }
 
     /// <summary>
@@ -201,9 +200,9 @@ public static class KeyboardManager
 
         s_keyboards = kept.ToArray();
 
-        Core.IO.Serial.Write("[KeyboardManager] Unregistered keyboard, total: ");
-        Core.IO.Serial.WriteNumber((uint)s_keyboards.Length);
-        Core.IO.Serial.Write("\n");
+        Log.Write("[KeyboardManager] Unregistered keyboard, total: ");
+        Log.WriteNumber((uint)s_keyboards.Length);
+        Log.Write("\n");
     }
 
     /// <summary>
@@ -222,7 +221,7 @@ public static class KeyboardManager
             return;
         }
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             s_queuedKeys?.Push(keyEvent);
         }
@@ -310,7 +309,7 @@ public static class KeyboardManager
         if (!s_ledsRefusedLogged)
         {
             s_ledsRefusedLogged = true;
-            Core.IO.Serial.Write("[KeyboardManager] No kit worker: the indicators stay as they are\n");
+            Log.Write("[KeyboardManager] No kit worker: the indicators stay as they are\n");
         }
     }
 
@@ -367,16 +366,16 @@ public static class KeyboardManager
 
         if (KeyRouter is not null)
         {
-            return SessionManager.RequireCurrent().TryPeekKey(out KeyEvent? routed)
+            return SessionManager.RequireCurrent().TryPeekKey(out KeyEvent? routed) && routed is not null
                 ? routed
                 : throw new InvalidOperationException("No key is waiting.");
         }
 
         ThrowIfNotInitialized();
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
-            if (s_queuedKeys.Peek(out KeyEvent? o))
+            if (s_queuedKeys.Peek(out KeyEvent? o) && o is not null)
             {
                 return o;
             }
@@ -430,9 +429,9 @@ public static class KeyboardManager
         // One call rather than Count-then-Dequeue, so an empty queue is the
         // bool this member returns rather than a throw out of it. The mask is
         // what makes the read safe against the interrupt that fills the queue.
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
-            if (s_queuedKeys is not null && s_queuedKeys.Pop(out KeyEvent? pending))
+            if (s_queuedKeys is not null && s_queuedKeys.Pop(out KeyEvent? pending) && pending is not null)
             {
                 key = pending;
                 return true;
@@ -469,9 +468,9 @@ public static class KeyboardManager
         {
             // The mask covers the take and nothing else: the halt below waits
             // for the very interrupt this scope masks.
-            using (InternalCpu.DisableInterruptsScope())
+            using (CpuControl.DisableInterruptsScope())
             {
-                if (s_queuedKeys.Pop(out KeyEvent? key))
+                if (s_queuedKeys.Pop(out KeyEvent? key) && key is not null)
                 {
                     return key;
                 }
@@ -479,7 +478,7 @@ public static class KeyboardManager
 
             // The halt waits for the interrupt, or the worker's tick, that
             // fills the queue.
-            PlatformHAL.CpuOps?.Halt();
+            CpuControl.HaltIfAvailable();
         }
     }
 

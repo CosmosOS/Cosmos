@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols;
 using Cosmos.Kernel.System.Network.Protocols.Arp;
@@ -54,11 +54,11 @@ public static class NetworkStack
 
         Listen(device);
 
-        Serial.WriteString("[NetworkStack] Configured IP ");
-        Serial.WriteString(ipAddress.ToString());
-        Serial.WriteString(" on device ");
-        Serial.WriteString(device.Name);
-        Serial.WriteString("\n");
+        Log.WriteString("[NetworkStack] Configured IP ");
+        Log.WriteString(ipAddress.ToString() ?? string.Empty);
+        Log.WriteString(" on device ");
+        Log.WriteString(device.Name);
+        Log.WriteString("\n");
     }
 
     /// <summary>
@@ -236,7 +236,7 @@ public static class NetworkStack
         // and a line for every frame made it the bottleneck of every download.
         if (length < 14)
         {
-            Serial.WriteString("[NetworkStack] Error: Invalid packet data\n");
+            Log.WriteString("[NetworkStack] Error: Invalid packet data\n");
             return;
         }
 

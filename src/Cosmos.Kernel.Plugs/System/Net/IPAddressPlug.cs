@@ -35,6 +35,8 @@ public static class IPAddressPlug
     [PlugMember(".ctor")]
     public static void Ctor(IPAddress aThis, ReadOnlySpan<byte> address, long scopeId)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = scopeId;
         Ctor(aThis, address.ToArray());
     }
 
@@ -61,6 +63,8 @@ public static class IPAddressPlug
     [PlugMember("get_AddressFamily")]
     public static AddressFamily get_AddressFamily(IPAddress aThis)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = aThis;
         return AddressFamily.InterNetwork;
     }
 

@@ -1,9 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.IO;
-using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.HAL.DriverKit.Threading;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Audio;
 
@@ -102,7 +101,7 @@ public sealed class AudioPlayback
             return false;
         }
 
-        if (!CosmosFeatures.SchedulerEnabled || !SchedulerManager.IsRunning)
+        if (!KernelFeatures.Scheduler || !SchedulerDiagnostics.IsRunning)
         {
             return false;
         }
@@ -121,7 +120,7 @@ public sealed class AudioPlayback
         // The thread only runs once the scheduler switches to it, and a timer
         // that never ticks would never let it: KernelThread gives up after a
         // few quanta and makes sure the thread never runs later.
-        if (!KernelThread.TryStart(started.Run))
+        if (!KernelThreadLauncher.TryStart(started.Run))
         {
             started._player.ReleaseReservation();
             return false;
@@ -170,9 +169,9 @@ public sealed class AudioPlayback
     /// <param name="ex">What went wrong.</param>
     private static void Report(string what, Exception ex)
     {
-        Serial.WriteString("[Audio] ");
-        Serial.WriteString(what);
-        Serial.WriteString(ex.Message);
-        Serial.WriteString("\n");
+        Log.WriteString("[Audio] ");
+        Log.WriteString(what);
+        Log.WriteString(ex.Message);
+        Log.WriteString("\n");
     }
 }

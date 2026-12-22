@@ -160,10 +160,14 @@ namespace Cosmos.Kernel.Core.Runtime
         /// dispatch stub to probe. The stubs of Cosmos probe the cache of InterfaceDispatch.s instead, which
         /// <see cref="Remember"/> fills, so CoreLib's stays empty.
         /// </summary>
+        // The NativeAOT registration ABI requires the ref parameter even
+        // though Gen3 does not register a dispatch cache here.
+#pragma warning disable IDE0060
         [RuntimeExport("RhpRegisterDispatchCache")]
         internal static void RhpRegisterDispatchCache(ref byte cache)
         {
         }
+#pragma warning restore IDE0060
 #endif
 
         [RuntimeExport("RhResolveDispatch")]

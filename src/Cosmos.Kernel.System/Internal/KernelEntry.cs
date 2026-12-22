@@ -1,7 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.ComponentModel;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 
 namespace Cosmos.Kernel.System.Internal;
 
@@ -25,15 +25,15 @@ public static class KernelEntry
     /// <param name="kernel">The kernel instance the generated entry point constructed.</param>
     public static void Start(Kernel kernel)
     {
-        Serial.WriteString("[KernelEntry] Registering kernel\n");
+        Log.WriteString("[KernelEntry] Registering kernel\n");
         Kernel.Current = kernel;
 
-        Serial.WriteString("[KernelEntry] Start called\n");
+        Log.WriteString("[KernelEntry] Start called\n");
 
         if (kernel is null)
         {
-            Serial.WriteString("[KernelEntry] ERROR: No kernel registered!\n");
-            Serial.WriteString("[KernelEntry] Check CosmosKernelClass property in your .csproj\n");
+            Log.WriteString("[KernelEntry] ERROR: No kernel registered!\n");
+            Log.WriteString("[KernelEntry] Check CosmosKernelClass property in your .csproj\n");
             Console.ForegroundColor = ConsoleColor.Red;
             Console.WriteLine("ERROR: No kernel registered!");
             Console.WriteLine("Set <CosmosKernelClass> in your .csproj to your kernel's full type name.");
@@ -44,10 +44,10 @@ public static class KernelEntry
             }
         }
 
-        Serial.WriteString("[KernelEntry] Starting kernel...\n");
+        Log.WriteString("[KernelEntry] Starting kernel...\n");
         kernel.Start();
 
-        Serial.WriteString("[KernelEntry] Kernel.Start() returned, halting...\n");
+        Log.WriteString("[KernelEntry] Kernel.Start() returned, halting...\n");
         while (true)
         {
         }

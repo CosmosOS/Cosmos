@@ -109,6 +109,13 @@ internal static unsafe class InteropZLibPlug
     public static ZLibNative.ErrorCode DeflateInit2_(ZLibNative.ZStream* stream, ZLibNative.CompressionLevel level,
         ZLibNative.CompressionMethod method, int windowBits, int memLevel, ZLibNative.CompressionStrategy strategy)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = stream;
+        _ = level;
+        _ = method;
+        _ = windowBits;
+        _ = memLevel;
+        _ = strategy;
         // A helper throws, so the transplanted body still ends in the ret the
         // patcher expects.
         ThrowCompressionNotSupported();
@@ -122,6 +129,9 @@ internal static unsafe class InteropZLibPlug
     [PlugMember]
     public static ZLibNative.ErrorCode Deflate(ZLibNative.ZStream* stream, ZLibNative.FlushCode flush)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = stream;
+        _ = flush;
         return ZLibNative.ErrorCode.StreamError;
     }
 
@@ -132,6 +142,8 @@ internal static unsafe class InteropZLibPlug
     [PlugMember]
     public static ZLibNative.ErrorCode DeflateEnd(ZLibNative.ZStream* stream)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = stream;
         return ZLibNative.ErrorCode.StreamError;
     }
 

@@ -41,6 +41,8 @@ public static class NameResolutionPalPlug
     public static SocketError TryGetAddrInfo(string name, bool justAddresses, AddressFamily addressFamily,
         out string? hostName, out string[] aliases, out IPAddress[] addresses, out int nativeErrorCode)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = justAddresses;
         // The Cosmos resolver reports a CNAME chain only as the name it ends
         // at, which it has already followed, so there is no alias list to hand
         // back and no native error code underneath to report.
@@ -142,6 +144,8 @@ public static class NameResolutionPalPlug
     [PlugMember]
     public static string? TryGetNameInfo(IPAddress addr, out SocketError socketError, out int nativeErrorCode)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = addr;
         // A reverse lookup is a PTR query against in-addr.arpa, which the
         // Cosmos resolver does not send. Report the failure rather than
         // inventing a name for the address.

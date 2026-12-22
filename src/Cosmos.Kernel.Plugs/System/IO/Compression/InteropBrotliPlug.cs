@@ -46,6 +46,10 @@ internal static unsafe class InteropBrotliPlug
     [PlugMember("<BrotliDecoderCreateInstance>g____PInvoke|0_0")]
     public static IntPtr DecoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = allocFunc;
+        _ = freeFunc;
+        _ = opaque;
         GCHandle<BrotliDecompressor> handle = new(new BrotliDecompressor());
         return GCHandle<BrotliDecompressor>.ToIntPtr(handle);
     }
@@ -128,6 +132,10 @@ internal static unsafe class InteropBrotliPlug
     [PlugMember("<BrotliEncoderCreateInstance>g____PInvoke|5_0")]
     public static IntPtr EncoderCreateInstance(IntPtr allocFunc, IntPtr freeFunc, IntPtr opaque)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = allocFunc;
+        _ = freeFunc;
+        _ = opaque;
         // A helper throws, so the transplanted body still ends in the ret the
         // patcher expects.
         ThrowCompressionNotSupported();
@@ -138,6 +146,14 @@ internal static unsafe class InteropBrotliPlug
     public static Interop.BOOL BrotliEncoderCompress(int quality, int window, int v, nuint availableInput,
         byte* inBytes, nuint* availableOutput, byte* outBytes)
     {
+        // The existing API signature is retained; these arguments are not used here.
+        _ = quality;
+        _ = window;
+        _ = v;
+        _ = availableInput;
+        _ = inBytes;
+        _ = availableOutput;
+        _ = outBytes;
         ThrowCompressionNotSupported();
         return Interop.BOOL.FALSE;
     }

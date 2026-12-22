@@ -1,6 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.HAL.Devices.Network;
 
 namespace Cosmos.Kernel.System.Network.Protocols.IPv6;
@@ -123,7 +123,7 @@ internal class Icmpv6Packet : IPv6Packet
 
         if (!packet.VerifyChecksum())
         {
-            Serial.WriteString("[ICMPv6] Bad checksum, dropping\n");
+            Log.WriteString("[ICMPv6] Bad checksum, dropping\n");
             return;
         }
 

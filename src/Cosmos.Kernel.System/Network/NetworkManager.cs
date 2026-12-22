@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.CPU;
+using Cosmos.Kernel.HAL.Boot;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 
@@ -22,7 +21,7 @@ public static class NetworkManager
     /// <summary>
     /// Whether network support is enabled. Uses centralized feature flag.
     /// </summary>
-    public static bool IsEnabled => CosmosFeatures.NetworkEnabled;
+    public static bool IsEnabled => KernelFeatures.Network;
 
     /// <summary>
     /// Throws when network support is compiled out. Guards actions, not reads:
@@ -151,7 +150,7 @@ public static class NetworkManager
     /// <returns>False when the manager is not initialized or the table's eight slots are taken; the device is not registered then.</returns>
     internal static bool RegisterDevice(INetworkDevice device)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_devices is null || DeviceCount >= s_devices.Length)
             {
@@ -182,7 +181,7 @@ public static class NetworkManager
     /// <param name="device">The network device to remove; nothing when it is not registered.</param>
     internal static void UnregisterDevice(INetworkDevice device)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (CpuControl.DisableInterruptsScope())
         {
             if (s_devices is null)
             {

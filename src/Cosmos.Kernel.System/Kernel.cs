@@ -1,10 +1,10 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.CPU;
-using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.HAL.Boot;
+using Cosmos.Kernel.HAL.Diagnostics;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Graphics;
-using CoreGC = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
 
 namespace Cosmos.Kernel.System;
 
@@ -43,7 +43,7 @@ public abstract partial class Kernel
     /// </summary>
     public Kernel()
     {
-        Serial.WriteString("[Kernel] Constructing Cosmos.Kernel.System.Kernel instance\n");
+        Log.WriteString("[Kernel] Constructing Cosmos.Kernel.System.Kernel instance\n");
     }
 
     /// <summary>
@@ -57,12 +57,12 @@ public abstract partial class Kernel
     /// </summary>
     public virtual void Start()
     {
-        Serial.WriteString("[Kernel] Starting kernel...\n");
+        Log.WriteString("[Kernel] Starting kernel...\n");
 
-        if (InterruptManager.IsEnabled)
+        if (KernelFeatures.Interrupts)
         {
-            Serial.WriteString("[Kernel] Enabling interrupts...\n");
-            InternalCpu.EnableInterrupts();
+            Log.WriteString("[Kernel] Enabling interrupts...\n");
+            CpuControl.EnableInterrupts();
         }
 
         // Finalizers on a thread of their own, as in .NET, rather than on the
@@ -71,51 +71,51 @@ public abstract partial class Kernel
         // The setter waits for the thread to begin, so it comes after the
         // interrupts, which the scheduler's ticks need; the switch is off
         // without a scheduler.
-        if (Core.CosmosFeatures.FinalizerThreadEnabled)
+        if (KernelFeatures.FinalizerThread)
         {
 
-            Serial.WriteString("[Kernel] Starting the finalizer thread...\n");
-            CoreGC.ThreadedFinalizer = true;
+            Log.WriteString("[Kernel] Starting the finalizer thread...\n");
+            MemoryQuery.StartFinalizerThread();
         }
 
         // The driver stage: offers every node published so far to the
         // drivers in the manifest, children included, and returns once
         // every one of them has been offered.
-        Serial.WriteString("[Kernel] Starting drivers...\n");
+        Log.WriteString("[Kernel] Starting drivers...\n");
         DriverEngine.Start();
-        Serial.WriteString("[Kernel] Calling OnBoot()...\n");
+        Log.WriteString("[Kernel] Calling OnBoot()...\n");
 
         OnBoot();
 
-        EarlyGop.Enabled = false;
+        CpuControl.DisableEarlyConsole();
 
 
-        Serial.WriteString("[Kernel] Calling BeforeRun()...\n");
+        Log.WriteString("[Kernel] Calling BeforeRun()...\n");
         BeforeRun();
 
         Started = true;
 
 
-        Serial.WriteString("[Kernel] Entering main loop...\n");
+        Log.WriteString("[Kernel] Entering main loop...\n");
 
         while (!Stopped)
         {
 
-            Serial.WriteString("[Kernel] Calling Run()...\n");
+            Log.WriteString("[Kernel] Calling Run()...\n");
 
             Run();
-            Serial.WriteString("[Kernel] Run() returned\n");
+            Log.WriteString("[Kernel] Run() returned\n");
         }
 
-        Serial.WriteString("[Kernel] Main loop exited, calling AfterRun()...\n");
+        Log.WriteString("[Kernel] Main loop exited, calling AfterRun()...\n");
         AfterRun();
 
         // Halt the CPU to prevent returning to NativeAOT shutdown sequence
         // The shutdown code tries to allocate memory which fails in kernel environment
-        Serial.WriteString("[Kernel] Halting CPU...\n");
+        Log.WriteString("[Kernel] Halting CPU...\n");
         while (true)
         {
-            InternalCpu.Halt();
+            CpuControl.Halt();
         }
     }
 
@@ -129,30 +129,30 @@ public abstract partial class Kernel
     /// </summary>
     protected virtual void OnBoot()
     {
-        Serial.WriteString("[Kernel] OnBoot() called\n");
+        Log.WriteString("[Kernel] OnBoot() called\n");
 
-        if (Core.CosmosFeatures.GraphicsEnabled)
+        if (KernelFeatures.Graphics)
         {
 
-            Serial.WriteString("[Kernel] Initializing KernelConsole...\n");
+            Log.WriteString("[Kernel] Initializing KernelConsole...\n");
 
             if (KernelConsole.Initialize())
             {
-                Serial.WriteString("[Kernel] KernelConsole initialized: ");
-                Serial.WriteNumber((ulong)KernelConsole.Default.Cols);
-                Serial.WriteString("x");
-                Serial.WriteNumber((ulong)KernelConsole.Default.Rows);
-                Serial.WriteString(" chars\n");
+                Log.WriteString("[Kernel] KernelConsole initialized: ");
+                Log.WriteNumber((ulong)KernelConsole.Default.Cols);
+                Log.WriteString("x");
+                Log.WriteNumber((ulong)KernelConsole.Default.Rows);
+                Log.WriteString(" chars\n");
             }
             else
             {
-                Serial.WriteString("[Kernel] WARNING: KernelConsole initialization failed!\n");
+                Log.WriteString("[Kernel] WARNING: KernelConsole initialization failed!\n");
 
             }
         }
         else
         {
-            Serial.WriteString("[Kernel] Graphics disabled via feature switch.\n");
+            Log.WriteString("[Kernel] Graphics disabled via feature switch.\n");
 
         }
     }

@@ -21,7 +21,7 @@ namespace ICSharpCode.SharpZipLib.Zip.Compression
     /// </summary>
     internal static class DeflaterHuffman
     {
-        private static readonly short[] s_bit4Reverse = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
+        private static readonly ushort[] s_bit4Reverse = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
 
         /// <summary>
         /// Reverses the bits of a 16-bit value.

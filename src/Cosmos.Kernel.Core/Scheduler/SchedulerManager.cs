@@ -939,7 +939,7 @@ public static class SchedulerManager
         ThrowIfSchedulerNotSet();
 
         var state = s_cpuStates[cpuId];
-        return s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+        return state.CurrentThread is { } current && s_currentScheduler.OnTick(state, current, elapsedNs);
     }
 
     internal static void Schedule(uint cpuId)
@@ -1143,7 +1143,7 @@ public static class SchedulerManager
         }
 
         // Check and wake up sleeping threads whose timeout has expired
-        CheckSleepingThreads(elapsedNs);
+        CheckSleepingThreads();
 
         // Update timing and check if preemption needed
         bool needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
@@ -1159,7 +1159,7 @@ public static class SchedulerManager
     /// Called from timer interrupt handler to implement timed waits.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CheckSleepingThreads(ulong elapsedNs)
+    private static void CheckSleepingThreads()
     {
         if (s_allThreads is null)
         {
