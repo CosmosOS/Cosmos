@@ -233,6 +233,10 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             nuint target = entry->Target;
+
+            // The reads of the entry are ordered before the second read of the sequence, as the
+            // stubs order them (a dmb on ARM64): a volatile read orders only what follows it.
+            Volatile.ReadBarrier();
             return Volatile.Read(ref entry->Sequence) == sequence ? (IntPtr)target : IntPtr.Zero;
         }
 
