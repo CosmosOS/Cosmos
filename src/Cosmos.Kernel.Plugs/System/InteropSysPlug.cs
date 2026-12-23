@@ -367,7 +367,7 @@ public static class InteropSysPlug
     /// Load file content at the specified offset of the shared view. Stops at EOF or backing capacity.
     /// </summary>
     /// <param name="mapping">The shared view to read into.</param>
-    /// <param name="offset">The offset in the backing to start reading into.</param
+    /// <param name="offset">The offset in the backing to start reading into.</param>
     private static unsafe PalError ReadSharedFileMapping(SharedFileMapping mapping, nuint offset)
     {
         ulong totalRead = offset;
@@ -592,7 +592,8 @@ public static class InteropSysPlug
         byte[] bytes = Encoding.UTF8.GetBytes(DnsConfig.HostName);
         if (nameLength <= bytes.Length)
         {
-            return (int)PalError.ENAMETOOLONG;
+            Marshal.SetLastPInvokeError((int)PalError.ENAMETOOLONG);
+            return -1;
         }
 
         for (int i = 0; i < bytes.Length; i++)
