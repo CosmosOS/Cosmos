@@ -14,7 +14,7 @@ class Program
 
         if (args.Length < 1)
         {
-            Console.WriteLine("Usage: Cosmos.TestRunner.Engine <kernel-project-path> [architecture] [timeout] [xml-output] [mode] [--coverage]");
+            Console.WriteLine("Usage: Cosmos.TestRunner.Engine <kernel-project-path> [architecture] [timeout] [xml-output] [mode] [--coverage] [--framework=<tfm>]");
             Console.WriteLine("  kernel-project-path: Path to test kernel project directory");
             Console.WriteLine("  architecture: x64 or arm64 (default: x64)");
             Console.WriteLine("  timeout: Timeout in seconds (default: 30)");
@@ -23,6 +23,7 @@ class Program
             Console.WriteLine("        ci  = headless, automated, fast");
             Console.WriteLine("        dev = visual display, interactive, debugging");
             Console.WriteLine("  --coverage: Enable code coverage instrumentation");
+            Console.WriteLine("  --framework=<tfm>: Build the kernel for net10.0 or net11.0 (default: the project's own)");
             Console.WriteLine("\nExamples:");
             Console.WriteLine("  Cosmos.TestRunner.Engine tests/Kernels/Cosmos.Kernel.Tests.HelloWorld x64 30");
             Console.WriteLine("  Cosmos.TestRunner.Engine tests/Kernels/Cosmos.Kernel.Tests.HelloWorld x64 30 results.xml ci --coverage");
@@ -31,6 +32,8 @@ class Program
 
         // Check for --coverage flag anywhere in args
         bool coverageEnabled = args.Any(a => a == "--coverage");
+        const string FrameworkOption = "--framework=";
+        string? targetFramework = args.LastOrDefault(a => a.StartsWith(FrameworkOption))?[FrameworkOption.Length..];
         var positionalArgs = args.Where(a => !a.StartsWith("--")).ToArray();
 
         string kernelPath = positionalArgs[0];
@@ -60,7 +63,8 @@ class Program
             KeepBuildArtifacts = true, // Keep artifacts for debugging
             XmlOutputPath = xmlOutput,
             Mode = mode,
-            CoverageEnabled = coverageEnabled
+            CoverageEnabled = coverageEnabled,
+            TargetFramework = string.IsNullOrEmpty(targetFramework) ? null : targetFramework
         };
 
         if (coverageEnabled)
@@ -69,6 +73,10 @@ class Program
         }
 
         Console.WriteLine($"Mode: {mode}");
+        if (config.TargetFramework is not null)
+        {
+            Console.WriteLine($"Target framework: {config.TargetFramework}");
+        }
         if (mode == TestRunnerMode.Dev)
         {
             Console.WriteLine("⚠️  Dev mode: QEMU display window will open");

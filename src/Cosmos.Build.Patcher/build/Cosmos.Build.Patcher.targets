@@ -14,6 +14,8 @@
              AssemblyFile="$(CosmosPatcherTasksAssembly)" />
   <UsingTask TaskName="Cosmos.Build.Patcher.Tasks.FindPluggedAssembliesTask"
              AssemblyFile="$(CosmosPatcherTasksAssembly)" />
+  <UsingTask TaskName="Cosmos.Build.Patcher.Tasks.ComputePatchKeysTask"
+             AssemblyFile="$(CosmosPatcherTasksAssembly)" />
 
   <Target Name="Log" BeforeTargets="BeforeBuild">
     <Message Importance="High" Text="MSBuildThisFileDirectory: '$(MSBuildThisFileDirectory)'" />
@@ -33,7 +35,7 @@
     Run SetupPatcher before the ILCompiler step to ensure we operate on IL assemblies.
     This avoids trying to read NativeAOT outputs (native PE) with Mono.Cecil.
   -->
-  <Target Name="SetupPatcher" AfterTargets="Build" BeforeTargets="CompileWithIlc" DependsOnTargets="ResolveIlcPath">
+  <Target Name="SetupPatcher" AfterTargets="Build" BeforeTargets="CompileWithIlc" DependsOnTargets="ResolveNAOTRuntimePack">
     <PropertyGroup>
       <PatcherOutputPath Condition="$(PatcherOutputPath) == ''">$(IntermediateOutputPath)/cosmos/ref/</PatcherOutputPath>
       <!-- The Main Assembly is patched to the root folder of Cosmos to make it easy to be found by other build tools -->
@@ -133,37 +135,53 @@
       </AssembliesToPatch>
     </ItemGroup>
 
-    <!-- De-dup final patch list -->
+    <!-- De-dup final patch list. The output of RemoveDuplicates is added to
+         the item it names, so the filtered list replaces the original. -->
     <RemoveDuplicates Inputs="@(AssembliesToPatch)">
-      <Output TaskParameter="Filtered" ItemName="AssembliesToPatch"/>
+      <Output TaskParameter="Filtered" ItemName="_UniqueAssembliesToPatch"/>
     </RemoveDuplicates>
+
+    <ItemGroup>
+      <AssembliesToPatch Remove="@(AssembliesToPatch)" />
+      <AssembliesToPatch Include="@(_UniqueAssembliesToPatch)" />
+    </ItemGroup>
 
     <Message Importance="High" Text="Assemblies selected for patching:" />
     <Message Importance="High" Text="  %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" />
 
-    <!-- Compute patcher cache hash to skip patching when inputs haven't changed.
-         The patcher produces non-deterministic output (Mono.Cecil generates new MVIDs),
-         so we cache based on INPUTS, not outputs. -->
+    <!-- Key each assembly to patch on what its patched output depends on: its
+         own bytes and symbols, the plug assemblies whose plugs target one of
+         its types, the target platform, the coverage switch and the patcher.
+         An assembly whose key the key file already records keeps its output,
+         so an edit of the kernel repatches the kernel and leaves
+         System.Private.CoreLib alone, unless the kernel plugs one of its types. -->
     <PropertyGroup>
       <_PatcherCacheFile>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)', 'cosmos', '.patcher-hash'))</_PatcherCacheFile>
-      <_PatcherOutputFile>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)', 'cosmos', '$(AssemblyName)_patched.dll'))</_PatcherOutputFile>
+      <_PatcherCoverage>false</_PatcherCoverage>
+      <_PatcherCoverage Condition="'$(CosmosCoverage)' == 'true'">true</_PatcherCoverage>
     </PropertyGroup>
 
-    <ComputeInputsHashTask InputFiles="@(AssembliesToPatch);@(PlugRef)">
-      <Output TaskParameter="Hash" PropertyName="_CurrentPatcherHash" />
-    </ComputeInputsHashTask>
+    <ComputePatchKeysTask Assemblies="@(AssembliesToPatch)"
+                          PlugAssemblies="@(PlugRef)"
+                          TargetPlatform="$(PatcherTargetPlatform)"
+                          Coverage="$(_PatcherCoverage)"
+                          KeyFile="$(_PatcherCacheFile)">
+      <Output TaskParameter="KeyedAssemblies" ItemName="_KeyedAssembliesToPatch" />
+    </ComputePatchKeysTask>
 
-    <ReadLinesFromFile File="$(_PatcherCacheFile)" Condition="Exists('$(_PatcherCacheFile)')">
-      <Output TaskParameter="Lines" ItemName="_PreviousPatcherHashLines" />
-    </ReadLinesFromFile>
+    <ItemGroup>
+      <_AssembliesToRepatch Include="@(_KeyedAssembliesToPatch)" Condition="'%(_KeyedAssembliesToPatch.UpToDate)' != 'true'" />
+      <_AssembliesUpToDate Include="@(_KeyedAssembliesToPatch)" Condition="'%(_KeyedAssembliesToPatch.UpToDate)' == 'true'" />
+    </ItemGroup>
 
     <PropertyGroup>
-      <_PreviousPatcherHash>@(_PreviousPatcherHashLines)</_PreviousPatcherHash>
-      <_PatcherCacheHit Condition="'$(_CurrentPatcherHash)' != '' AND '$(_CurrentPatcherHash)' == '$(_PreviousPatcherHash)' AND Exists('$(_PatcherOutputFile)')">true</_PatcherCacheHit>
+      <_PatcherCacheHit Condition="'@(_AssembliesToRepatch)' == ''">true</_PatcherCacheHit>
     </PropertyGroup>
 
     <Message Condition="'$(_PatcherCacheHit)' == 'true'" Importance="High"
-             Text="Patcher cache hit — skipping patching (hash: $(_CurrentPatcherHash))" />
+             Text="Patcher cache hit: the @(_KeyedAssembliesToPatch->Count()) patched assemblies are up to date" />
+    <Message Condition="'$(_PatcherCacheHit)' != 'true'" Importance="High"
+             Text="Patching @(_AssembliesToRepatch->Count()) of @(_KeyedAssembliesToPatch->Count()) assemblies, @(_AssembliesUpToDate->Count()) up to date" />
 
     <!-- Build the set of non-patched assemblies to copy to ref/ for ILC resolution.
          Use a delimited filename string for a robust Contains() check. -->
@@ -215,10 +233,15 @@
     <CallTarget Targets="_RunPatcherCore" Condition="'$(_PatcherCacheHit)' != 'true'" />
   </Target>
 
-  <Target Name="_RunPatcherCore">
+  <!-- Patches the assemblies whose key changed, then records every key. -->
+  <Target Name="_RunPatcherCore" DependsOnTargets="_PreparePatcherRun;_PatchAssembly">
+    <WriteLinesToFile File="$(_PatcherCacheFile)" Lines="@(_KeyedAssembliesToPatch->'%(PatchKeyLine)')" Overwrite="true" />
+  </Target>
+
+  <Target Name="_PreparePatcherRun">
     <PropertyGroup>
-      <_PatcherCoverageFlag Condition="'$(CosmosCoverage)' == 'true'">--coverage</_PatcherCoverageFlag>
-      <_PatcherCoverageFlag Condition="'$(CosmosCoverage)' != 'true'"></_PatcherCoverageFlag>
+      <_PatcherCoverageFlag Condition="'$(_PatcherCoverage)' == 'true'">--coverage</_PatcherCoverageFlag>
+      <_PatcherCoverageFlag Condition="'$(_PatcherCoverage)' != 'true'"></_PatcherCoverageFlag>
     </PropertyGroup>
 
     <!-- Where the patcher resolves the assemblies a patched one references:
@@ -234,11 +257,20 @@
       <Output TaskParameter="Filtered" ItemName="_PatcherSearchDirectoryUnique" />
     </RemoveDuplicates>
 
+    <!-- Drop the keys of the outputs about to be rewritten before the first
+         run: a build that fails halfway must not leave a key that vouches for
+         an output it did not write. -->
+    <WriteLinesToFile File="$(_PatcherCacheFile)" Lines="@(_AssembliesUpToDate->'%(PatchKeyLine)')" Overwrite="true" />
+  </Target>
+
+  <!-- One batch per assembly, so that each run's exit code is checked before
+       the next run starts. -->
+  <Target Name="_PatchAssembly" Outputs="%(_AssembliesToRepatch.PatcherOutputPath)">
     <Message Importance="High"
-             Text="Batch patching: %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" />
+             Text="Batch patching: %(_AssembliesToRepatch.Identity) -> %(_AssembliesToRepatch.PatcherOutputPath)" />
 
     <Exec
-      Command="$(_CosmosPatcherCommand) patch --target &quot;%(AssembliesToPatch.Identity)&quot; --target-platform &quot;$(PatcherTargetPlatform)&quot; --output &quot;%(AssembliesToPatch.PatcherOutputPath)&quot; --plugs &quot;@(PlugRef-&gt;'%(Identity)', ';')&quot; --search &quot;@(_PatcherSearchDirectoryUnique-&gt;'%(Identity)', ';')&quot; $(_PatcherCoverageFlag)"
+      Command="$(_CosmosPatcherCommand) patch --target &quot;%(_AssembliesToRepatch.Identity)&quot; --target-platform &quot;$(PatcherTargetPlatform)&quot; --output &quot;%(_AssembliesToRepatch.PatcherOutputPath)&quot; --plugs &quot;@(PlugRef-&gt;'%(Identity)', ';')&quot; --search &quot;@(_PatcherSearchDirectoryUnique-&gt;'%(Identity)', ';')&quot; $(_PatcherCoverageFlag)"
       ConsoleToMSBuild="true"
       IgnoreExitCode="true">
       <Output TaskParameter="ExitCode" PropertyName="PatcherExitCode" />
@@ -246,10 +278,10 @@
     </Exec>
 
     <Error Condition="'$(PatcherExitCode)' != '0'"
-           Text="Cosmos.Patcher failed for &quot;%(AssembliesToPatch.Identity)&quot; with code $(PatcherExitCode): $(PatcherConsoleOutput)" />
+           Text="Cosmos.Patcher failed for &quot;%(_AssembliesToRepatch.Identity)&quot; with code $(PatcherExitCode): $(PatcherConsoleOutput)" />
 
-    <Message Importance="High" Condition="'$(PatcherExitCode)' == '0'"
-             Text="Cosmos.Patcher successfully patched: '%(AssembliesToPatch.PatcherOutputPath)'" />
+    <Message Importance="High"
+             Text="Cosmos.Patcher successfully patched: '%(_AssembliesToRepatch.PatcherOutputPath)'" />
 
     <!-- NOTE: do NOT copy the original $(OutputPath)$(AssemblyName).pdb over the
          patcher's output. Cosmos.Patcher already writes a matching Portable PDB
@@ -258,9 +290,6 @@
          whose MVID no longer matches the patched DLL — ILC then silently drops
          all sequence points for the user project, killing DWARF source line
          info and breaking source-level breakpoints under gdb. -->
-
-    <!-- Write cache hash after successful patching -->
-    <WriteLinesToFile File="$(_PatcherCacheFile)" Lines="$(_CurrentPatcherHash)" Overwrite="true" />
   </Target>
 
 </Project>

@@ -65,7 +65,7 @@ The order has one consequence to plan for: a disk that arrives later takes its p
 
 USB sticks, and virtio-blk disks behind a PCI Express hot-plug slot, can be plugged in and pulled out while the kernel runs. A disk plugged in is registered and scanned like one found at boot, under the lowest `usbN` or `vblkN` name that is free.
 
-A disk pulled out leaves `Devices` and `Partitions`, and the mounts on it go with it. A mount made with the `Partition` overload of `TryMount` (shown below) is detached without a flush, since the disk can take no more writes, so call `VfsManager.TryUnmount` before you pull out a disk you wrote to. A mount made from a source string names no disk, so it stays in the mount table. Either way, a file still open on the disk fails its next read or write with the driver's `IOException` (`"USB device detached"` from the USB mass storage driver, `"virtio-blk device detached"` from the virtio-blk one, `"NVMe device detached"` from the NVMe one), or with an `InvalidOperationException` once the kit has released the driver's memory.
+A disk pulled out leaves `Devices` and `Partitions`, and the mounts on it go with it. A mount made with the `Partition` overload of `TryMount` (shown below) is detached without a flush, since the disk can take no more writes, so call `VfsManager.TryUnmount` before you pull out a disk you wrote to. Those mounts are detached before the disk leaves the two lists, so once `Devices` no longer holds the disk, none of them is left in `VfsManager.Mounts`. A mount still being made with that overload when the disk goes cannot outlive it either: `TryMount` finishes first, and the mount is detached with the others, or it returns `false`. A mount made from a source string names no disk, so it stays in the mount table. Either way, a file still open on the disk fails its next read or write with the driver's `IOException` (`"USB device detached"` from the USB mass storage driver, `"virtio-blk device detached"` from the virtio-blk one, `"NVMe device detached"` from the NVMe one), or with an `InvalidOperationException` once the kit has released the driver's memory.
 
 When a disk comes or goes, a driver kit thread replaces both lists whole, so a list you hold never changes under you, but reading the property again may give a newer one. Read `Devices` or `Partitions` once and index that copy.
 
@@ -525,6 +525,44 @@ using (StreamReader reader = new("/mnt/notes.txt"))
 <!-- screenshot: console printing the two lines read back through StreamReader -->
 ![Streams](images/filesystem-streams.png)
 
+## Compressed files
+
+Data often travels compressed: a `.gz` file downloaded from a server, a web page sent as Brotli, or the zlib stream inside a PNG image. The standard `System.IO.Compression` streams read it in your kernel with no Cosmos-specific call. `GZipStream` reads gzip, `ZLibStream` reads zlib and `DeflateStream` reads raw DEFLATE, the compressed data that gzip and zlib wrap in a header and a checksum. `BrotliStream` reads Brotli, a format of its own rather than another wrapper around DEFLATE.
+
+You wrap the stream that holds the compressed bytes, here a file, and read the decompressed bytes from the wrapper:
+
+```csharp
+using System.IO.Compression;   // GZipStream, CompressionMode
+
+using FileStream file = File.OpenRead("/mnt/members.gz");
+using GZipStream gzip = new(file, CompressionMode.Decompress);
+using StreamReader reader = new(gzip);
+string text = reader.ReadToEnd();
+```
+
+A `.gz` file can hold several compressed parts back to back, which gzip calls members: `cat a.gz b.gz > both.gz` makes one. `GZipStream` reads the members one after the other, as a single stream.
+
+Reading data that is not valid gzip, zlib or DEFLATE, or whose checksum does not match, throws `InvalidDataException`. A file that was cut short, as an interrupted download leaves it, throws nothing: the read ends where the data ends, and no checksum is checked.
+
+Brotli is the format of `.br` files, of web pages that a server sends with `Content-Encoding: br`, and of the compressed font tables inside a WOFF2 web font. `BrotliStream` reads it the same way `GZipStream` reads gzip:
+
+```csharp
+using System.IO.Compression;   // BrotliStream, CompressionMode
+
+using FileStream file = File.OpenRead("/mnt/prose.br");
+using BrotliStream brotli = new(file, CompressionMode.Decompress);
+using StreamReader reader = new(brotli);
+string text = reader.ReadToEnd();
+```
+
+When the compressed bytes are already in memory, `BrotliDecoder.TryDecompress` decodes them in one call into a buffer you provide. It returns `false` when the data is invalid or cut short, or when the buffer is too small for the whole output.
+
+Reading data that is not valid Brotli throws `InvalidOperationException`, not the `InvalidDataException` of the gzip streams: it is what `BrotliStream` throws on every platform, so a `catch (InvalidDataException)` written for gzip lets it through. A Brotli file that was cut short reads up to where the data ends, with no exception, like a gzip file.
+
+Only decompression is available, since Cosmos replaces the native zlib and Brotli libraries these streams call with managed decoders and carries no encoder. Opening a gzip, zlib or DEFLATE stream to compress, with `CompressionMode.Compress`, a `CompressionLevel` or `ZLibCompressionOptions`, throws an `IOException`. Its message says that the compression routine could not be loaded, and its inner exception, a `PlatformNotSupportedException`, says that Cosmos does not compress.
+
+Brotli refuses with the `PlatformNotSupportedException` alone, because .NET wraps a failed zlib setup in an `IOException` and calls the Brotli encoder with no such wrapper. Opening a `BrotliStream` to compress, with `CompressionMode.Compress`, a `CompressionLevel` or `BrotliCompressionOptions`, throws it as soon as the stream is created, and so do `new BrotliEncoder(quality, window)` and `BrotliEncoder.TryCompress`.
+
 ## Current directory and relative paths
 
 The kernel keeps a current directory, which starts at `/`, so relative paths and `Path.GetFullPath` behave as on any Unix system:
@@ -598,3 +636,5 @@ IBlockDevice                           (the kit's AHCI, NVMe, virtio-blk and USB
 | List the mounts | `VfsManager.Mounts` |
 | Read the free space | `VfsManager.TryStatFs(mountPoint, out stats)` |
 | Work with files | `File`, `Directory`, `FileStream`, `StreamReader`, `StreamWriter` |
+| Read a compressed file | `GZipStream`, `ZLibStream`, `DeflateStream`, `BrotliStream` with `CompressionMode.Decompress` |
+| Decode Brotli bytes already in memory | `BrotliDecoder.TryDecompress(source, destination, out bytesWritten)` |

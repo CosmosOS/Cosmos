@@ -15,6 +15,30 @@ public class NewSettings : CommandSettings
     [Description("Output directory (defaults to current directory)")]
     public string? Output { get; set; }
 
+    [CommandOption("-l|--language")]
+    [Description("Language of the kernel project (csharp, vb)")]
+    [DefaultValue("csharp")]
+    public string Language { get; set; } = "csharp";
+
+    [CommandOption("-f|--framework")]
+    [Description("The .NET the kernel targets (net11.0, net10.0); the template's own, net11.0, when omitted")]
+    public string? Framework { get; set; }
+
+    public override ValidationResult Validate()
+    {
+        if (NewCommand.TemplateFor(Language) is null)
+        {
+            return ValidationResult.Error($"Unknown language '{Language}': use csharp or vb.");
+        }
+
+        if (Framework is not null && !NewCommand.s_frameworks.Contains(Framework))
+        {
+            return ValidationResult.Error($"Unknown framework '{Framework}': use {string.Join(" or ", NewCommand.s_frameworks)}.");
+        }
+
+        return ValidationResult.Success();
+    }
+
     /*
     [CommandOption("-a|--arch")]
     [Description("Target architecture (x64, arm64)")]
@@ -30,44 +54,85 @@ public class NewSettings : CommandSettings
 
 public class NewCommand : AsyncCommand<NewSettings>
 {
+    /// <summary>The target frameworks the kernel templates take, as their <c>--framework</c> names them.</summary>
+    internal static readonly string[] s_frameworks = ["net11.0", "net10.0"];
+
+    /// <summary>
+    /// The <c>dotnet new</c> template that creates a kernel in
+    /// <paramref name="language"/>, or null for a language Cosmos has no
+    /// template for.
+    /// </summary>
+    /// <param name="language"><c>csharp</c> or <c>vb</c>, in any case.</param>
+    internal static string? TemplateFor(string language)
+    {
+        return language.ToLowerInvariant() switch
+        {
+            "csharp" => "cosmos-kernel-csharp",
+            "vb" => "cosmos-kernel-vb",
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The <c>dotnet new</c> that creates the kernel <paramref name="name"/>
+    /// from <paramref name="template"/> in <paramref name="outputDir"/>, for
+    /// <paramref name="framework"/> when one is given. The arguments reach the
+    /// process as a list, not as one joined string, so a path that holds a
+    /// space stays one argument.
+    /// </summary>
+    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir, string? framework = null)
+    {
+        List<string> args =
+        [
+            "new", template,
+            "-n", name,
+            "-o", outputDir
+            /*
+            "--TargetArch", settings.Arch,
+            "--EnableGraphics", settings.Graphics.ToString().ToLower()
+            */
+        ];
+        if (framework is not null)
+        {
+            args.Add("--framework");
+            args.Add(framework);
+        }
+
+        return new ProcessStartInfo("dotnet", args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+    }
+
     public override async Task<int> ExecuteAsync(CommandContext context, NewSettings settings)
     {
+        string template = TemplateFor(settings.Language)
+            ?? throw new InvalidOperationException($"No template for language '{settings.Language}'");
+
         AnsiConsole.WriteLine();
         AnsiConsole.MarkupLine("  [bold]Creating Cosmos Kernel Project[/]");
         AnsiConsole.WriteLine("  " + new string('-', 50));
         AnsiConsole.MarkupLine($"  Name: [blue]{settings.Name}[/]");
+        AnsiConsole.MarkupLine($"  Language: [blue]{settings.Language.ToLowerInvariant()}[/]");
+        if (settings.Framework is not null)
+        {
+            AnsiConsole.MarkupLine($"  Framework: [blue]{settings.Framework}[/]");
+        }
         // AnsiConsole.MarkupLine($"  Architecture: [blue]{settings.Arch}[/]");
         // AnsiConsole.MarkupLine($"  Graphics: [blue]{(settings.Graphics ? "Yes" : "No")}[/]");
         AnsiConsole.WriteLine("  " + new string('-', 50));
         AnsiConsole.WriteLine();
 
         string outputDir = settings.Output ?? Path.Combine(Directory.GetCurrentDirectory(), settings.Name);
+        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir, settings.Framework);
 
-        var args = new List<string>
-        {
-            "new", "cosmos-kernel",
-            "-n", settings.Name,
-            "-o", outputDir
-            /*
-            "--TargetArch", settings.Arch,
-            "--EnableGraphics", settings.Graphics.ToString().ToLower()
-            */
-        };
-
-        AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", args)}[/]");
+        AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", psi.ArgumentList)}[/]");
         AnsiConsole.WriteLine();
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                Arguments = string.Join(" ", args),
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-
             using var process = Process.Start(psi);
             if (process == null)
             {

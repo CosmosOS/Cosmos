@@ -90,7 +90,8 @@ ls -la artifacts/package/release/Cosmos.Kernel.Native.*.nupkg
 echo "Building and packing architecture-independent kernel packages..."
 # The shipped drivers hold no architecture-specific code: one RID-less build
 # (which builds Core, HAL and System RID-less too)
-# and one lib/net10.0 package over the HAL and System public surfaces.
+# and one package, a lib/<tfm> per target framework, over the HAL and System
+# public surfaces.
 dotnet build src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release -p:GeneratePackageOnBuild=false
 dotnet pack src/Cosmos.Kernel.Drivers/Cosmos.Kernel.Drivers.csproj -c Release --no-build -o artifacts/package/release
 dotnet build src/Cosmos.Kernel.Debug/Cosmos.Kernel.Debug.csproj -c Release -p:GeneratePackageOnBuild=false
@@ -133,29 +134,40 @@ MULTIARCH_PROJECTS=(
     "Cosmos.Kernel"
 )
 
+# The target frameworks the kernel libraries build for (CosmosKernelTargetFrameworks
+# in Directory.Build.props): each build lands in artifacts/bin/<project>/release_<tfm>_<rid>/.
+IFS=';' read -r -a KERNEL_TFMS <<< "$(dotnet msbuild src/Cosmos.Kernel/Cosmos.Kernel.csproj -getProperty:TargetFrameworks | tr -d '[:space:]')"
+echo "Kernel target frameworks: ${KERNEL_TFMS[*]}"
+
+# Stage the builds of one architecture, one folder per target framework
+# (artifacts/multiarch/<project>/<arch>/<tfm>/), which Directory.MultiArch.targets
+# packs as runtimes/linux-<arch>/lib/<tfm>/.
+stage_multiarch() {
+    local arch=$1
+    for proj in "${MULTIARCH_PROJECTS[@]}"; do
+        for tfm in "${KERNEL_TFMS[@]}"; do
+            local dest="artifacts/multiarch/$proj/$arch/$tfm"
+            mkdir -p "$dest"
+            cp "artifacts/bin/$proj/release_${tfm}_linux-${arch}/$proj.dll" "$dest/" 2>/dev/null || \
+            cp "artifacts/bin/$proj/release_${tfm}/$proj.dll" "$dest/" 2>/dev/null || \
+            { echo "ERROR: no $tfm build of $proj for $arch" >&2; exit 1; }
+        done
+    done
+}
+
 # Build all multi-arch packages for x64
 echo "Building all multi-arch packages for x64..."
 dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-x64 -p:CosmosArch=x64 --no-incremental
 
-# Stage x64 builds
 echo "Staging x64 builds..."
-for proj in "${MULTIARCH_PROJECTS[@]}"; do
-    mkdir -p "artifacts/multiarch/$proj/x64"
-    cp "artifacts/bin/$proj/release_linux-x64/$proj.dll" "artifacts/multiarch/$proj/x64/" 2>/dev/null || \
-    cp "artifacts/bin/$proj/release/$proj.dll" "artifacts/multiarch/$proj/x64/" 2>/dev/null || true
-done
+stage_multiarch x64
 
 # Build all multi-arch packages for arm64
 echo "Building all multi-arch packages for arm64..."
 dotnet build src/Cosmos.Kernel/Cosmos.Kernel.csproj -c Release -r linux-arm64 -p:CosmosArch=arm64 --no-incremental
 
-# Stage arm64 builds
 echo "Staging arm64 builds..."
-for proj in "${MULTIARCH_PROJECTS[@]}"; do
-    mkdir -p "artifacts/multiarch/$proj/arm64"
-    cp "artifacts/bin/$proj/release_linux-arm64/$proj.dll" "artifacts/multiarch/$proj/arm64/" 2>/dev/null || \
-    cp "artifacts/bin/$proj/release/$proj.dll" "artifacts/multiarch/$proj/arm64/" 2>/dev/null || true
-done
+stage_multiarch arm64
 
 # No ref assembly needed - NuGet will select the correct RID-specific assembly
 echo "Multi-arch staging complete (no ref assembly - NuGet selects by RID)"
@@ -187,7 +199,7 @@ rm -rf ~/.nuget/packages/cosmos.* 2>/dev/null || true
 
 # Restore main solution
 echo "Restoring main solution..."
-dotnet restore ./nativeaot-patcher.slnx
+dotnet restore ./cosmos.slnx
 
 # Install global tools
 echo "Installing global tools..."

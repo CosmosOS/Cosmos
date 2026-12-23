@@ -435,6 +435,21 @@ RhpCallFinallyFunclet:
 
 
 //=============================================================================
+// RhpThrowExact - Throw an exception object again, keeping its stack trace
+//
+// INPUT:  X0 = exception object
+//
+// Called where the compiler rethrows an exception it holds (an async method
+// resuming over one). Upstream sets the rethrow flag of the ExInfo; Cosmos
+// rethrows through the throw path, as RhpRethrow does.
+//=============================================================================
+.global RhpThrowExact
+.balign 4
+RhpThrowExact:
+    b       RhpThrowEx
+
+
+//=============================================================================
 // RhpRethrow - Rethrow the current exception
 //
 // Called when a 'throw;' statement (without exception object) is executed.

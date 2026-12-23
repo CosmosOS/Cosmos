@@ -145,9 +145,9 @@ A file's namespace is its project's name followed by the folders between
 the project and the file: `Cosmos.Kernel.Core/Scheduler/SchedulerThread.cs`
 declares `Cosmos.Kernel.Core.Scheduler`. The build enforces it with IDE0130
 at error for every `src/Cosmos.Kernel*` project, the test kernels, the
-host-side unit tests in `tests/Cosmos.Kernel.Tests.System` and
-`examples/DevKernel`, so `dotnet build` fails on a file that drifts (the
-format CI checks the projects in `nativeaot-patcher.slnx`, which leaves out
+host-side unit tests in `tests/Cosmos.Kernel.Tests.System` and the C#
+kernels under `examples`, so `dotnet build` fails on a file that drifts (the
+format CI checks the projects in `cosmos.slnx`, which leaves out
 the test kernels). Move the file or fix the namespace rather than adding an
 exemption. The exemptions, each with its reason, close `.editorconfig`:
 names ILC matches by full name (each `LibraryInitializer`,
@@ -933,7 +933,9 @@ Nullable warnings (`CS86xx`) are not errors yet: do not introduce new ones.
 
 ## 13. Modern C# / .NET 10 Idioms
 
-The project targets `<LangVersion>latest</LangVersion>` and .NET 10. Use modern language features throughout.
+The project targets `<LangVersion>latest</LangVersion>`. Use modern language features throughout.
+
+The libraries compiled into a kernel build for .NET 10 and .NET 11 (`CosmosKernelTargetFrameworks` in `Directory.Build.props`), and the tools for .NET 10. Code for one version only, an API that .NET 11 adds or a part of the NativeAOT runtime contract that .NET 11 changed, goes under `#if NET11_0_OR_GREATER`. `make setup` compiles both builds.
 
 ### Modern Patterns
 
