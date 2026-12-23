@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
+using System.Drawing;
 using System.Text;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.HAL.Boot;
@@ -105,40 +106,86 @@ public abstract class ConsoleSession
     /// <summary>The grid the session draws into, shown while the session is active.</summary>
     internal KernelConsole Screen { get; }
 
-    /// <summary>The text colour a program set, or null while the colours are the defaults.</summary>
+    /// <summary>The text colour a program set, or null while the colours are the defaults. One of the sixteen console colours: the nearest one when the program set a colour outside them, which <see cref="ExplicitForegroundColor"/> holds.</summary>
     protected ConsoleColor? ExplicitForeground { get; private set; }
 
-    /// <summary>The background colour a program set, or null while the colours are the defaults.</summary>
+    /// <summary>The background colour a program set, or null while the colours are the defaults. One of the sixteen console colours: the nearest one when the program set a colour outside them, which <see cref="ExplicitBackgroundColor"/> holds.</summary>
     protected ConsoleColor? ExplicitBackground { get; private set; }
+
+    /// <summary>The exact text colour a program set, by value, or null while the colours are the defaults.</summary>
+    protected Color? ExplicitForegroundColor { get; private set; }
+
+    /// <summary>The exact background colour a program set, by value, or null while the colours are the defaults.</summary>
+    protected Color? ExplicitBackgroundColor { get; private set; }
 
     /// <summary>What a reader blocks on: signaled for every key queued, when the session closes, and by whatever else brings input, such as a remote session's connection.</summary>
     private protected InterruptEvent InputSignal { get; } = new();
 
-    /// <summary>The text colour; white until set.</summary>
+    /// <summary>The text colour as a console colour; white until set, and the nearest console colour once <see cref="ExactForegroundColor"/> was set to a colour outside the sixteen.</summary>
+    /// <exception cref="ArgumentException">The value set is not one of the sixteen console colours.</exception>
     internal ConsoleColor ForegroundColor
     {
         get => ExplicitForeground ?? ConsoleColor.White;
         set
         {
+            ThrowIfUndefined(value);
             using (_lock.AcquireIrqSafe())
             {
                 Screen.SetForegroundColor(value);
                 ExplicitForeground = value;
+                ExplicitForegroundColor = Screen.ForegroundColor;
                 OnColorsChanged();
             }
         }
     }
 
-    /// <summary>The background colour; black until set.</summary>
+    /// <summary>The background colour as a console colour; black until set, and the nearest console colour once <see cref="ExactBackgroundColor"/> was set to a colour outside the sixteen.</summary>
+    /// <exception cref="ArgumentException">The value set is not one of the sixteen console colours.</exception>
     internal ConsoleColor BackgroundColor
     {
         get => ExplicitBackground ?? ConsoleColor.Black;
         set
         {
+            ThrowIfUndefined(value);
             using (_lock.AcquireIrqSafe())
             {
                 Screen.SetBackgroundColor(value);
                 ExplicitBackground = value;
+                ExplicitBackgroundColor = Screen.BackgroundColor;
+                OnColorsChanged();
+            }
+        }
+    }
+
+    /// <summary>The exact text colour, by value. Setting it also sets <see cref="ForegroundColor"/> to the nearest console colour, in the one change <see cref="OnColorsChanged"/> reports.</summary>
+    internal Color ExactForegroundColor
+    {
+        get => Screen.ForegroundColor;
+        set
+        {
+            ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
+            using (_lock.AcquireIrqSafe())
+            {
+                Screen.ForegroundColor = value;
+                ExplicitForeground = nearest;
+                ExplicitForegroundColor = Screen.ForegroundColor;
+                OnColorsChanged();
+            }
+        }
+    }
+
+    /// <summary>The exact background colour, by value. Setting it also sets <see cref="BackgroundColor"/> to the nearest console colour, in the one change <see cref="OnColorsChanged"/> reports.</summary>
+    internal Color ExactBackgroundColor
+    {
+        get => Screen.BackgroundColor;
+        set
+        {
+            ConsoleColor nearest = KernelConsole.NearestConsoleColor(value);
+            using (_lock.AcquireIrqSafe())
+            {
+                Screen.BackgroundColor = value;
+                ExplicitBackground = nearest;
+                ExplicitBackgroundColor = Screen.BackgroundColor;
                 OnColorsChanged();
             }
         }
@@ -272,6 +319,8 @@ public abstract class ConsoleSession
             Screen.ResetColors();
             ExplicitForeground = null;
             ExplicitBackground = null;
+            ExplicitForegroundColor = null;
+            ExplicitBackgroundColor = null;
             OnColorsChanged();
         }
     }
@@ -554,7 +603,7 @@ public abstract class ConsoleSession
     {
     }
 
-    /// <summary>The colours changed; <see cref="ExplicitForeground"/> and <see cref="ExplicitBackground"/> hold them. Runs under the session's lock, with interrupts masked: no allocation.</summary>
+    /// <summary>The colours changed; <see cref="ExplicitForeground"/> and <see cref="ExplicitBackground"/> hold them as console colours, <see cref="ExplicitForegroundColor"/> and <see cref="ExplicitBackgroundColor"/> exactly. Runs under the session's lock, with interrupts masked: no allocation.</summary>
     protected virtual void OnColorsChanged()
     {
     }
@@ -576,6 +625,15 @@ public abstract class ConsoleSession
 
         KernelConsole console = KernelConsole.Default;
         return new KernelConsole(console.Canvas, console.Font, cols, rows);
+    }
+
+    /// <summary>Rejects a value outside the sixteen console colours, as .NET's console does.</summary>
+    private static void ThrowIfUndefined(ConsoleColor value)
+    {
+        if (((int)value & ~0xF) != 0)
+        {
+            throw new ArgumentException("The ConsoleColor enum value was not defined on that enum. Please use a defined color from the enum.", nameof(value));
+        }
     }
 
     /// <summary>Writes one character. The caller holds the session's lock.</summary>

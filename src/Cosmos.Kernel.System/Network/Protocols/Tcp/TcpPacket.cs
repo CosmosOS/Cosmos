@@ -51,8 +51,8 @@ public enum TcpFlags : byte
 }
 
 /// <summary>
-/// A TCP header option parsed from a received segment.
-/// Options are parse products only: the stack reads them from incoming segments but never serializes them into packets it builds.
+/// A TCP header option parsed from a segment's header.
+/// The stack writes one option itself, the maximum segment size of the SYN segments it sends.
 /// </summary>
 [Experimental(Experimentals.PacketSeamDiagId)]
 public class TcpOption
@@ -93,6 +93,12 @@ public class TcpPacket
 {
     /// <summary>Length of a TCP header without options, in bytes.</summary>
     internal const ushort TcpHeaderMinimumLength = 20;
+
+    /// <summary>The kind of the maximum segment size option (RFC 9293, section 3.2).</summary>
+    internal const byte MaximumSegmentSizeOptionKind = 2;
+
+    /// <summary>The length of the maximum segment size option: kind, length and two bytes of size.</summary>
+    private const byte MaximumSegmentSizeOptionLength = 4;
 
     /// <summary>
     /// Is SYN Flag set.
@@ -147,8 +153,8 @@ public class TcpPacket
     private protected ushort DataOffset => Network.DataOffset;
 
     /// <summary>
-    /// Gets the TCP options parsed from a received segment's header, or null when the header is 20 bytes and carries none.
-    /// Options are parse products only: they are never serialized into packets this stack builds.
+    /// Gets the TCP options parsed from the segment's header, or null when the header is 20 bytes and carries none.
+    /// No-operation and end-of-list bytes are not listed.
     /// </summary>
     public List<TcpOption>? Options { get; internal set; }
 
@@ -204,17 +210,11 @@ public class TcpPacket
     public ushort TcpDataLength => (ushort)(Network.DataLength - TcpHeaderLength);
 
     /// <summary>
-    /// Gets a copy of the segment payload; every read allocates a new array.
+    /// Gets the segment payload, read in place from <see cref="EthernetPacket.RawData"/>:
+    /// a received segment's bytes go from the frame to the connection's
+    /// receive buffer in one copy.
     /// </summary>
-    internal byte[] TcpData
-    {
-        get
-        {
-            byte[] data = new byte[TcpDataLength];
-            RawData.AsSpan(DataOffset + TcpHeaderLength, data.Length).CopyTo(data);
-            return data;
-        }
-    }
+    internal ReadOnlySpan<byte> TcpData => RawData.AsSpan(DataOffset + TcpHeaderLength, TcpDataLength);
 
     /// <summary>
     /// Creates a TCP segment from a received frame, picking the internet
@@ -284,20 +284,60 @@ public class TcpPacket
         uint sequenceNumber, uint ackNumber, ushort headerLength, byte flags,
         ushort windowSize, ushort urgentPointer)
         : this(Build(source, dest, TcpHeaderMinimumLength), srcPort, destPort,
-            sequenceNumber, ackNumber, headerLength, flags, windowSize, urgentPointer, null)
+            sequenceNumber, ackNumber, headerLength, flags, windowSize, urgentPointer, default)
     { }
 
     /// <summary>
-    /// Writes the payload, then the TCP header and its checksum, of a segment
-    /// being built.
+    /// Builds a SYN or SYN|ACK segment whose header carries the maximum
+    /// segment size option, the largest segment the sender takes. A peer
+    /// that receives no such option sends segments of 536 bytes at most
+    /// (RFC 9293, section 3.7.1).
+    /// </summary>
+    internal TcpPacket(Address source, Address dest, ushort srcPort, ushort destPort,
+        uint sequenceNumber, uint ackNumber, byte flags, ushort windowSize, ushort maximumSegmentSize)
+        : this(Build(source, dest, TcpHeaderMinimumLength + MaximumSegmentSizeOptionLength), srcPort, destPort,
+            sequenceNumber, ackNumber, TcpHeaderMinimumLength + MaximumSegmentSizeOptionLength, flags, windowSize, 0,
+            [MaximumSegmentSizeOptionKind, MaximumSegmentSizeOptionLength, (byte)(maximumSegmentSize >> 8), (byte)maximumSegmentSize])
+    { }
+
+    /// <summary>
+    /// Builds a segment with a 20 byte header carrying <paramref name="data"/>,
+    /// copied in as the public constructor copies its array: a connection
+    /// hands a slice of its send buffer, which needs no array of its own.
+    /// </summary>
+    internal TcpPacket(Address source, Address dest, ushort srcPort, ushort destPort,
+        uint sequenceNumber, uint ackNumber, byte flags, ushort windowSize, ReadOnlySpan<byte> data)
+        : this(Build(source, dest, (ushort)(TcpHeaderMinimumLength + data.Length)), srcPort, destPort,
+            sequenceNumber, ackNumber, TcpHeaderMinimumLength, flags, windowSize, 0, data)
+    { }
+
+    /// <summary>
+    /// Builds a segment as the constructor taking a span does, in a frame
+    /// <see cref="FramePool"/> lends when the segment fills one: the segments
+    /// a connection sends. The outgoing buffer hands the frame back once the
+    /// device copied it, so the caller queues the segment and keeps no
+    /// reference to it.
+    /// </summary>
+    internal static TcpPacket CreateInLentFrame(Address source, Address dest, ushort srcPort, ushort destPort,
+        uint sequenceNumber, uint ackNumber, byte flags, ushort windowSize, ReadOnlySpan<byte> data)
+    {
+        InternetPacket network = InternetPacket.CreateForTransportInLentFrame(source, dest, InternetPacket.ProtocolTcp,
+            (ushort)(TcpHeaderMinimumLength + data.Length), true);
+        return new TcpPacket(network, srcPort, destPort, sequenceNumber, ackNumber, TcpHeaderMinimumLength, flags, windowSize, 0, data);
+    }
+
+    /// <summary>
+    /// Writes the bytes that follow the 20 byte header (the payload, or the
+    /// options of a longer header), then the TCP header and its checksum, of
+    /// a segment being built.
     /// </summary>
     private TcpPacket(InternetPacket network, ushort srcPort, ushort destPort,
         uint sequenceNumber, uint ackNumber, ushort headerLength, byte flags,
-        ushort windowSize, ushort urgentPointer, byte[]? data)
+        ushort windowSize, ushort urgentPointer, ReadOnlySpan<byte> data)
     {
         Network = network;
 
-        if (data is not null)
+        if (!data.IsEmpty)
         {
             AddRawData(data);
         }
@@ -326,9 +366,7 @@ public class TcpPacket
 
         if (packet.VerifyChecksum())
         {
-            TcpConnection? connection = TcpConnection.GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
-
-            connection?.ReceiveData(packet);
+            TcpConnection.Deliver(packet);
         }
         else
         {
@@ -412,41 +450,64 @@ public class TcpPacket
 
         if (TcpHeaderLength > TcpHeaderMinimumLength)
         {
-            Options = [];
-
-            for (int i = 0; i < TcpDataLength; i++)
-            {
-                TcpOption option = new()
-                {
-                    Kind = RawData[offset + 20 + i]
-                };
-
-                // Kind 1 (No-Operation) is a single byte with no length field.
-                if (option.Kind != 1)
-                {
-                    option.Length = RawData[offset + 20 + i + 1];
-
-                    if (option.Length != 2)
-                    {
-                        option.Data = new byte[option.Length - 2];
-                        for (int j = 0; j < option.Length - 2; j++)
-                        {
-                            option.Data[j] = RawData[offset + 20 + i + 2 + j];
-                        }
-                    }
-
-                    Options.Add(option);
-
-                    i += option.Length - 1;
-                }
-            }
+            Options = ParseOptions(offset + TcpHeaderMinimumLength, Math.Min(offset + TcpHeaderLength, RawData.Length));
         }
+    }
+
+    /// <summary>
+    /// Reads the options between <paramref name="start"/> and
+    /// <paramref name="end"/>, the end of the header. Stops at the
+    /// end-of-list option, and at an option whose length is below two or
+    /// runs past the header, which a well-formed header never holds.
+    /// </summary>
+    /// <returns>The options read, in header order.</returns>
+    private List<TcpOption> ParseOptions(int start, int end)
+    {
+        List<TcpOption> options = [];
+        int position = start;
+        while (position < end)
+        {
+            byte kind = RawData[position];
+            if (kind == 0)
+            {
+                // End of option list.
+                return options;
+            }
+
+            if (kind == 1)
+            {
+                // No-operation: a single byte, padding between two options.
+                position++;
+                continue;
+            }
+
+            if (position + 1 >= end)
+            {
+                return options;
+            }
+
+            byte length = RawData[position + 1];
+            if (length < 2 || position + length > end)
+            {
+                return options;
+            }
+
+            options.Add(new TcpOption
+            {
+                Kind = kind,
+                Length = length,
+                Data = length > 2 ? RawData.AsSpan(position + 2, length - 2).ToArray() : null,
+            });
+            position += length;
+        }
+
+        return options;
     }
 
     /// <summary>
     /// Copies <paramref name="raw"/> into the payload area, after the 20 byte header.
     /// </summary>
-    internal void AddRawData(byte[] raw)
+    internal void AddRawData(ReadOnlySpan<byte> raw)
     {
         raw.CopyTo(RawData.AsSpan(DataOffset + TcpHeaderMinimumLength, raw.Length));
     }

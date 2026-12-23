@@ -49,6 +49,9 @@
     <Compile Include="$(AotCommonPath)..\..\System.Private.StackTraceMetadata\src\Internal\StackTraceMetadata\MethodNameFormatter.cs">
       <Link>System.Private.StackTraceMetadata\Internal\StackTraceMetadata\MethodNameFormatter.cs</Link>
     </Compile>
+    <Compile Include="$(ToolCommonPath)..\..\..\libraries\Common\src\Internal\VersionResilientHashCode.cs">
+      <Link>Runtime\Internal\VersionResilientHashCode.cs</Link>
+    </Compile>
     <Compile Include="$(ToolCommonPath)Internal\Runtime\MetadataBlob.cs">
       <Link>Runtime\Internal\Runtime\MetadataBlob.cs</Link>
     </Compile>
@@ -145,6 +148,7 @@
     <!-- The ISO 9660 suite reads its fixture images, embedded in the test
          kernel, through ResourceManager. -->
     <InternalsVisibleTo Include="Cosmos.Kernel.Tests.Iso9660" />
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.System" />
   </ItemGroup>
 
   <ItemGroup>

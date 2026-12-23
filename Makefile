@@ -1,6 +1,9 @@
 ARCH       ?= x64
 TIMEOUT    ?= 30
 KERNEL     ?= HelloWorld
+# The .NET a test kernel is built for (make test), net10.0 or net11.0; empty
+# keeps the one tests/Kernels/Directory.Build.props sets.
+FRAMEWORK  ?=
 
 OUTPUT     := ./output-$(ARCH)
 
@@ -55,7 +58,7 @@ DEV_DISK_FLAGS := -drive file=$(AHCI_IMG),if=none,id=ahcidisk,format=raw \
                   -device nvme,drive=nvmedisk,serial=cosmos-nvme
 
 .PHONY: setup build clean distclean run run-dev debug-dev disks test test-cache api \
-        docs docs-serve docs-clean
+        docs docs-audio docs-serve docs-clean
 
 setup:
 	./.devcontainer/postCreateCommand.sh
@@ -126,7 +129,7 @@ test:
 	dotnet build $(TEST_ENGINE) -c Debug
 	dotnet run --project $(TEST_ENGINE) --no-build \
 		-- tests/Kernels/Cosmos.Kernel.Tests.$(KERNEL) $(ARCH) $(TIMEOUT) \
-		test-results-$(KERNEL)-$(ARCH).xml ci
+		test-results-$(KERNEL)-$(ARCH).xml ci $(if $(FRAMEWORK),--framework=$(FRAMEWORK))
 
 test-cache:
 	dotnet test tests/Cosmos.Tests.BuildCache/ -c Debug
@@ -134,20 +137,31 @@ test-cache:
 # Generate the API metadata and render the static site into docs/_site, then
 # each translation into docs/_site/<lang> (after the English site, whose
 # metadata pass writes the API pages they reuse), then report the translations
-# that fell behind the English pages.
+# that fell behind the English pages. Building rewrites the pages, so the
+# narrated ones are given back the audio docs/_audio already holds.
 docs:
 	@command -v docfx >/dev/null 2>&1 || dotnet tool update -g docfx --version $(DOCFX_VERSION)
 	dotnet restore $(DOCS_RESTORE)
 	cd $(DOCS_DIR) && docfx docfx.json
 	for lang in $(DOCS_LANGS); do (cd $(DOCS_DIR) && docfx $$lang/docfx.json) || exit 1; done
 	python3 .github/scripts/docs-i18n.py check
+	python3 .github/scripts/docs-audio.py build --no-synthesis
+
+# Give the narrated pages of the built site their audio version: synthesize
+# the blocks docs/_audio does not hold yet, then stamp the pages with the audio
+# of their blocks. Needs the site (make docs) and edge-tts on the PATH
+# (uv tool install edge-tts).
+docs-audio:
+	python3 .github/scripts/docs-audio.py build
 
 # Serve the built site on http://localhost:$(DOCS_PORT) (Ctrl+C to stop).
 docs-serve: docs
 	@echo "Serving docs on http://localhost:$(DOCS_PORT) - Ctrl+C to stop."
 	docfx serve $(DOCS_DIR)/_site --port $(DOCS_PORT)
 
-# Drop the generated site and the generated api/*.yml (both gitignored).
+# Drop the generated site and the generated api/*.yml (both gitignored). The
+# audio of docs/_audio stays: synthesizing a user guide again takes ten to
+# twenty minutes per language.
 docs-clean:
 	rm -rf $(DOCS_DIR)/_site
 	find $(DOCS_DIR)/api -name '*.yml' -delete

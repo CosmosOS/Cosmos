@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Network;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Arp;
@@ -118,10 +117,6 @@ public class ArpPacket : EthernetPacket
 
                 if (NetworkStack.AddressMap.TryGetValue(arpRequest.TargetIP, out INetworkDevice? nic))
                 {
-                    Serial.WriteString("[ARP] Request received from ");
-                    Serial.WriteString(arpRequest.SenderIP.ToString());
-                    Serial.WriteString("\n");
-
                     MacAddress nicMac = new(nic.MacAddress);
 
                     ArpReplyEthernet reply = new(
@@ -141,9 +136,6 @@ public class ArpPacket : EthernetPacket
             if (arpPacket.HardwareType == 1 && arpPacket.ProtocolType == 0x0800)
             {
                 ArpReplyEthernet arpReply = new(packetData);
-                Serial.WriteString("[ARP] Reply received from ");
-                Serial.WriteString(arpReply.SenderIP.ToString());
-                Serial.WriteString("\n");
                 ArpCache.Update(arpReply.SenderIP, arpReply.SenderMac);
             }
         }

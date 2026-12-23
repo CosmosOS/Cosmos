@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -5,7 +6,6 @@ using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
-using Cosmos.Kernel.System.Timers;
 using AddressFamily = System.Net.Sockets.AddressFamily;
 using KernelEndPoint = Cosmos.Kernel.System.Network.EndPoint;
 using KernelUdpClient = Cosmos.Kernel.System.Network.UdpClient;
@@ -24,30 +24,28 @@ public static class SocketPlug
     // Linger allowed for a TCP close that has to wait for the peer's FIN.
     private const int DefaultCloseTimeoutMs = 5000;
 
-    // How long a TCP receive or a Poll waits between two looks at the
-    // connection, the slice of the kernel's other network waits
-    // (TcpConnection.WaitStatus, UdpClient.Receive).
+    // The longest a wait sleeps between two looks at the socket. A TCP wait
+    // ends on the segment, the timer or the close that changes the
+    // connection, and looks again after a slice when none comes; a UDP Poll
+    // looks again every slice.
     private const int WaitSliceMs = 10;
 
-    // Store protocol type per socket (public for cross-assembly access when patched)
-    public static readonly Dictionary<int, ProtocolType> _protocolTypes = [];
+    // Store protocol type per socket
+    internal static readonly PlugTable<ProtocolType> s_protocolTypes = new();
     // Store TCP state machine per socket instance
-    internal static readonly Dictionary<int, TcpConnection> s_tcpStateMachines = [];
+    internal static readonly PlugTable<TcpConnection> s_tcpStateMachines = new();
     // Store UDP client per socket instance
-    public static readonly Dictionary<int, KernelUdpClient> _udpClients = [];
+    internal static readonly PlugTable<KernelUdpClient> s_udpClients = new();
     // Store bound endpoint per socket instance
-    public static readonly Dictionary<int, IPEndPoint> _endpoints = [];
+    internal static readonly PlugTable<IPEndPoint> s_endpoints = new();
     // Store local endpoint per socket instance
-    public static readonly Dictionary<int, IPEndPoint> _localEndPoints = [];
+    internal static readonly PlugTable<IPEndPoint> s_localEndPoints = new();
     // Store remote endpoint per socket instance
-    public static readonly Dictionary<int, IPEndPoint> _remoteEndPoints = [];
-    // Sockets Listen() was called on: each holds a listening connection, which
-    // a completed handshake turns into the connection Accept() hands out
-    internal static readonly HashSet<int> s_listeningSockets = [];
+    internal static readonly PlugTable<IPEndPoint> s_remoteEndPoints = new();
     // ReceiveTimeout and SendTimeout per socket, in milliseconds, 0 for none
     // as in .NET; a socket without an entry has none
-    internal static readonly Dictionary<int, int> s_receiveTimeouts = [];
-    internal static readonly Dictionary<int, int> s_sendTimeouts = [];
+    internal static readonly PlugTable<int> s_receiveTimeouts = new();
+    internal static readonly PlugTable<int> s_sendTimeouts = new();
 
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(Socket aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -66,11 +64,7 @@ public static class SocketPlug
 
     public static void CheckSocket(Socket aThis, SocketType socketType, ProtocolType protocolType)
     {
-        Log.WriteString("[SocketPlug] CheckSocket called\n");
         int id = GetId(aThis);
-        Log.WriteString("[SocketPlug] GetId returned: ");
-        Log.WriteNumber(id);
-        Log.WriteString("\n");
 
         if (protocolType == ProtocolType.Udp)
         {
@@ -79,8 +73,7 @@ public static class SocketPlug
                 Log.WriteString("[SocketPlug] UDP requires Dgram socket type.\n");
                 throw new NotSupportedException("UDP requires Dgram socket type.");
             }
-            _protocolTypes[id] = ProtocolType.Udp;
-            Log.WriteString("[SocketPlug] Created UDP socket\n");
+            s_protocolTypes[id] = ProtocolType.Udp;
         }
         else if (protocolType == ProtocolType.Tcp)
         {
@@ -89,8 +82,7 @@ public static class SocketPlug
                 Log.WriteString("[SocketPlug] TCP requires Stream socket type.\n");
                 throw new NotSupportedException("TCP requires Stream socket type.");
             }
-            _protocolTypes[id] = ProtocolType.Tcp;
-            Log.WriteString("[SocketPlug] Created TCP socket\n");
+            s_protocolTypes[id] = ProtocolType.Tcp;
         }
         else
         {
@@ -103,7 +95,7 @@ public static class SocketPlug
     public static bool get_Connected(Socket aThis)
     {
         int id = GetId(aThis);
-        if (_protocolTypes.TryGetValue(id, out ProtocolType proto))
+        if (s_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
             if (proto == ProtocolType.Tcp)
             {
@@ -115,7 +107,7 @@ public static class SocketPlug
             else if (proto == ProtocolType.Udp)
             {
                 // UDP is connectionless, return true if we have a destination
-                return _remoteEndPoints.ContainsKey(id);
+                return s_remoteEndPoints.ContainsKey(id);
             }
         }
         return false;
@@ -125,7 +117,7 @@ public static class SocketPlug
     public static int get_Available(Socket aThis)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out ProtocolType proto))
+        if (!s_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
             return 0;
         }
@@ -139,7 +131,7 @@ public static class SocketPlug
         }
         else if (proto == ProtocolType.Udp)
         {
-            if (_udpClients.TryGetValue(id, out KernelUdpClient? client))
+            if (s_udpClients.TryGetValue(id, out KernelUdpClient? client))
             {
                 // Return approximate bytes available (count of packets in buffer)
                 return client._rxBuffer.Count > 0 ? client._rxBuffer.Count : 0;
@@ -153,7 +145,7 @@ public static class SocketPlug
     public static global::System.Net.EndPoint? get_LocalEndPoint(Socket aThis)
     {
         int id = GetId(aThis);
-        if (_localEndPoints.TryGetValue(id, out var ep))
+        if (s_localEndPoints.TryGetValue(id, out var ep))
         {
             return ep;
         }
@@ -165,7 +157,7 @@ public static class SocketPlug
     public static global::System.Net.EndPoint? get_RemoteEndPoint(Socket aThis)
     {
         int id = GetId(aThis);
-        if (_remoteEndPoints.TryGetValue(id, out var ep))
+        if (s_remoteEndPoints.TryGetValue(id, out var ep))
         {
             return ep;
         }
@@ -174,9 +166,8 @@ public static class SocketPlug
     }
 
     // The timeouts are .NET's SO_RCVTIMEO and SO_SNDTIMEO: 0 for none, and
-    // -1 is taken for 0. ReceiveTimeout bounds a TCP receive; SendTimeout is
-    // kept for reading back only, as a send waits for nothing longer than
-    // the acknowledgement of each segment.
+    // -1 is taken for 0. ReceiveTimeout bounds a TCP receive, SendTimeout a
+    // TCP send's wait for room in the connection's send buffer.
     [PlugMember("get_ReceiveTimeout")]
     public static int get_ReceiveTimeout(Socket aThis)
     {
@@ -210,17 +201,33 @@ public static class SocketPlug
         // whole milliseconds, as .NET's on Unix, which hands them to poll(2):
         // less than one is a look without waiting.
         int timeoutMs = microSeconds == -1 ? -1 : microSeconds / 1000;
-        int waited = 0;
+        long deadline = Stopwatch.GetTimestamp() + (Math.Max(timeoutMs, 0) * Stopwatch.Frequency / 1000);
+
+        // A TCP socket's wait ends on the segment or the timer that changes
+        // its connection; a UDP socket looks again every slice.
+        s_tcpStateMachines.TryGetValue(GetId(aThis), out TcpConnection? sm);
+        int seen = sm?.ChangeCount ?? 0;
         while (!IsReady(aThis, mode))
         {
-            if (timeoutMs >= 0 && waited >= timeoutMs)
+            if (timeoutMs >= 0 && Stopwatch.GetTimestamp() - deadline >= 0)
             {
                 return false;
             }
 
-            int slice = timeoutMs < 0 ? WaitSliceMs : Math.Min(WaitSliceMs, timeoutMs - waited);
-            TimerManager.Wait((uint)slice);
-            waited += slice;
+            uint slice = timeoutMs < 0 ? WaitSliceMs : TcpConnection.SliceBefore(deadline);
+            if (sm is not null)
+            {
+                sm.WaitChanged(seen, slice);
+                seen = sm.ChangeCount;
+            }
+            else
+            {
+                // A sleep, not TimerManager.Wait, which halts and keeps
+                // the CPU from the kit worker that would bring the
+                // datagram.
+                TcpConnection.PollTimers();
+                Thread.Sleep((int)slice);
+            }
         }
 
         return true;
@@ -232,7 +239,7 @@ public static class SocketPlug
     private static bool IsReady(Socket socket, SelectMode mode)
     {
         int id = GetId(socket);
-        if (!_protocolTypes.TryGetValue(id, out ProtocolType proto))
+        if (!s_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
             throw new ObjectDisposedException(nameof(Socket));
         }
@@ -246,18 +253,19 @@ public static class SocketPlug
                     // A listener is readable once a connection waits to be
                     // accepted, a connected socket once a read would not
                     // block: data waits, or the peer closed its side and
-                    // the read returns 0.
-                    SelectMode.SelectRead => s_listeningSockets.Contains(id)
-                        ? HasPendingConnection(sm)
+                    // the read returns 0. A socket is writable while its
+                    // send buffer has room.
+                    SelectMode.SelectRead => sm.Status == Status.LISTEN
+                        ? sm.HasPendingAccept
                         : sm.DataLength > 0 || HasPeerClosed(sm),
-                    SelectMode.SelectWrite => sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT,
+                    SelectMode.SelectWrite => (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT) && sm.SendSpace > 0,
                     _ => false,
                 };
             }
         }
         else if (proto == ProtocolType.Udp)
         {
-            if (_udpClients.TryGetValue(id, out KernelUdpClient? client))
+            if (s_udpClients.TryGetValue(id, out KernelUdpClient? client))
             {
                 return client._rxBuffer.Count > 0;
             }
@@ -275,17 +283,9 @@ public static class SocketPlug
     internal static bool HoldsConnection(Socket socket)
     {
         int id = GetId(socket);
-        return !s_listeningSockets.Contains(id)
-            && s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm)
+        return s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm)
             && sm.Status is not (Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED);
     }
-
-    // Whether a listening connection completed a handshake, which Accept()
-    // hands out even if it has closed since: a listening connection only
-    // reaches CLOSED through ESTABLISHED, and what the peer sent before
-    // closing is still to be read.
-    private static bool HasPendingConnection(TcpConnection sm) =>
-        sm.Status is not (Status.LISTEN or Status.SYN_RECEIVED);
 
     private static bool HasPeerClosed(TcpConnection sm) =>
         sm.Status is Status.CLOSE_WAIT or Status.LAST_ACK or Status.CLOSING or Status.TIME_WAIT or Status.CLOSED;
@@ -295,17 +295,14 @@ public static class SocketPlug
     {
         int id = GetId(aThis);
         var ipep = (IPEndPoint)localEP;
-        _endpoints[id] = ipep;
-        _localEndPoints[id] = ipep;
+        s_endpoints[id] = ipep;
+        s_localEndPoints[id] = ipep;
 
-        if (_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Udp)
+        if (s_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Udp)
         {
             // Create UDP client with the bound port
             var client = new KernelUdpClient(ipep.Port);
-            _udpClients[id] = client;
-            Log.WriteString("[SocketPlug] UDP socket bound to port ");
-            Log.WriteNumber((ulong)ipep.Port);
-            Log.WriteString("\n");
+            s_udpClients[id] = client;
         }
     }
 
@@ -313,17 +310,24 @@ public static class SocketPlug
     public static void Listen(Socket aThis, int backlog)
     {
         int id = GetId(aThis);
-        if (_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Tcp)
+        if (s_protocolTypes.TryGetValue(id, out var proto) && proto == ProtocolType.Tcp)
         {
-            StartTcp(aThis);
-            s_listeningSockets.Add(id);
+            // A second Listen sets the backlog of the same listening
+            // connection, as listen(2) does.
+            if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm) || sm.Status != Status.LISTEN)
+            {
+                StartTcp(aThis);
+                sm = s_tcpStateMachines[id];
+            }
+
+            sm.Listen(backlog);
         }
     }
 
     public static void StartTcp(Socket aThis)
     {
         int id = GetId(aThis);
-        if (!_endpoints.TryGetValue(id, out IPEndPoint? ep))
+        if (!s_endpoints.TryGetValue(id, out IPEndPoint? ep))
         {
             Log.WriteString("[SocketPlug] Socket not bound\n");
             throw new InvalidOperationException("Socket not bound");
@@ -348,36 +352,51 @@ public static class SocketPlug
     {
         int id = GetId(aThis);
 
-        if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
+        if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? listener))
         {
-            Log.WriteString("[SocketPlug] TcpListener not started, starting...\n");
             StartTcp(aThis);
-            sm = s_tcpStateMachines[id];
+            listener = s_tcpStateMachines[id];
         }
 
-        while (!HasPendingConnection(sm))
-        {
-            sm.WaitStatus(Status.ESTABLISHED, 10);
-        }
-
-        // The connection goes to a new socket and the listener listens afresh
-        // on a connection of its own, as accept() leaves a BSD listener: the
-        // next peer can connect while this one is served.
+        // The connection goes to a new socket. The listening connection stays
+        // in LISTEN, so the port answers the next peers while this one is
+        // served, up to the backlog.
+        TcpConnection sm = WaitAccept(listener);
         Socket accepted = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         int acceptedId = GetId(accepted);
         s_tcpStateMachines[acceptedId] = sm;
-        _remoteEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.RemoteEndPoint.Address.ToBytes()), sm.RemoteEndPoint.Port);
-        _localEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
-
-        StartTcp(aThis);
+        s_remoteEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.RemoteEndPoint.Address.ToBytes()), sm.RemoteEndPoint.Port);
+        s_localEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
         return accepted;
+    }
+
+    // Blocks as .NET's Accept does, until a connection completed its
+    // handshake on the listening connection's port. Once another thread
+    // closed the socket it throws Interrupted, as .NET's synchronous Accept
+    // does on every platform (OperationAborted is what AcceptAsync throws).
+    private static TcpConnection WaitAccept(TcpConnection listener)
+    {
+        TcpConnection? connection;
+        int seen = listener.ChangeCount;
+        while ((connection = listener.TryAccept()) is null)
+        {
+            if (listener.Status != Status.LISTEN)
+            {
+                throw new SocketException((int)SocketError.Interrupted);
+            }
+
+            listener.WaitChanged(seen, WaitSliceMs);
+            seen = listener.ChangeCount;
+        }
+
+        return connection;
     }
 
     [PlugMember]
     public static void Connect(Socket aThis, IPAddress address, int port)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto))
+        if (!s_protocolTypes.TryGetValue(id, out var proto))
         {
             throw new InvalidOperationException("Socket not initialized");
         }
@@ -397,12 +416,12 @@ public static class SocketPlug
         int id = GetId(aThis);
 
         // Create UDP client if not exists
-        if (!_udpClients.TryGetValue(id, out var client))
+        if (!s_udpClients.TryGetValue(id, out var client))
         {
             int localPort = KernelUdpClient.GetDynamicPort();
             client = new KernelUdpClient(localPort);
-            _udpClients[id] = client;
-            _localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
+            s_udpClients[id] = client;
+            s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
         }
 
         // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
@@ -410,12 +429,7 @@ public static class SocketPlug
         Address4 destAddr = new(destBytes[0], destBytes[1], destBytes[2], destBytes[3]);
         client.Connect(destAddr, port);
 
-        _remoteEndPoints[id] = new IPEndPoint(address, port);
-        Log.WriteString("[SocketPlug] UDP connected to ");
-        Log.WriteString(destAddr.ToString());
-        Log.WriteString(":");
-        Log.WriteNumber((ulong)port);
-        Log.WriteString("\n");
+        s_remoteEndPoints[id] = new IPEndPoint(address, port);
     }
 
     public static void ConnectTcp(Socket aThis, IPAddress address, int port)
@@ -423,7 +437,7 @@ public static class SocketPlug
         int id = GetId(aThis);
 
         // Create endpoint if not bound
-        _endpoints.TryAdd(id, new IPEndPoint(address, port));
+        s_endpoints.TryAdd(id, new IPEndPoint(address, port));
 
         StartTcp(aThis);
         TcpConnection sm = s_tcpStateMachines[id];
@@ -442,8 +456,8 @@ public static class SocketPlug
             ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
         sm.LocalEndPoint.Port = TcpConnection.GetDynamicPort();
 
-        _remoteEndPoints[id] = new IPEndPoint(address, sm.RemoteEndPoint.Port);
-        _localEndPoints[id] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
+        s_remoteEndPoints[id] = new IPEndPoint(address, sm.RemoteEndPoint.Port);
+        s_localEndPoints[id] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
 
         // Simple sequence number generation
         uint sequenceNumber = (uint)(1000 + id);
@@ -463,14 +477,40 @@ public static class SocketPlug
         sm.TCB.IRS = 0;
 
         // Set status BEFORE sending packet to avoid race condition
-        // (SendEmptyPacket calls NetworkStack.Update which can process incoming packets)
+        // (the kit worker may deliver the SYN|ACK as soon as the SYN leaves)
         sm.Status = Status.SYN_SENT;
         sm.SendEmptyPacket(TcpFlags.SYN);
 
-        if (!sm.WaitStatus(Status.ESTABLISHED, 5000))
+        // The wait is for the handshake to end, not for ESTABLISHED: a peer
+        // that speaks first and closes (a banner, a short reply) sends its
+        // data and its FIN right behind the handshake, and the kit worker
+        // takes them to CLOSE_WAIT while this thread sleeps between looks.
+        if (!sm.WaitLeaveStatus(Status.SYN_SENT, 5000))
         {
-            throw new Exception("Failed to open TCP connection!");
+            // The connection leaves the table: it would go on sending its
+            // SYN, and a late answer would establish it with no owner.
+            ForgetTcp(id, sm);
+            throw new SocketException((int)SocketError.TimedOut);
         }
+
+        if (sm.Status == Status.CLOSED)
+        {
+            // The peer answered the SYN with a reset.
+            ForgetTcp(id, sm);
+            throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.ConnectionRefused : sm.Error));
+        }
+    }
+
+    // Takes a connection a failed connect left out of the stack's table and
+    // off the socket, with the end points the connect stored, so the
+    // socket's close finds nothing to close and its end points read null.
+    private static void ForgetTcp(int id, TcpConnection sm)
+    {
+        TcpConnection.RemoveConnection(sm);
+        s_tcpStateMachines.Remove(id);
+        s_endpoints.Remove(id);
+        s_localEndPoints.Remove(id);
+        s_remoteEndPoints.Remove(id);
     }
 
     [PlugMember]
@@ -489,6 +529,13 @@ public static class SocketPlug
     [PlugMember]
     public static int Send(Socket aThis, ReadOnlySpan<byte> buffer, SocketFlags socketFlags)
     {
+        // TCP copies the bytes into the connection's send buffer, so it
+        // needs no array of its own; UDP sends one.
+        if (s_protocolTypes.TryGetValue(GetId(aThis), out ProtocolType proto) && proto == ProtocolType.Tcp)
+        {
+            return SendTcp(aThis, buffer);
+        }
+
         return Send(aThis, buffer.ToArray(), 0, buffer.Length, socketFlags);
     }
 
@@ -496,7 +543,7 @@ public static class SocketPlug
     public static int Send(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto))
+        if (!s_protocolTypes.TryGetValue(id, out ProtocolType proto))
         {
             throw new InvalidOperationException("Socket not initialized");
         }
@@ -507,14 +554,15 @@ public static class SocketPlug
         }
         else
         {
-            return SendTcp(aThis, buffer, offset, size);
+            ThrowIfRangeInvalid(buffer, offset, size);
+            return SendTcp(aThis, buffer.AsSpan(offset, size));
         }
     }
 
     public static int SendUdp(Socket aThis, byte[] buffer, int offset, int size)
     {
         int id = GetId(aThis);
-        if (!_udpClients.TryGetValue(id, out var client))
+        if (!s_udpClients.TryGetValue(id, out var client))
         {
             throw new InvalidOperationException("UDP socket not connected");
         }
@@ -528,7 +576,16 @@ public static class SocketPlug
         return size;
     }
 
-    public static int SendTcp(Socket aThis, byte[] buffer, int offset, int size)
+    /// <summary>
+    /// Queues every byte of <paramref name="data"/> on the connection, as a
+    /// blocking BSD send does: the bytes go to the connection's send buffer,
+    /// and the call waits while the buffer is full, until the peer's
+    /// acknowledgments make room. It returns once the last byte is queued,
+    /// not acknowledged; the connection sends the rest, and sends again what
+    /// the network loses. SendTimeout bounds the wait.
+    /// </summary>
+    /// <exception cref="SocketException">The connection failed before every byte was queued: the peer reset it or stopped acknowledging (<see cref="TcpConnection.Error"/>); this end closed it meanwhile (<see cref="SocketError.Shutdown"/>); or SendTimeout passed.</exception>
+    internal static int SendTcp(Socket aThis, ReadOnlySpan<byte> data)
     {
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
@@ -542,109 +599,68 @@ public static class SocketPlug
             Log.WriteString("[SocketPlug] Must establish a default remote host by calling Connect().\n");
             throw new InvalidOperationException("Must establish a default remote host by calling Connect() before using this Send() overload");
         }
-        if (sm.Status != Status.ESTABLISHED)
+        // In CLOSE_WAIT the peer closed its sending side only and still
+        // takes what this end sends, until the socket closes.
+        if (sm.Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT))
         {
+            // A connection that failed says why, as a send already waiting
+            // on it hears below.
+            if (sm.Error != SocketError.Success)
+            {
+                throw new SocketException((int)sm.Error);
+            }
+
             Log.WriteString("[SocketPlug] Client must be connected before sending data.\n");
             throw new Exception("Client must be connected before sending data.");
         }
 
-        ThrowIfRangeInvalid(buffer, offset, size);
-
-        int bytesSent = 0;
-
-        if (size > 536)
+        int timeout = s_sendTimeouts.TryGetValue(id, out int sendTimeout) ? sendTimeout : 0;
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        int queued = 0;
+        while (queued < data.Length)
         {
-            byte[] data = new byte[size];
-            buffer.AsSpan(offset, size).CopyTo(data);
-
-            byte[][] chunks = ArraySplit(data, 536);
-
-            for (int i = 0; i < chunks.Length; i++)
+            // The count is read before the look, so the wait below ends on
+            // an acknowledgment that comes after it.
+            int seen = sm.ChangeCount;
+            int taken = sm.QueueSend(data[queued..]);
+            if (taken < 0)
             {
-                // The segment is built from the TCB and queued under the
-                // stack's lock, which the receive path updates the TCB under.
-                using (NetworkStackLock.Enter())
-                {
-                    TcpPacket packet = new(sm.LocalEndPoint.Address, sm.RemoteEndPoint.Address, sm.LocalEndPoint.Port, sm.RemoteEndPoint.Port, sm.TCB.SndNxt, sm.TCB.RcvNxt, 20, i == chunks.Length - 1 ? (byte)(TcpFlags.PSH | TcpFlags.ACK) : (byte)TcpFlags.ACK, (ushort)sm.TCB.RcvWnd, 0, chunks[i]);
-                    packet.Network.Enqueue();
-
-                    // Increment SndNxt BEFORE NetworkStack.Update() so incoming packets see the correct value
-                    sm.TCB.SndNxt += (uint)chunks[i].Length;
-                }
-
-                bytesSent += chunks[i].Length;
-
-                NetworkStack.Update();
-
-                WaitAck(sm);
+                throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.Shutdown : sm.Error));
             }
 
-            bytesSent = size;
-        }
-        else
-        {
-            byte[] data = new byte[size];
-            buffer.AsSpan(offset, size).CopyTo(data);
-
-            // Built and queued under the stack's lock, as each chunk above is.
-            using (NetworkStackLock.Enter())
+            queued += taken;
+            if (queued == data.Length)
             {
-                TcpPacket packet = new(sm.LocalEndPoint.Address, sm.RemoteEndPoint.Address, sm.LocalEndPoint.Port, sm.RemoteEndPoint.Port, sm.TCB.SndNxt, sm.TCB.RcvNxt, 20, (byte)(TcpFlags.PSH | TcpFlags.ACK), (ushort)sm.TCB.RcvWnd, 0, data);
-                packet.Network.Enqueue();
-
-                // Increment SndNxt BEFORE NetworkStack.Update() so incoming packets see the correct value
-                sm.TCB.SndNxt += (uint)size;
+                break;
             }
 
-            bytesSent = size;
-
-            NetworkStack.Update();
-
-            // Check if connection was closed during Update (e.g., by FIN from server)
-            if (sm.Status == Status.CLOSED || sm.Status == Status.TIME_WAIT)
+            if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
             {
-                Log.WriteString("[SocketPlug] SendTcp: connection closed during send, returning early\n");
-                return bytesSent;
+                throw new SocketException((int)SocketError.TimedOut);
             }
 
-            WaitAck(sm);
+            sm.WaitChanged(seen, WaitSliceMs);
         }
 
-        return bytesSent;
-    }
-
-    internal static void WaitAck(TcpConnection sm)
-    {
-        bool ackReceived = false;
-        uint expectedAckNumber = sm.TCB.SndNxt;
-        int timeout = 0;
-
-        while (!ackReceived && timeout < 100_000)
-        {
-            if (sm.TCB.SndUna >= expectedAckNumber)
-            {
-                ackReceived = true;
-            }
-            timeout++;
-        }
+        return data.Length;
     }
 
     [PlugMember]
     public static int SendTo(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, global::System.Net.EndPoint remoteEP)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
+        if (!s_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {
             throw new InvalidOperationException("SendTo only supported for UDP sockets");
         }
 
-        if (!_udpClients.TryGetValue(id, out var client))
+        if (!s_udpClients.TryGetValue(id, out var client))
         {
             // Create a UDP client if not exists
             int localPort = KernelUdpClient.GetDynamicPort();
             client = new KernelUdpClient(localPort);
-            _udpClients[id] = client;
-            _localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
+            s_udpClients[id] = client;
+            s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
         }
 
         ThrowIfRangeInvalid(buffer, offset, size);
@@ -661,59 +677,48 @@ public static class SocketPlug
         byte[] addrBytes = ipep.Address.GetAddressBytes();
         var destAddr = new Address4(addrBytes[0], addrBytes[1], addrBytes[2], addrBytes[3]);
 
-        Log.WriteString("[SocketPlug] SendTo destAddr=");
-        Log.WriteNumber(addrBytes[0]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[1]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[2]); Log.WriteString(".");
-        Log.WriteNumber(addrBytes[3]); Log.WriteString(" port=");
-        Log.WriteNumber(ipep.Port);
-        Log.WriteString("\n");
-
         client.Send(data, destAddr, ipep.Port);
         NetworkStack.Update();
 
         return size;
     }
 
+    // The bytes go straight into the caller's span: ReadData copies and
+    // consumes them in one step, so no array of the span's length stands
+    // between the connection's buffer and the caller.
     [PlugMember]
     public static int Receive(Socket aThis, Span<byte> buffer, SocketFlags socketFlags)
     {
-        // The bytes land in an array first and are copied back: the read
-        // consumes them, so a dropped copy would lose them.
-        byte[] received = new byte[buffer.Length];
-        int count = Receive(aThis, received, 0, received.Length, socketFlags);
-        received.AsSpan(0, count).CopyTo(buffer);
-        return count;
-    }
-
-    [PlugMember]
-    public static int Receive(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
-    {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto))
+        if (!s_protocolTypes.TryGetValue(id, out var proto))
         {
             throw new InvalidOperationException("Socket not initialized");
         }
 
         if (proto == ProtocolType.Udp)
         {
-            return ReceiveUdp(aThis, buffer, offset, size);
+            return ReceiveUdp(aThis, buffer);
         }
         else
         {
-            return ReceiveTcp(aThis, buffer, offset, size);
+            return ReceiveTcp(aThis, buffer);
         }
     }
 
-    public static int ReceiveUdp(Socket aThis, byte[] buffer, int offset, int size)
+    [PlugMember]
+    public static int Receive(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags)
+    {
+        ThrowIfRangeInvalid(buffer, offset, size);
+        return Receive(aThis, buffer.AsSpan(offset, size), socketFlags);
+    }
+
+    public static int ReceiveUdp(Socket aThis, Span<byte> target)
     {
         int id = GetId(aThis);
-        if (!_udpClients.TryGetValue(id, out var client))
+        if (!s_udpClients.TryGetValue(id, out var client))
         {
             throw new InvalidOperationException("UDP socket not initialized");
         }
-
-        ThrowIfRangeInvalid(buffer, offset, size);
 
         KernelEndPoint ep = new(Address4.Zero, 0);
         byte[]? data = client.Receive(ref ep, UdpPollTimeoutMs);
@@ -723,13 +728,13 @@ public static class SocketPlug
             return 0;
         }
 
-        int bytesToCopy = Math.Min(data.Length, size);
-        Buffer.BlockCopy(data, 0, buffer, offset, bytesToCopy);
+        int bytesToCopy = Math.Min(data.Length, target.Length);
+        data.AsSpan(0, bytesToCopy).CopyTo(target);
 
         return bytesToCopy;
     }
 
-    public static int ReceiveTcp(Socket aThis, byte[] buffer, int offset, int size)
+    public static int ReceiveTcp(Socket aThis, Span<byte> target)
     {
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
@@ -738,68 +743,80 @@ public static class SocketPlug
             throw new InvalidOperationException("Must establish a connection before receiving data.");
         }
 
-        ThrowIfRangeInvalid(buffer, offset, size);
-
         // The bytes are taken through ReadData, which copies and consumes
         // them in one step under the stack's lock: the kit worker appends to
         // the same buffer under it.
-        Span<byte> target = buffer.AsSpan(offset, size);
-        if (size == 0)
+        if (target.Length == 0)
         {
             return 0;
         }
 
         // Blocks as .NET's Receive does, until bytes arrive or none can any
         // more: every caller takes a zero read for the end of the stream, so
-        // it never stands for "nothing yet". ReceiveTimeout bounds the wait.
+        // it never stands for "nothing yet". ReceiveTimeout bounds the wait,
+        // which ends on the segment that brings the bytes or the FIN.
         int timeout = s_receiveTimeouts.TryGetValue(id, out int receiveTimeout) ? receiveTimeout : 0;
-        int waited = 0;
-        while (true)
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        // The status is read before the bytes: the receive path appends a
+        // segment's bytes before it moves the status on for the FIN that
+        // came with them, so a status that says the peer closed its side
+        // comes with everything it sent. A zero read here means nothing
+        // arrived yet, or another reader on this socket took the bytes.
+        int seen = sm.ChangeCount;
+        Status status = sm.Status;
+        int read = sm.ReadData(target);
+        while (read == 0 && status == Status.ESTABLISHED)
         {
-            // The status is read before the bytes: the receive path appends a
-            // segment's bytes before it moves the status on for the FIN that
-            // came with them, so a status that says the peer closed its side
-            // comes with everything it sent. A zero read here means nothing
-            // arrived yet, or another reader on this socket took the bytes.
-            Status status = sm.Status;
-            int read = sm.ReadData(target);
-            if (read > 0)
-            {
-                return read;
-            }
-
-            if (status is Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED)
-            {
-                throw new SocketException((int)SocketError.NotConnected);
-            }
-
-            if (status != Status.ESTABLISHED)
-            {
-                // The peer closed its side or reset the connection, or this
-                // socket was closed meanwhile: no more bytes will come.
-                return 0;
-            }
-
-            if (timeout > 0 && waited >= timeout)
+            if (timeout > 0 && Stopwatch.GetTimestamp() - deadline >= 0)
             {
                 throw new SocketException((int)SocketError.TimedOut);
             }
 
-            TimerManager.Wait(WaitSliceMs);
-            waited += WaitSliceMs;
+            sm.WaitChanged(seen, WaitSliceMs);
+            seen = sm.ChangeCount;
+            status = sm.Status;
+            read = sm.ReadData(target);
         }
+
+        if (read > 0)
+        {
+            return read;
+        }
+
+        if (status is Status.LISTEN or Status.SYN_SENT or Status.SYN_RECEIVED)
+        {
+            throw new SocketException((int)SocketError.NotConnected);
+        }
+
+        // No more bytes will come: the peer closed its side, or the
+        // connection failed, which .NET reports as an error rather than as
+        // the end of the stream.
+        if (sm.Error != SocketError.Success)
+        {
+            throw new SocketException((int)sm.Error);
+        }
+
+        // This end sent its FIN, which only a close of the socket does here:
+        // a receive the close ended on another thread throws, as .NET's
+        // does for a socket disposed under it.
+        if (status is Status.FIN_WAIT1 or Status.FIN_WAIT2 or Status.CLOSING or Status.TIME_WAIT)
+        {
+            throw new SocketException((int)SocketError.ConnectionAborted);
+        }
+
+        return 0;
     }
 
     [PlugMember]
     public static int ReceiveFrom(Socket aThis, byte[] buffer, int offset, int size, SocketFlags socketFlags, ref global::System.Net.EndPoint remoteEP)
     {
         int id = GetId(aThis);
-        if (!_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
+        if (!s_protocolTypes.TryGetValue(id, out var proto) || proto != ProtocolType.Udp)
         {
             throw new InvalidOperationException("ReceiveFrom only supported for UDP sockets");
         }
 
-        if (!_udpClients.TryGetValue(id, out var client))
+        if (!s_udpClients.TryGetValue(id, out var client))
         {
             throw new InvalidOperationException("UDP socket not initialized");
         }
@@ -841,7 +858,7 @@ public static class SocketPlug
             timeout = DefaultCloseTimeoutMs;
         }
 
-        if (_protocolTypes.TryGetValue(id, out var proto))
+        if (s_protocolTypes.TryGetValue(id, out var proto))
         {
             if (proto == ProtocolType.Udp)
             {
@@ -850,9 +867,8 @@ public static class SocketPlug
             else
             {
                 CloseTcp(aThis, timeout);
-                s_listeningSockets.Remove(id);
             }
-            _protocolTypes.Remove(id);
+            s_protocolTypes.Remove(id);
         }
 
         s_receiveTimeouts.Remove(id);
@@ -862,93 +878,82 @@ public static class SocketPlug
     public static void CloseUdp(Socket aThis)
     {
         int id = GetId(aThis);
-        if (_udpClients.TryGetValue(id, out var client))
+        if (s_udpClients.TryGetValue(id, out var client))
         {
             client.Close();
-            _udpClients.Remove(id);
+            s_udpClients.Remove(id);
         }
-        _endpoints.Remove(id);
-        _localEndPoints.Remove(id);
-        _remoteEndPoints.Remove(id);
+        s_endpoints.Remove(id);
+        s_localEndPoints.Remove(id);
+        s_remoteEndPoints.Remove(id);
     }
 
     public static void CloseTcp(Socket aThis, int timeout)
     {
-        Log.WriteString("[SocketPlug] CloseTcp: entering\n");
         int id = GetId(aThis);
         if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
         {
-            Log.WriteString("[SocketPlug] CloseTcp: no state machine found, returning\n");
             return;
         }
-
-        Log.WriteString("[SocketPlug] CloseTcp: status=");
-        Log.WriteNumber((ulong)sm.Status);
-        Log.WriteString("\n");
 
         if (sm.Status == Status.CLOSED)
         {
-            Log.WriteString("[SocketPlug] CloseTcp: already closed, cleaning up\n");
             TcpConnection.RemoveConnection(sm);
             s_tcpStateMachines.Remove(id);
-            _endpoints.Remove(id);
-            _localEndPoints.Remove(id);
-            _remoteEndPoints.Remove(id);
-            Log.WriteString("[SocketPlug] CloseTcp: cleanup done\n");
+            s_endpoints.Remove(id);
+            s_localEndPoints.Remove(id);
+            s_remoteEndPoints.Remove(id);
             return;
         }
-        else if (sm.Status == Status.CLOSING || sm.Status == Status.CLOSE_WAIT)
+        else if (sm.Status == Status.CLOSING)
         {
-            sm.WaitStatus(Status.CLOSED, timeout);
-            if (!RemoveOrDetach(sm))
-            {
-                // The final ACK never arrived — detach instead of blocking
-                // forever; TcpConnection reaps the connection once it reaches CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: passive close pending, detaching connection\n");
-            }
+            // Both FINs crossed: the acknowledgment of ours moves on to
+            // TIME_WAIT, which the connection then spends on its own.
+            sm.WaitLeaveStatus(Status.CLOSING, timeout);
+
+            // Unless CLOSED already, detached: in TIME_WAIT, or still
+            // waiting for the acknowledgment of our FIN, the connection
+            // goes on, and TcpConnection reaps it once it reaches CLOSED.
+            RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
-            _endpoints.Remove(id);
-            _localEndPoints.Remove(id);
-            _remoteEndPoints.Remove(id);
+            s_endpoints.Remove(id);
+            s_localEndPoints.Remove(id);
+            s_remoteEndPoints.Remove(id);
             return;
         }
 
         if (sm.Status == Status.LISTEN)
         {
-            TcpConnection.RemoveConnection(sm);
+            // The connections the port holds that no socket accepted get a
+            // reset, and a thread blocked accepting on it throws.
+            sm.CloseListener();
             s_tcpStateMachines.Remove(id);
         }
-        else if (sm.Status == Status.ESTABLISHED)
+        else if (sm.Status is Status.ESTABLISHED or Status.CLOSE_WAIT)
         {
-            // Set status BEFORE sending the FIN — same race as ConnectTcp:
-            // SendEmptyPacket pumps NetworkStack.Update, which can process the
-            // peer's immediate FIN|ACK inline. Under ESTABLISHED that runs the
-            // passive close all the way to CLOSED, and an assignment after the
-            // send would overwrite CLOSED with FIN_WAIT1 and hang the close.
-            // The check and the assignment are one step under the stack's lock
-            // for the same reason: the kit worker can take the peer's FIN
-            // between them and run the passive close, which sends our FIN
-            // itself, and whose LAST_ACK or CLOSED the assignment would
-            // overwrite.
-            if (TryChangeStatus(sm, Status.ESTABLISHED, Status.FIN_WAIT1))
+            // Our FIN follows the bytes still in the send buffer.
+            // ESTABLISHED moves to FIN_WAIT1, and the wait is for the
+            // acknowledgment of our FIN: once it is acknowledged the close
+            // has succeeded from the caller's point of view, as the peer may
+            // hold its half of the connection open for as long as it wants
+            // (issue #369). CLOSE_WAIT, where the peer closed first (an HTTP
+            // server answering Connection: close, a client done with its
+            // request), moves to LAST_ACK, and the acknowledgment of our FIN
+            // ends the connection. The move and the check are one step under
+            // the stack's lock: a FIN the kit worker takes meanwhile moves
+            // ESTABLISHED to CLOSE_WAIT, which the close then follows.
+            Status closing = sm.BeginClose();
+            if (closing is Status.FIN_WAIT1 or Status.LAST_ACK)
             {
-                sm.SendEmptyPacket(TcpFlags.FIN | TcpFlags.ACK);
+                sm.WaitLeaveStatus(closing, timeout);
             }
 
-            // Wait for the peer to ACK our FIN. Once it is ACKed the close has
-            // succeeded from the caller's point of view — the peer may hold
-            // its half of the connection open for as long as it wants
-            // (issue #369), so Close() must not block on or throw for the
-            // peer's own FIN.
-            sm.WaitLeaveStatus(Status.FIN_WAIT1, timeout);
-
-            if (!RemoveOrDetach(sm))
-            {
-                // Half-close: detach the state machine so it finishes the
-                // handshake in the background; TcpConnection reaps it on CLOSED.
-                Log.WriteString("[SocketPlug] CloseTcp: peer FIN pending, detaching connection\n");
-            }
+            // Unless CLOSED already, detached: when the peer has not
+            // acknowledged our FIN yet, or holds its half open, the
+            // connection finishes in the background, its FIN sent again
+            // until acknowledged, and TcpConnection reaps it on CLOSED.
+            RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
         }
@@ -960,35 +965,16 @@ public static class SocketPlug
         }
         else
         {
-            // Our FIN is out already: LAST_ACK, where the peer's FIN came with its last data (as
-            // an HTTP server answering Connection: close sends it), FIN_WAIT1, FIN_WAIT2 or
-            // TIME_WAIT. The connection finishes on its own and TcpConnection reaps it once CLOSED; it was
-            // left in the table before, with its receive buffer, once for every such response.
+            // Our FIN is out already: FIN_WAIT1, FIN_WAIT2, TIME_WAIT, or
+            // LAST_ACK from another close of the same socket. The connection
+            // finishes on its own and TcpConnection reaps it once CLOSED.
             RemoveOrDetach(sm);
             s_tcpStateMachines.Remove(id);
         }
 
-        _endpoints.Remove(id);
-        _localEndPoints.Remove(id);
-        _remoteEndPoints.Remove(id);
-    }
-
-    // Moves the connection to status unless the kit worker moved it away from
-    // expected first. One step under the stack's lock: the worker changes the
-    // status from segments, under the same lock, and could otherwise do so
-    // between the check and the write.
-    private static bool TryChangeStatus(TcpConnection sm, Status expected, Status status)
-    {
-        using (NetworkStackLock.Enter())
-        {
-            bool changed = sm.Status == expected;
-            if (changed)
-            {
-                sm.Status = status;
-            }
-
-            return changed;
-        }
+        s_endpoints.Remove(id);
+        s_localEndPoints.Remove(id);
+        s_remoteEndPoints.Remove(id);
     }
 
     // Removes a closed connection, or detaches one still closing for TcpConnection to
@@ -1034,25 +1020,6 @@ public static class SocketPlug
         {
             Close(aThis, DefaultCloseTimeoutMs);
         }
-    }
-
-    /// <summary>
-    /// Splits an array into chunks of the specified size.
-    /// </summary>
-    public static byte[][] ArraySplit(byte[] data, int chunkSize)
-    {
-        int numChunks = (data.Length + chunkSize - 1) / chunkSize;
-        byte[][] result = new byte[numChunks][];
-
-        for (int i = 0; i < numChunks; i++)
-        {
-            int start = i * chunkSize;
-            int length = Math.Min(chunkSize, data.Length - start);
-            result[i] = new byte[length];
-            Buffer.BlockCopy(data, start, result[i], 0, length);
-        }
-
-        return result;
     }
 
     // Every Send and Receive shape takes (buffer, offset, size); the BCL

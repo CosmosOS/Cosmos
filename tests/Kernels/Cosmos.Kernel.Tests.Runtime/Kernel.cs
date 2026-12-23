@@ -39,10 +39,14 @@
 //            100%  = every return value / out param / buffer state asserted against expected
 //
 // Summary:
-//   121 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   107 tests written in this file, covering 96 distinct endpoints (79%)
-//    25 implemented endpoints are intentionally NOT directly tested (notes below)
-//    65 endpoints expected by the dotnet NativeAOT CoreLib are NOT implemented
+//   125 runtime exports implemented in src/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
+//   114 tests written in this file, covering 98 distinct endpoints (78%)
+//    27 implemented endpoints are intentionally NOT directly tested (notes below)
+//    52 endpoints expected by the NativeAOT CoreLib of .NET 11 are NOT implemented (59 for .NET 10)
+//
+// A kernel targets net10.0 or net11.0. A row marked ".NET 10" or ".NET 11" is an
+// export only that version's CoreLib or compiler calls, and only Core's build for
+// that version has it (#if NET11_0_OR_GREATER); the counts above take both builds.
 //
 // ┌───────────────────────────────────────────────────┬─────┬────┬─────┬──────┬───────┬──────┬──────┐
 // │ Endpoint                                          │File │ In │ Out │ Impl │ Tests │ In%  │ Out% │
@@ -85,8 +89,8 @@
 // │ ----- Write Barriers / Refs / Array Helpers ----- │     │    │     │      │       │      │      │
 // │ RhBuffer_BulkMoveWithWriteBarrier                 │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
 // │ RhBulkMoveWithWriteBarrier                        │ Std │  3 │   0 │ real │   1   │  33  │ 100  │
+// │ RhpByRefAssignRef (ARM64, .NET 10)                │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ RhpAssignRef                                      │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
-// │ RhpByRefAssignRef (ARM64)                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ RhpCheckedAssignRef                               │ Std │  2 │   0 │ real │   1   │  33  │ 100  │
 // │ RhpCheckedLockCmpXchg (asm)                       │ Std │  3 │   1 │ real │   2   │ 100  │ 100  │
 // │ RhpCheckedXchg (asm)                              │ Std │  2 │   1 │ real │   1   │  50  │ 100  │
@@ -97,6 +101,7 @@
 // │ ceil                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
 // │ ceilf                                             │ Mth │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ modf                                              │ Mth │  2 │   1 │ real │   1   │  33  │ 100  │
+// │ modff                                             │ Mth │  2 │   1 │ real │   1   │ 100  │ 100  │
 // │ RhpDbl2Int                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ RhpDbl2Lng                                        │ Std │  1 │   1 │ real │   1   │  67  │ 100  │
 // │ sqrt                                              │ Mth │  1 │   1 │ real │   1   │ 100  │ 100  │
@@ -162,8 +167,10 @@
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
 // │ RhThrowEx                                         │ Std │  2 │   0 │ real │   -   │   0  │   0  │
 // │ ----- Interface Dispatch ------------------------ │     │    │     │      │       │      │      │
-// │ RhNewInterfaceDispatchCell                        │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
-// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpCidResolve                                     │ Dsp │  2 │   1 │ real │   6   │  67  │ 100  │
+// │ RhNewInterfaceDispatchCell (.NET 10)              │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpDispatchResolve (.NET 11)                      │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhpRegisterDispatchCache (.NET 11)                │ Dsp │  1 │   0 │ stub │   -   │   0  │   0  │
 // │ RhpResolveInterfaceMethod                         │ Dsp │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatch                                 │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
 // │ RhResolveDispatchOnType                           │ Dsp │  3 │   1 │ real │   -   │   0  │   0  │
@@ -177,7 +184,8 @@
 // │ RhpGetModuleSection                               │ Mod │  3 │   2 │ real │   -   │   0  │   0  │
 // │ RhpRegisterOsModule                               │ Mod │  1 │   1 │ real │   -   │   0  │   0  │
 // │ ----- Metadata & Handle Maintenance ------------- │     │    │     │      │       │      │      │
-// │ RhGetRuntimeHelperForType                         │ Mta │  2 │   1 │ real │   -   │   0  │   0  │
+// │ RhGetNewObjectHelper (.NET 11)                    │ Mta │  1 │   1 │ real │   -   │   0  │   0  │
+// │ RhGetRuntimeHelperForType (.NET 10)               │ Mta │  2 │   1 │ real │   -   │   0  │   0  │
 // │ RhHandleGetDependent                              │ Mta │  1 │   2 │ real │   -   │   0  │   0  │
 // │ RhHandleSetDependentSecondary                     │ Mta │  2 │   0 │ real │   -   │   0  │   0  │
 // └───────────────────────────────────────────────────┴─────┴────┴─────┴──────┴───────┴──────┴──────┘
@@ -191,70 +199,75 @@
 //   RhpFallbackFailFast         — calls ExceptionHelper.FailFast(); would crash the suite.
 //   RhThrowEx                   — assembly-backed exception dispatch, unsafe to invoke
 //                                 outside a real throw context.
-//   RhpCidResolve, RhpResolveInterfaceMethod, RhResolveDispatch*,
+//   RhpDispatchResolve, RhpResolveInterfaceMethod, RhResolveDispatch*,
 //   RhNewInterfaceDispatchCell  — need a populated dispatch cell and method table
 //                                 layout that only exists at real call sites.
+//   RhpRegisterDispatchCache    — a no-op CoreLib calls once, from a class constructor.
 //   RhFindBlob, RhGetOSModuleFromPointer, RhpCreateTypeManager,
 //   RhpGetClasslibFunction*, RhpGetModuleSection, RhpRegisterOsModule,
 //                               — depend on TypeManager / module-header state set up
 //                                 by the early boot path; no synthetic inputs available.
 //   RhHandleGetDependent, RhHandleSetDependentSecondary,
-//   RhGetRuntimeHelperForType,
+//   RhGetNewObjectHelper, RhGetRuntimeHelperForType,
 //   RhpHandleAlloc, RhpHandleAllocDependent,
 //   RhRegisterFrozenSegment, RhUpdateFrozenSegment
 //                               — require live GC handle/segment state; indirectly
 //                                 exercised by the Memory test suite.
 //   RhGetThreadStaticStorage    — ref return through scheduler state.
 //   RhTypeCast_CheckArrayStore  — UnsafeAccessor chain into CoreLib internals.
-//   RhpByRefAssignRef           — ARM64 only; forwards to an assembly stub. Indirectly
-//                                 exercised by the kernel's own ref-assignment paths
-//                                 on ARM64 CI.
+//   RhpByRefAssignRef           — ARM64 and .NET 10 only; forwards to an assembly stub.
+//                                 Indirectly exercised by the kernel's own
+//                                 ref-assignment paths on ARM64.
 //
 // Endpoints marked "(asm)" are assembly in Cosmos.Kernel.Native.X64/ARM64 (Runtime.s), with
 // no C# body in src/Cosmos.Kernel.Core/Runtime/: their cells reach them the way CoreLib
 // does (Interlocked.CompareExchange / Exchange on a reference). A second thread racing them
 // is Threading's Interlocked_ReferenceExchange_TwoThreads.
 //
+// RhpCidResolve has no caller but the dispatch stub (InterfaceDispatch.s in the same two
+// packages): its cells reach it the way compiled code does, with a call on an interface. All
+// but the last also read the cache of resolved calls the stub and the export share.
+//
 // =============================================================================
 // MISSING STUBS (expected by dotnet NativeAOT, not implemented in cosmos)
 // =============================================================================
 //
-// Source: grep -rhoP 'RuntimeImport\("R[A-Za-z0-9_]+"' dotnet/runtime/src/coreclr/nativeaot/
+// Source: the RuntimeImport names of dotnet/runtime/src/coreclr/nativeaot/ (v11.0.1)
+// that no RuntimeExport, LibraryImport EntryPoint or assembly .global of src/ provides.
+// The CoreLib of .NET 10 (the v10.0 runtime the dotnet/runtime submodule held before)
+// misses 59: the names below not marked (.NET 11), and RhEndNoGCRegion,
+// RhIsGCBridgeActive, RhStartNoGCRegion, RhpCancelThreadAbort, RhpGetDispatchCellInfo,
+// RhpGetThreadAbortException, RhpInitiateThreadAbort, RhpSearchDispatchCellCache and
+// RhpUpdateDispatchCellCache.
 //
-// Exception dispatch (12):
-//   RhpCallCatchFunclet, RhpCallFilterFunclet, RhpCallFinallyFunclet,
+// Exception dispatch (8):
 //   RhpCallPropagateExceptionCallback, RhpCopyContextFromExInfo,
 //   RhpEHEnumInitFromStackFrameIterator, RhpEHEnumNext,
 //   RhpFirstChanceExceptionNotification, RhpSfiInit, RhpSfiNext,
-//   RhpValidateExInfoStack, RhpGetDispatchCellInfo
+//   RhpValidateExInfoStack
 //
-// GC (full / background / server / knobs) (22):
-//   RhCancelFullGCNotification, RhEndNoGCRegion, RhGetCurrentObjSize,
-//   RhGetGcLatencyMode, RhGetGCNow,
-//   RhGetKnobValues, RhGetLastGCDuration,
-//   RhGetLastGCStartTime, RhGetLoadedOSModules, RhGetLohCompactionMode,
-//   RhGetTotalPauseDuration,
-//   RhIsGCBridgeActive, RhpGetNextFinalizableObject,
+// GC (full / background / server / knobs) (18):
+//   RhCancelFullGCNotification, RhGetCurrentObjSize, RhGetGcLatencyMode,
+//   RhGetGCNow, RhGetLastGCDuration, RhGetLastGCStartTime, RhGetLoadedOSModules,
+//   RhGetLohCompactionMode, RhGetTotalPauseDuration, RhpGetNextFinalizableObject,
 //   RhpInitializeGcStress, RhRegisterForFullGCNotification, RhRegisterGcCallout,
-//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhStartNoGCRegion,
-//   RhUnregisterGcCallout, RhWaitForFullGCApproach, RhWaitForFullGCComplete
+//   RhSetGcLatencyMode, RhSetLohCompactionMode, RhUnregisterGcCallout,
+//   RhWaitForFullGCApproach, RhWaitForFullGCComplete
 //
-// Threading / thread abort / stack stubs (9):
-//   RhCurrentNativeThreadId, RhGetCommonStubAddress, RhGetDefaultStackSize,
-//   RhGetThreadEntryPointAddress, RhpCancelThreadAbort, RhpInitiateThreadAbort,
-//   RhpGetThreadAbortException, RhpSetThreadDoNotTriggerGC,
-//   RhRegisterInlinedThreadStaticRoot
+// Threading / thread interrupt / stack stubs (6):
+//   RhCheckAndClearPendingInterrupt (.NET 11), RhCurrentNativeThreadId,
+//   RhGetCommonStubAddress, RhGetInterruptApcCallback (.NET 11),
+//   RhpSetThreadDoNotTriggerGC, RhRegisterInlinedThreadStaticRoot
 //
-// Thunks / dispatch cell cache (9):
+// Thunks (7):
 //   RhGetCurrentThunkContext, RhpGetNumThunkBlocksPerMapping,
 //   RhpGetNumThunksPerBlock, RhpGetThunkBlockSize, RhpGetThunkDataBlockAddress,
-//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress, RhpSearchDispatchCellCache,
-//   RhpUpdateDispatchCellCache
+//   RhpGetThunkSize, RhpGetThunkStubsBlockAddress
 //
 // Allocation variants (4):
 //   RhpNewArrayFastAlign8, RhpNewFastAlign8, RhpNewFastMisalign, RhpNewFinalizableAlign8
 //
-// Handles / Ref-counted / Objective-C / Cross-reference (5 — RhHandleGet now implemented):
+// Handles / Ref-counted / Objective-C / Cross-reference (5):
 //   RhHandleTryGetCrossReferenceContext, RhpHandleAllocCrossReference,
 //   RhRegisterObjectiveCMarshalBeginEndCallback, RhRegisterRefCountedHandleCallback,
 //   RhUnregisterRefCountedHandleCallback
@@ -262,11 +275,11 @@
 // Interlocked CmpXchg variants (2):
 //   RhpLockCmpXchg32, RhpLockCmpXchg64
 //
-// Misc (5):
+// Misc (2):
 //   RhCompareObjectContentsAndPadding, RhResolveDynamicInterfaceCastableDispatchOnType
-//   (+ 3 already listed above)
 
 using System.Runtime.CompilerServices;
+using Cosmos.Kernel.Core.Bridge;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.GarbageCollector;
@@ -291,7 +304,7 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 107);
+        TR.Start("Runtime Tests", expectedTests: 114);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -395,6 +408,8 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("ceilf_Values", Test_ceilf_Values);
         // -- modf --
         TR.Run("modf_SplitsFractional", Test_modf_SplitsFractional);
+        // -- modff --
+        TR.Run("modff_SplitsFractional", Test_modff_SplitsFractional);
         // -- sqrt --
         TR.Run("sqrt_Values", Test_sqrt_Values);
         // -- RhpDbl2Int --
@@ -503,6 +518,18 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("RhGetTargetOfUnboxingAndInstantiatingStub_ReturnsInput", Test_RhGetTargetOfUnboxingAndInstantiatingStub_ReturnsInput);
         // -- DebugDebugger_IsNativeDebuggerAttached --
         TR.Run("DebugDebugger_IsNativeDebuggerAttached_ReturnsOne", Test_DebugDebugger_IsNativeDebuggerAttached_ReturnsOne);
+
+        // ==================== Interface Dispatch Stubs ====================
+        // -- RhpCidResolve --
+        TR.Run("RhpCidResolve_CachedTarget_ServesNextCall", Test_RhpCidResolve_CachedTarget_ServesNextCall);
+        TR.Run("RhpCidResolve_EntryBeingWritten_ResolvesAgain", Test_RhpCidResolve_EntryBeingWritten_ResolvesAgain);
+        TR.Run("RhpCidResolve_EntryOfAnotherCell_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherCell_ResolvesAgain);
+        TR.Run("RhpCidResolve_EntryOfAnotherType_ResolvesAgain", Test_RhpCidResolve_EntryOfAnotherType_ResolvesAgain);
+        TR.Run("RhpCidResolve_ManyTypes_SpreadOverCache", Test_RhpCidResolve_ManyTypes_SpreadOverCache);
+
+        // The suite's last cell: a stub that loses the address of a call's result has the method
+        // write its 32 bytes somewhere else.
+        TR.Run("RhpCidResolve_VariantInterface_KeepsResultAddress", Test_RhpCidResolve_VariantInterface_KeepsResultAddress);
 
         TR.Finish();
 
@@ -1135,6 +1162,23 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(frac > 0.749 && frac < 0.751, "modf fractional part is about 0.75");
     }
 
+    // -- modff --
+    private static void Test_modff_SplitsFractional()
+    {
+        float intPart = 0f;
+        float frac = RuntimeMath.ModFF(-2.75f, &intPart);
+        Assert.True(intPart == -2f, "modff integer part keeps the sign");
+        Assert.True(frac == -0.75f, "modff fractional part keeps the sign");
+        frac = RuntimeMath.ModFF(float.PositiveInfinity, &intPart);
+        Assert.True(float.IsPositiveInfinity(intPart) && frac == 0f, "modff of infinity is infinity and 0");
+        frac = RuntimeMath.ModFF(float.NaN, &intPart);
+        Assert.True(float.IsNaN(intPart) && float.IsNaN(frac), "modff of NaN is NaN twice");
+
+        // CoreLib reaches it through MathF.Truncate.
+        Assert.True(MathF.Truncate(2.5f) == 2f, "MathF.Truncate(2.5) == 2");
+        Assert.True(MathF.Truncate(-2.5f) == -2f, "MathF.Truncate(-2.5) == -2");
+    }
+
     // -- sqrt --
     private static void Test_sqrt_Values()
     {
@@ -1585,8 +1629,8 @@ public unsafe class Kernel : Sys.Kernel
     // -- RhYield --
     private static void Test_RhYield_InterruptsMasked_ReturnsZero()
     {
-        // RhYield returns before the switch it asks for, so it must return
-        // even with interrupts masked, where no interrupt exit comes.
+        // With interrupts masked the reschedule interrupt cannot be taken,
+        // so RhYield must return at once.
         int result;
         using (InternalCpu.DisableInterruptsScope())
         {
@@ -1664,5 +1708,387 @@ public unsafe class Kernel : Sys.Kernel
     {
         int result = Debugger.DebugDebugger_IsNativeDebuggerAttached();
         Assert.Equal(1, result, "DebugDebugger_IsNativeDebuggerAttached stub returns 1");
+    }
+
+    // =============================================================================
+    // Interface Dispatch Stubs
+    // =============================================================================
+
+    /// <summary>The probe types <see cref="CreateDispatchProbes"/> makes.</summary>
+    private const int DispatchProbeCount = 64;
+
+    /// <summary>
+    /// The probe types the cache must hold after one call on each: seven eighths. Two keys can
+    /// share an entry, and the dispatch cell of .NET 11 keeps the first type for itself.
+    /// </summary>
+    private const int DispatchProbesCached = 56;
+
+    /// <summary>What <see cref="DispatchDecoy"/> returns, which no probe does.</summary>
+    private const int DispatchDecoyValue = 0x0DEC0;
+
+    /// <summary>
+    /// Flipped in the address of a dispatch cell or of a type, it gives an address that is
+    /// neither that cell's nor that type's.
+    /// </summary>
+    private const nuint DispatchOtherAddressBit = 0x10;
+
+    // -- RhpCidResolve --
+    private static void Test_RhpCidResolve_CachedTarget_ServesNextCall()
+    {
+        // The stub and Remember each compute where a resolved call is cached, the stub in
+        // assembly. The target of an entry is replaced by a decoy here: a second call that
+        // returns the decoy's value was served from the cache, and one that returns the probe's
+        // own was resolved again, the stub having looked somewhere else.
+        IDispatchProbe[] probes = CreateDispatchProbes();
+
+        // The dispatch cell of .NET 11 keeps the first type it resolves for, so the entry read
+        // is the one of the second type.
+        int first = CallDispatchProbe(probes[0]);
+        int second;
+        int fromDecoy = 0;
+        int restored = 0;
+        bool cached;
+
+        // Interrupts stay off from the call that fills the entry to the last read of it, so no
+        // handler's call can take the entry meanwhile.
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            second = CallDispatchProbe(probes[1]);
+            DispatchCacheEntry* entry = FindDispatchCacheEntry(probes[1]);
+            cached = entry != null;
+            if (cached)
+            {
+                nuint target = entry->Target;
+                delegate*<object, int> decoy = &DispatchDecoy;
+                WriteDispatchCacheTarget(entry, (nuint)decoy);
+                fromDecoy = CallDispatchProbe(probes[1]);
+                WriteDispatchCacheTarget(entry, target);
+                restored = CallDispatchProbe(probes[1]);
+            }
+        }
+
+        Assert.Equal(0, first, "the first probe's call returns its index");
+        Assert.Equal(1, second, "the second probe's call returns its index");
+        Assert.True(cached, "RhpCidResolve must cache the call it resolved");
+        Assert.Equal(DispatchDecoyValue, fromDecoy, "the stub must take the next call's target from the cache entry");
+        Assert.Equal(1, restored, "the entry's own target serves the call again");
+    }
+
+    private static void Test_RhpCidResolve_EntryBeingWritten_ResolvesAgain()
+    {
+        // Remember leaves an entry's sequence odd while it writes it: the entry's words may then
+        // belong to two calls, so the stub has the call resolved.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.BeingWritten, "an entry being written must not serve the call");
+    }
+
+    private static void Test_RhpCidResolve_EntryOfAnotherCell_ResolvesAgain()
+    {
+        // Two call sites can hash to one entry: the stub compares the entry's cell with its own.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.AnotherCell, "the entry of another call site must not serve the call");
+    }
+
+    private static void Test_RhpCidResolve_EntryOfAnotherType_ResolvesAgain()
+    {
+        // So can two types called through one site: the stub compares the entry's type with the
+        // object's.
+        AssertChangedEntryResolvesAgain(DispatchEntryChange.AnotherType, "the entry of another type must not serve the call");
+    }
+
+    private static void Test_RhpCidResolve_ManyTypes_SpreadOverCache()
+    {
+        // One call site resolved for 64 types has 64 keys, which the hash must spread: the
+        // cell and the types are all in the kernel's image, so the keys differ in their low
+        // bits alone, and a hash that drops those puts them all in a few entries, each call
+        // taking the entry of the one before.
+        IDispatchProbe[] probes = CreateDispatchProbes();
+        int wrong = 0;
+        for (int i = 0; i < probes.Length; i++)
+        {
+            wrong += CallDispatchProbe(probes[i]) == i ? 0 : 1;
+        }
+
+        int cached = 0;
+        for (int i = 0; i < probes.Length; i++)
+        {
+            cached += FindDispatchCacheEntry(probes[i]) != null ? 1 : 0;
+        }
+
+        Serial.WriteString("[Runtime] dispatch cache: ");
+        Serial.WriteNumber(cached);
+        Serial.WriteString(" of ");
+        Serial.WriteNumber(probes.Length);
+        Serial.WriteString(" probe types cached\n");
+
+        Assert.Equal(0, wrong, "every probe's call returns its index");
+        Assert.True(cached >= DispatchProbesCached, "the cache must hold the calls resolved for seven eighths of the probe types");
+    }
+
+    private static void Test_RhpCidResolve_VariantInterface_KeepsResultAddress()
+    {
+        // A method whose result is over 16 bytes is handed the address to write it at, on ARM64
+        // in x8, which carries no argument: the stub keeps it across the resolve all the same.
+        // The calls go through a covariant interface the probes' types do not name
+        // (IDispatchWideProbe<object>, on probes over string), so the resolve compares type
+        // arguments, and for .NET 11 the code of CoreLib that compares them uses x8.
+        int lost = 0;
+        lost += CountLostWideResults(new DispatchWideProbe<string>(), 1000);
+        lost += CountLostWideResults(new DispatchWideProbe<string[]>(), 2000);
+        lost += CountLostWideResults(new DispatchWideProbe<DispatchWideProbe<string>>(), 3000);
+        lost += CountLostWideResults(new DispatchWideProbe<DispatchWideProbe<string>[]>(), 4000);
+
+        Assert.Equal(0, lost, "a call resolved through the stub must write its result where the caller asked");
+    }
+
+    /// <summary>64 probes of 64 types, each returning its index.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IDispatchProbe[] CreateDispatchProbes()
+    {
+        IDispatchProbe[] probes = new IDispatchProbe[DispatchProbeCount];
+        int count = 0;
+        AddDispatchProbes<byte>(probes, ref count);
+        AddDispatchProbes<sbyte>(probes, ref count);
+        AddDispatchProbes<short>(probes, ref count);
+        AddDispatchProbes<ushort>(probes, ref count);
+        AddDispatchProbes<int>(probes, ref count);
+        AddDispatchProbes<uint>(probes, ref count);
+        AddDispatchProbes<long>(probes, ref count);
+        AddDispatchProbes<ulong>(probes, ref count);
+        AddDispatchProbes<nint>(probes, ref count);
+        AddDispatchProbes<nuint>(probes, ref count);
+        AddDispatchProbes<char>(probes, ref count);
+        AddDispatchProbes<bool>(probes, ref count);
+        AddDispatchProbes<float>(probes, ref count);
+        AddDispatchProbes<double>(probes, ref count);
+        AddDispatchProbes<string>(probes, ref count);
+        AddDispatchProbes<object>(probes, ref count);
+        return probes;
+    }
+
+    /// <summary>Four probes over <typeparamref name="T"/>, four types.</summary>
+    private static void AddDispatchProbes<T>(IDispatchProbe[] probes, ref int count)
+    {
+        probes[count] = new DispatchProbe<T>(count);
+        count++;
+        probes[count] = new DispatchProbe<T[]>(count);
+        count++;
+        probes[count] = new DispatchProbe<DispatchProbe<T>>(count);
+        count++;
+        probes[count] = new DispatchProbe<DispatchProbe<T>[]>(count);
+        count++;
+    }
+
+    /// <summary>The one call site every probe is called through, so one dispatch cell.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallDispatchProbe(IDispatchProbe probe)
+    {
+        return probe.Index();
+    }
+
+    /// <summary>
+    /// The cache entry of a call resolved for the type of <paramref name="probe"/>, which no
+    /// other call site is resolved for; null when the cache holds none.
+    /// </summary>
+    private static DispatchCacheEntry* FindDispatchCacheEntry(IDispatchProbe probe)
+    {
+        DispatchCacheEntry* cache = (DispatchCacheEntry*)InterfaceDispatchNative.GetInterfaceDispatchCache();
+        if (cache == null)
+        {
+            return null;
+        }
+
+        MethodTable* type = probe.GetMethodTable();
+        int entries = 1 << CachedInterfaceDispatch.CacheBits;
+        for (int i = 0; i < entries; i++)
+        {
+            if (cache[i].Type == type)
+            {
+                return cache + i;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Replaces an entry's target the way Remember writes an entry, its sequence odd meanwhile
+    /// and changed after. The caller keeps interrupts off.
+    /// </summary>
+    private static void WriteDispatchCacheTarget(DispatchCacheEntry* entry, nuint target)
+    {
+        entry->Sequence++;
+        entry->Target = target;
+        entry->Sequence++;
+    }
+
+    /// <summary>
+    /// Puts the decoy in the entry of the second probe's call and makes the entry one the stub
+    /// must refuse, then calls again: the probe's own index says the stub had the call resolved,
+    /// the decoy's value that it took the target from the entry.
+    /// </summary>
+    private static void AssertChangedEntryResolvesAgain(DispatchEntryChange change, string refusal)
+    {
+        IDispatchProbe[] probes = CreateDispatchProbes();
+
+        // The dispatch cell of .NET 11 keeps the first type it resolves for, so the entry is the
+        // one of the second type.
+        CallDispatchProbe(probes[0]);
+        int resolved = 0;
+        int restored = 0;
+        bool cached;
+
+        // Interrupts stay off from the call that fills the entry to the last read of it, so no
+        // handler's call can take the entry meanwhile.
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            CallDispatchProbe(probes[1]);
+            DispatchCacheEntry* entry = FindDispatchCacheEntry(probes[1]);
+            cached = entry != null;
+            if (cached)
+            {
+                nuint cell = entry->Cell;
+                MethodTable* type = entry->Type;
+                nuint target = entry->Target;
+                delegate*<object, int> decoy = &DispatchDecoy;
+
+                // Written the way Remember writes an entry, the sequence odd meanwhile, and left
+                // odd for the entry being written.
+                entry->Sequence++;
+                entry->Target = (nuint)decoy;
+                if (change == DispatchEntryChange.AnotherCell)
+                {
+                    entry->Cell = cell ^ DispatchOtherAddressBit;
+                }
+                else if (change == DispatchEntryChange.AnotherType)
+                {
+                    entry->Type = (MethodTable*)((nuint)type ^ DispatchOtherAddressBit);
+                }
+
+                if (change != DispatchEntryChange.BeingWritten)
+                {
+                    entry->Sequence++;
+                }
+
+                resolved = CallDispatchProbe(probes[1]);
+
+                // The call resolved wrote the entry again, unless its sequence was odd. Either
+                // way the entry goes back to what it held.
+                entry->Sequence |= 1;
+                entry->Cell = cell;
+                entry->Type = type;
+                entry->Target = target;
+                entry->Sequence++;
+                restored = CallDispatchProbe(probes[1]);
+            }
+        }
+
+        Assert.True(cached, "RhpCidResolve must cache the call it resolved");
+        Assert.Equal(1, resolved, refusal);
+        Assert.Equal(1, restored, "the call returns the probe's index once the entry is put back");
+    }
+
+    /// <summary>
+    /// Stands in for a probe's <see cref="IDispatchProbe.Index"/> as a cache entry's target: it
+    /// takes the object alone, as the method does, and returns a value no probe has.
+    /// </summary>
+    private static int DispatchDecoy(object probe)
+    {
+        return probe is null ? 0 : DispatchDecoyValue;
+    }
+
+    /// <summary>
+    /// Calls <paramref name="probe"/> twice, the first call resolved by RhpCidResolve and the
+    /// second served from what it cached, and counts the calls whose result is not the one their
+    /// seed gives.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CountLostWideResults(IDispatchWideProbe<object> probe, long seed)
+    {
+        int lost = 0;
+        lost += CallDispatchWideProbe(probe, seed) == (seed * 4) + 6 ? 0 : 1;
+        lost += CallDispatchWideProbe(probe, seed + 10) == ((seed + 10) * 4) + 6 ? 0 : 1;
+        return lost;
+    }
+
+    /// <summary>
+    /// The one call site every wide probe is called through. Returns the sum of the four numbers
+    /// of the probe's result.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long CallDispatchWideProbe(IDispatchWideProbe<object> probe, long seed)
+    {
+        DispatchWideResult result = probe.Wide(seed);
+        return result.A + result.B + result.C + result.D;
+    }
+
+    /// <summary>
+    /// What <see cref="AssertChangedEntryResolvesAgain"/> does to a cache entry before its
+    /// second call.
+    /// </summary>
+    private enum DispatchEntryChange
+    {
+        /// <summary>Leaves the sequence odd, as it is while Remember writes the entry.</summary>
+        BeingWritten,
+
+        /// <summary>Gives the entry the address of another dispatch cell.</summary>
+        AnotherCell,
+
+        /// <summary>Gives the entry the address of another type.</summary>
+        AnotherType,
+    }
+
+    private interface IDispatchProbe
+    {
+        int Index();
+    }
+
+    /// <summary>A probe whose every type argument makes a type of its own, with its own MethodTable.</summary>
+    private sealed class DispatchProbe<T> : IDispatchProbe
+    {
+        private readonly int _index;
+
+        public DispatchProbe(int index)
+        {
+            _index = index;
+        }
+
+        public int Index()
+        {
+            return _index;
+        }
+    }
+
+    /// <summary>
+    /// A result of 32 bytes, more than the registers hold: its method writes it at an address
+    /// the caller hands over.
+    /// </summary>
+    private struct DispatchWideResult
+    {
+        public long A;
+        public long B;
+        public long C;
+        public long D;
+    }
+
+    /// <summary>
+    /// Covariant, so a probe over string is one over object too, an interface its type does
+    /// not name.
+    /// </summary>
+    private interface IDispatchWideProbe<out T>
+    {
+        DispatchWideResult Wide(long seed);
+    }
+
+    /// <summary>A probe whose result is its seed and the three numbers after it.</summary>
+    private sealed class DispatchWideProbe<T> : IDispatchWideProbe<T>
+    {
+        public DispatchWideResult Wide(long seed)
+        {
+            DispatchWideResult result;
+            result.A = seed;
+            result.B = seed + 1;
+            result.C = seed + 2;
+            result.D = seed + 3;
+            return result;
+        }
     }
 }

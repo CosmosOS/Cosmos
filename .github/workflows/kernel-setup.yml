@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        dotnet-version: [ 10.0.x ]
+        dotnet-version: [ 11.0.x ]
     steps:
       - name: 📥 Checkout Repository
         uses: actions/checkout@v4

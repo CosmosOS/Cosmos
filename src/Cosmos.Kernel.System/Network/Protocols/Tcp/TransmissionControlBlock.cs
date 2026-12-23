@@ -52,7 +52,8 @@ internal class TransmissionControlBlock
     public uint RcvNxt { get; set; }
 
     /// <summary>
-    /// Receive window.
+    /// The window the last segment sent announced, RCV.WND as it left; what
+    /// is left of it shrinks as the bytes it covers arrive.
     /// </summary>
     public uint RcvWnd { get; set; }
 

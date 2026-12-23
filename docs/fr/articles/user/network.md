@@ -1,5 +1,5 @@
 ---
-source_hash: 8a89449677ff12ece3c08e44fd850adef5f703d7
+source_hash: dc2b2e1a16c7fcd6df57224e2ed97cd6c9d43c19
 ---
 <a id="network"></a>
 
@@ -261,6 +261,14 @@ tcpClient.Close();
 
 `Read` attend les données comme dans .NET : il rend la main dès que des octets sont arrivés, et ne renvoie 0 qu'une fois que le pair a fermé la connexion, si bien que la boucle sur `DataAvailable` est facultative. Définissez `ReadTimeout` (le `ReceiveTimeout` du socket) pour borner l'attente, au-delà de laquelle `Read` lève une `IOException`.
 
+Les octets envoyés par le serveur attendent dans le tampon de réception de la connexion que `Read` les prenne. Ce tampon contient 32 Kio, la taille que renvoie `ReceiveBufferSize`, et la connexion indique au serveur la place qui y reste : une connexion ne garde donc jamais plus de 32 Kio d'octets non lus, quelle que soit la vitesse du serveur. Une fois le tampon plein, le serveur attend, puis reprend l'envoi dès que `Read` a libéré la place d'un segment complet, environ 1,4 Kio. Rien n'est perdu pendant cette attente.
+
+`Write` rend la main dès que les octets sont dans le tampon d'envoi de la connexion, et non quand le serveur les a reçus. Ce tampon contient 32 Kio : la connexion y puise aussi vite que le serveur dit pouvoir accepter les octets, et renvoie tout ce que le réseau perd. Quand le tampon est plein, `Write` attend que le serveur fasse de la place. Un serveur qui cesse de lire le garde plein aussi longtemps qu'il le veut sans que la connexion échoue : définissez donc `WriteTimeout` (le `SendTimeout` du socket) pour borner l'appel entier, au-delà duquel `Write` lève une `IOException`. Les octets déjà mis en file partent quand même. `Close` garde lui aussi ce que le tampon contient encore : les octets partent avant la fin de la connexion, et `Close` attend jusqu'à 5 secondes que le serveur en accuse réception, puis laisse le reste à la pile.
+
+`Connect` lève une `SocketException` quand le serveur refuse la connexion (`SocketError.ConnectionRefused`) ou ne répond pas dans les 5 secondes (`SocketError.TimedOut`). Un serveur qui envoie sa réponse et ferme aussitôt, comme le fait un serveur HTTP qui répond à `Connection: close`, se lit de la même façon : `Read` renvoie ce qu'il a envoyé, puis 0. Fermez ensuite le client, car la connexion ne prend fin que lorsque votre côté ferme aussi.
+
+Une fois connectée, la connexion échoue quand le serveur la réinitialise, ou cesse d'accuser réception des octets que vous avez écrits pendant une centaine de secondes sur un réseau local (davantage sur un lien lent). Dès lors `Write` lève une `IOException`, et `Read` renvoie ce qui était déjà arrivé, puis en lève une aussi. Une connexion qui n'a rien à envoyer ne remarque pas qu'un serveur a disparu : définissez `ReadTimeout` pour borner un `Read` qui l'attend. Une boucle sur `DataAvailable` comme celle ci-dessus ne se termine jamais sur une connexion qui a échoué, puisque plus rien n'arrive : appelez `Read` pour apprendre l'échec.
+
 <!-- screenshot: la console affiche l'écho TCP renvoyé par l'hôte -->
 ![Client TCP](images/network-tcp-client.png)
 
@@ -299,6 +307,10 @@ stream.Write(buffer, 0, bytesRead);
 client.Close();
 listener.Stop();
 ```
+
+Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`. Le flux d'un client accepté attend et échoue comme celui d'un client ([Client TCP](#tcp-client)), les rôles des deux bouts étant inversés.
+
+Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
 
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte.
 
@@ -574,8 +586,8 @@ Le contrat que les types de paquets implémentent réellement :
 - TLS ne fait pas partie du noyau, car le `SslStream` de la BCL appelle OpenSSL, dont un noyau ne dispose pas. `https://` passe à la place par le paquet Cosmos.Network.Http ([HTTP et HTTPS](#http-and-https)), qui ne parle que HTTP/1.1, ne vérifie pas la révocation des certificats et n'atteint qu'IPv4, comme les classes de socket standard sur lesquelles il repose.
 - Plusieurs cartes réseau sont enregistrées et configurées, et les paquets sortants sont routés en comparant l'adresse source à la configuration de chaque interface, si bien que `NetworkManager.Primary` ne décide que de la destination des fonctions d'aide non routées (`NetworkManager.Send`, le `IPConfig.Enable` sans handle).
 - Une interface que le kit de pilotes retire quitte la table du gestionnaire, mais sa configuration IP n'est pas supprimée et les handles `NetworkAdapter` restent positionnels, si bien qu'un handle obtenu avant le retrait peut désigner le périphérique qui a pris sa place.
-- La semi-fermeture n'est pas prise en charge : `Close()` sur une connexion TCP établie attend que le pair réponde à l'échange FIN dans les 5 secondes et lève une exception s'il garde la connexion ouverte.
 - Sur les `UdpClient` et `IcmpClient` de Cosmos, `Close()` et `Dispose()` ne sont pas la même porte. `Close()` arrête la remise au client, et un `IcmpClient` se rouvre avec un nouveau `Connect()` ; `Dispose()` (y compris celui qu'exécute un bloc `using`) met le client hors service définitivement, et tous les autres membres lèvent ensuite `ObjectDisposedException`.
+- TCP n'a ni contrôle de congestion ni accusé de réception sélectif. Une connexion envoie autant que le pair dit pouvoir en accueillir, quelle que soit la lenteur du lien entre eux. Quand un segment se perd à l'arrivée, la connexion garde ceux qui arrivent après lui, dans la limite de son tampon de réception de 32 Kio, et en accuse réception d'un coup dès que le segment perdu arrive. Elle ne peut pas dire au pair lesquels elle détient déjà : un pair qui a perdu plusieurs segments d'une même fenêtre les découvre donc un aller-retour à la fois.
 
 <a id="how-it-works"></a>
 
