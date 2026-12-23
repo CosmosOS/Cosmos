@@ -1,3 +1,7 @@
+import { initMermaidLoops } from './mermaid-loops.js';
+import { initReader } from './reader.js';
+import { initTocGroups } from './toc.js';
+
 // Swap the diagram SVGs with their baked dark variants when the site theme is
 // dark. The SVGs also carry a prefers-color-scheme media query for renderers
 // we don't control (github.com), but browsers that pin the media query to
@@ -36,8 +40,8 @@ const currentLanguage = languages.find(l => l.lang === document.documentElement.
 // A translated page carries the English heading ids on empty anchors in front
 // of its headings (.github/scripts/docs-i18n.py stamps them), each in a
 // paragraph of its own once docfx renders it. Moving every id onto its heading
-// gives the page the ids of the English one: the "In this article" list and
-// the heading links the theme builds after start() then use them, a heading's
+// gives the page the ids of the English one: the heading links the theme
+// builds after start() then use them, a heading's
 // own translated id can no longer shadow the English id of another heading,
 // and the hash the language selector carries over always names a section the
 // other language has. The theme jumps to the hash again once it has run.
@@ -293,5 +297,16 @@ export default {
         initLanguageSelector();
         initVersionSelector();
         resetSelectsOnRestore();
+        initTocGroups();
+        initMermaidLoops();
+        // The audio files of every language sit under audio/, at the outer
+        // root of the site: the dev site and every frozen version share them.
+        // A file is named after a hash of the text it reads, so a version
+        // finds there the files of its own text, and release.yml does not
+        // copy them into each vX.Y.Z/ folder.
+        initReader({
+            lang: currentLanguage.lang,
+            audioRoot: new URL(`audio/${currentLanguage.folder || 'en'}/`, locate().outerRoot),
+        });
     }
 }

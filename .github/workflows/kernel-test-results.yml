@@ -23,42 +23,50 @@ on:
         description: 'Branch or ref name for source links'
         required: true
         type: string
+      frameworks:
+        description: 'JSON list of the target frameworks the suite ran for, as kernel-test-run.yml takes it'
+        required: false
+        type: string
+        default: '["net11.0", "net10.0"]'
 
 jobs:
   post-results:
     name: ${{ inputs.suite_name }} Results
     runs-on: ubuntu-24.04
     steps:
-      - name: 📥 Download x64 Results
+      # One file per target framework and architecture, each named after both
+      # (test-results-<suite>-<framework>-<arch>.xml), so they share a folder.
+      - name: 📥 Download Results
         uses: actions/download-artifact@v4
         with:
-          name: test-results-${{ inputs.suite_id }}-x64
-          path: results-x64/
-        continue-on-error: true
-
-      - name: 📥 Download arm64 Results
-        uses: actions/download-artifact@v4
-        with:
-          name: test-results-${{ inputs.suite_id }}-arm64
-          path: results-arm64/
+          pattern: test-results-${{ inputs.suite_id }}-net*
+          path: results/
+          merge-multiple: true
         continue-on-error: true
 
       - name: 📊 Parse Test Results
         id: parse
+        env:
+          SUITE_ID: ${{ inputs.suite_id }}
+          FRAMEWORKS: ${{ inputs.frameworks }}
         run: |
-          # Render a mirrored x64-vs-arm64 view. Testcase names carry a leading
-          # [profile] prefix (the QEMU profile-matrix cell); bucket by it so each
-          # cell becomes one row with x64 and arm64 side by side. Suites with no
-          # profiles collapse to a single _all_ row. Also collect skip reasons
-          # and failures so the comment says what ran, what was skipped and why,
-          # and what failed. NOTE: the output is embedded in a JS template
-          # literal downstream, so it must contain no backticks or ${ sequences.
+          # Render one column per target framework and architecture. Testcase
+          # names carry a leading [profile] prefix (the QEMU profile-matrix
+          # cell); bucket by it so each cell becomes one row with every column
+          # side by side. Suites with no profiles collapse to a single _all_
+          # row. Also collect skip reasons and failures so the comment says
+          # what ran, what was skipped and why, and what failed. NOTE: the
+          # output is embedded in a JS template literal downstream, so it must
+          # contain no backticks or ${ sequences.
           python3 << 'PY' > results-table.md
-          import os, re, xml.etree.ElementTree as ET
+          import json, os, re, xml.etree.ElementTree as ET
           from collections import Counter
 
           PROF_RE = re.compile(r'^\[([^\]]+)\]\s+')
           ARCHES = ('x64', 'arm64')
+          FRAMEWORKS = json.loads(os.environ['FRAMEWORKS'])
+          # net11.0 -> .NET 11
+          COLUMNS = [(fw, arch, f".NET {fw[3:].split('.')[0]} {arch}") for fw in FRAMEWORKS for arch in ARCHES]
 
           def parse(path):
               if not os.path.exists(path):
@@ -121,8 +129,9 @@ jobs:
                   extra += f", {b['skipped']} skip"
               return f"{emoji} {b['passed']}/{b['tests']}{extra}"
 
-          suite_id = "${{ inputs.suite_id }}"
-          data = {arch: parse(f'results-{arch}/test-results-{suite_id}-{arch}.xml') for arch in ARCHES}
+          suite_id = os.environ['SUITE_ID']
+          data = {label: parse(f'results/test-results-{suite_id}-{fw}-{arch}.xml') for fw, arch, label in COLUMNS}
+          labels = [label for _, _, label in COLUMNS]
 
           names = set()
           for d in data.values():
@@ -130,28 +139,28 @@ jobs:
                   names.update(d['cells'].keys())
           ordered = (['_all_'] if '_all_' in names else []) + sorted(n for n in names if n != '_all_')
 
-          lines = ['| Cell | x64 | arm64 |', '|---|---|---|']
+          lines = ['| Cell | ' + ' | '.join(labels) + ' |', '|---' * (len(labels) + 1) + '|']
           if not ordered:
-              lines.append('| _all_ | ⚠️ No results | ⚠️ No results |')
+              lines.append('| _all_ |' + ' ⚠️ No results |' * len(labels))
           for name in ordered:
-              cols = [cell_text(data[a]['cells'].get(name)) if data[a] else '⚠️ No results' for a in ARCHES]
-              lines.append(f"| {name} | {cols[0]} | {cols[1]} |")
+              cols = [cell_text(data[l]['cells'].get(name)) if data[l] else '⚠️ No results' for l in labels]
+              lines.append(f"| {name} | " + ' | '.join(cols) + ' |')
 
           skip_lines = []
-          for arch in ARCHES:
-              d = data[arch]
+          for label in labels:
+              d = data[label]
               if d and d['skips']:
                   parts = ', '.join(f"{reason} ({n})" for reason, n in d['skips'].most_common())
-                  skip_lines.append(f"- **{arch}**: {sum(d['skips'].values())} skipped: {parts}")
+                  skip_lines.append(f"- **{label}**: {sum(d['skips'].values())} skipped: {parts}")
           if skip_lines:
               lines += ['', '**Skipped**'] + skip_lines
 
           fail_lines = []
-          for arch in ARCHES:
-              d = data[arch]
+          for label in labels:
+              d = data[label]
               if d:
                   for cell, test, msg in d['fails']:
-                      fail_lines.append(f"- **{arch}** {cell} / {test}: {msg}")
+                      fail_lines.append(f"- **{label}** {cell} / {test}: {msg}")
           if fail_lines:
               lines += ['', '**Failures**'] + fail_lines
 
@@ -183,6 +192,7 @@ jobs:
           # break the comment step exactly on the failing-test path — or
           # execute as injected JS with the workflow token.
           RESULTS_TABLE: ${{ steps.parse.outputs.results_table }}
+          FRAMEWORKS: ${{ inputs.frameworks }}
         with:
           script: |
             const fs = require('fs');
@@ -195,19 +205,28 @@ jobs:
             const owner = context.repo.owner;
             const repoName = context.repo.repo;
 
-            const { data: artifactsData } = await github.rest.actions.listWorkflowRunArtifacts({
+            // Every suite uploads several artifacts per job, so a run holds far
+            // more than the first page of 30 the API returns by default.
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               owner,
               repo: repoName,
               run_id: runId,
+              per_page: 100,
             });
 
             const getArtifactUrl = (name) => {
-              const artifact = artifactsData.artifacts.find(a => a.name === name);
+              const artifact = artifacts.find(a => a.name === name);
               if (artifact) {
                 return `https://github.com/${repo}/actions/runs/${runId}/artifacts/${artifact.id}`;
               }
               return `https://github.com/${repo}/actions/runs/${runId}`;
             };
+
+            const artifactRows = JSON.parse(process.env.FRAMEWORKS).flatMap(fw => ['x64', 'arm64'].map(arch => {
+              const label = `.NET ${fw.slice(3).split('.')[0]} ${arch}`;
+              const key = `${fw}-${arch}`;
+              return `| ${label} | [XML](${getArtifactUrl('test-results-' + suiteId + '-' + key)}) | [Log](${getArtifactUrl('uart-log-' + suiteId + '-' + key)}) | [ISO](${getArtifactUrl(suiteName + '-Test-ISO-' + key)}) |`;
+            }));
 
             const body = [
               `## 🧪 ${suiteName} Tests`,
@@ -215,10 +234,9 @@ jobs:
               resultsTable,
               '',
               '### 📎 Artifacts',
-              '| Architecture | Test Results | UART Log | Kernel ISO |',
-              '|--------------|--------------|----------|------------|',
-              `| x64 | [XML](${getArtifactUrl('test-results-' + suiteId + '-x64')}) | [Log](${getArtifactUrl('uart-log-' + suiteId + '-x64')}) | [ISO](${getArtifactUrl(suiteName + '-Test-ISO-x64')}) |`,
-              `| arm64 | [XML](${getArtifactUrl('test-results-' + suiteId + '-arm64')}) | [Log](${getArtifactUrl('uart-log-' + suiteId + '-arm64')}) | [ISO](${getArtifactUrl(suiteName + '-Test-ISO-arm64')}) |`,
+              '| Build | Test Results | UART Log | Kernel ISO |',
+              '|-------|--------------|----------|------------|',
+              ...artifactRows,
               '',
               `📋 [View full test summary](https://github.com/${repo}/actions/runs/${runId}) | 📄 [Kernel.cs](${kernelSrcUrl})`
             ].join('\n');

@@ -201,6 +201,17 @@ internal static class Math
         return x - intPart;
     }
 
+    // MathF.Truncate calls it on ARM64. A float widens to a double exactly, and both parts
+    // of a float fit in a float again.
+    [RuntimeExport("modff")]
+    internal static unsafe float ModFF(float x, float* intptr)
+    {
+        double intPart;
+        double fraction = ModF(x, &intPart);
+        *intptr = (float)intPart;
+        return (float)fraction;
+    }
+
     // --------------- fmod (fdlibm e_fmod.c) ---------------
     // Bit-exact remainder; NativeAOT emits calls to this for the C# `%`
     // operator on double (and fmodf for float).

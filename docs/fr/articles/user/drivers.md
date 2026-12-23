@@ -1,5 +1,5 @@
 ---
-source_hash: 2c5474ae3977dfe1ea99e21b017baa3fa7230fd6
+source_hash: e243a4d5397e27e3a195d8ddfdfa7133a3ad550b
 ---
 <a id="writing-a-driver"></a>
 
@@ -1417,7 +1417,7 @@ Pour distribuer des pilotes séparément, placez-les dans une bibliothèque de c
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <CosmosDriverAssembly>true</CosmosDriverAssembly>
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>
@@ -1430,6 +1430,8 @@ Pour distribuer des pilotes séparément, placez-les dans une bibliothèque de c
 
 </Project>
 ```
+
+La bibliothèque est compilée pour .NET 10 et .NET 11, comme les packages Cosmos, si bien qu'un noyau de l'une ou l'autre version peut la référencer et reçoit la build de la sienne. Une bibliothèque destinée à une seule version la nomme seule dans `<TargetFramework>`.
 
 Les versions sont laissées à la gestion centralisée des packages. Sans `Directory.Packages.props`, donnez à chaque référence la version qu'utilise votre noyau.
 

@@ -1,5 +1,5 @@
 ---
-source_hash: d302768b2e42d019badc42f7ca4ec9e48270e310
+source_hash: 973401bea0bef8df308a8e4c3da867697dd9d85a
 ---
 <a id="preemption"></a>
 
@@ -9,4 +9,4 @@ source_hash: d302768b2e42d019badc42f7ca4ec9e48270e310
 
 抢占把 CPU 时间变成一种由内核分配的资源，而不是由线程自行夺取的资源。节拍周期限定了任何线程能够独占一个核心的时长（即它的[时间片](scheduler-tick.md)），因此一个无限循环只会白白耗掉它那一份 CPU 时间，而不会让系统卡死。代价由每个线程承担：由于节拍落在任意一个[指令边界](instruction-boundary.md)上，代码可能在任意两条指令之间失去 CPU，因此必须相应地保护自己的临界区，手段是屏蔽中断或使用原子指令。
 
-在 Cosmos 内核中，目前每一次上下文切换都是抢占式的：切换发生在中断退出时（10 ms 的节拍、处理程序唤醒了另一个线程的设备中断，或者正在阻塞的线程在自己的 CPU 上触发的中断），除此之外，线程会一直运行，直到它在某个阻塞原语上挂起或退出；还不存在可用的主动切换。参见[抢占](../scheduler.md#preemption)和[不存在的东西：主动切换](../scheduler.md#what-there-is-not-a-voluntary-switch)。
+在 Cosmos 内核中，每一次上下文切换都发生在中断退出时，主动切换也不例外。这个中断可能是 10 ms 的节拍，可能是处理程序唤醒了另一个线程的设备中断，也可能是线程在自己的 CPU 上触发的中断：线程阻塞时，或者在策略还有另一个已入队线程时调用 `Thread.Yield`，就会触发它。线程会一直占有 CPU，直到被节拍或一次唤醒抢占、在某个阻塞原语上挂起、把 CPU 让给一个已入队的线程，或者退出。参见[抢占](../scheduler.md#preemption)和[让出 CPU](../scheduler.md#yielding)。

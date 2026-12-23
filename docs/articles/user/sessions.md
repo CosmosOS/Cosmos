@@ -1,6 +1,6 @@
 # Console Sessions and Telnet
 
-In this article, we will discuss console sessions on Cosmos Gen3: running several shells side by side on the local display, switching between them the way Linux switches ttys, and serving a shell to remote terminals over Telnet.
+In this article, we will discuss console sessions on Cosmos Gen3: running several shells side by side on the local display, switching between them the way Linux switches ttys, giving their text colours beyond the sixteen console colours, and serving a shell to remote terminals over Telnet.
 
 A console session is one console that `System.Console` can be bound to: a screen, and the keys typed at it. `Console` follows the calling thread. A thread started on a session reads that session's keys and writes to its screen, so the same `Console.ReadLine()` and `Console.WriteLine()` code runs unchanged on every session, local or remote.
 
@@ -64,6 +64,34 @@ Once a second session exists, the keyboard is routed: each key goes straight to 
 
 When QEMU runs in a window, the host desktop may catch Alt with a function key before the guest sees it; Alt+F4 in particular can close the window. Alt with the arrows, or `SessionManager.Switch` from a shell command, avoid that.
 
+## Console colours
+
+A session draws its text on the display's canvas, not in VGA text mode, so its colours are not limited to the sixteen of `ConsoleColor`. `Console.ForegroundColor`, `Console.BackgroundColor` and `Console.ResetColor()` work as they do everywhere else in .NET, and the `ConsoleExtensions` class of `Cosmos.Kernel.System` adds four members to `Console` that take and return a `System.Drawing.Color`:
+
+```csharp
+using System.Drawing;
+using Cosmos.Kernel.System;
+
+Console.SetBackgroundColor(Color.FromArgb(18, 18, 18));
+Console.SetForegroundColor(Color.FromArgb(212, 212, 212));
+Console.Clear();   // fills the screen with the background
+Console.WriteLine("Charcoal and soft white");
+
+Console.SetForegroundColor(Color.Orange);
+Console.WriteLine("A colour ConsoleColor does not have");
+
+Color text = Console.GetForegroundColor();
+Console.ResetColor();   // white on black again
+```
+
+The four are extension members, so they need `using Cosmos.Kernel.System;` itself: the `using Sys = Cosmos.Kernel.System;` alias a new kernel starts with does not bring them into scope.
+
+`Console.ForegroundColor` and `Console.BackgroundColor` still read one of the sixteen after such a call, the nearest one. Code that saves a colour and puts it back therefore keeps working, and restores that nearest colour rather than the exact one. Setting either property to a value outside the sixteen throws `ArgumentException`, as in .NET.
+
+`GetForegroundColor()` and `GetBackgroundColor()` return the colour by value. Compare it through `ToArgb()`, since a named colour such as `Color.Orange` only equals itself: `Console.GetForegroundColor() == Color.Orange` is false after the call above. The alpha of a text colour counts as well: `Color.FromArgb(67, 37, 21)` is opaque, while `Color.FromArgb(0x432515)` has an alpha of 0 and text in it is not drawn.
+
+Colours belong to the session, like the rest of `Console`: a thread changes the colours of its own session and leaves the others as they were.
+
 ## Serving a shell over Telnet
 
 The Telnet server is a package of its own, [Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet). Add it to your kernel:
@@ -98,7 +126,7 @@ The server negotiates the way a terminal expects:
 
 - It echoes what is typed and suppresses go-ahead, which puts the client in character-at-a-time mode, so the line editor works remotely: arrows, Home and End, Backspace and Delete.
 - It asks for the window size (NAWS), so the session's `Console.WindowWidth` and `WindowHeight` are the client's, and follow it when the window is resized.
-- Output is sent as VT100 sequences: colours, cursor moves and `Console.Clear()` show on the client as they do on the display.
+- Output is sent as VT100 sequences: colours, cursor moves and `Console.Clear()` show on the client as they do on the display. A colour outside the sixteen console colours is the exception: the client shows the nearest of the sixteen.
 
 Under QEMU user networking, forward a host port to the guest's port 23, then connect from the host:
 
@@ -116,7 +144,6 @@ With plain QEMU, the forward is an option of the user-mode NIC: `-nic user,model
 
 - There is no login: a Telnet client gets a shell as soon as it connects.
 - There is no SSH yet. Telnet is a first transport over the same sessions; SSH needs a key exchange, a cipher and a random source the kernel does not have.
-- The TCP stack does not retransmit. On QEMU's user network nothing is lost, but on a real network a lost segment stalls the session.
 - A session's screen lives on the display's canvas, so a kernel without a display has no sessions, remote ones included.
 - Ctrl+C reaches the session as a key; nothing interrupts a running command.
 
@@ -126,7 +153,7 @@ A server for another kind of remote terminal is a class derived from `ConsoleSes
 
 - The `ConsoleSession(int cols, int rows)` constructor gives the session its screen, hidden until it is shown. Override `Name`, the name it is listed under, and `IsRemote`, true.
 - `EnqueueInput(KeyEvent)` queues a key the terminal sent and wakes the session's reader; it may be called from any thread. `Resize(cols, rows)` follows the terminal's window.
-- The `On` hooks report every change to send to the terminal: `OnWritten` for each character, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged`, with `CursorLeft`, `CursorTop`, `ExplicitForeground` and `ExplicitBackground` to read the state from. They run inside the change, with interrupts masked: record what changed and return, without blocking or doing I/O. `OnFlush` and `OnClosed` run unmasked.
+- The `On` hooks report every change to send to the terminal: `OnWritten` for each character, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged`, with `CursorLeft`, `CursorTop`, `ExplicitForeground` and `ExplicitBackground` to read the state from. Those two colours are always among the sixteen console colours, the nearest ones when a program set a colour outside them, so they can index a table of sixteen terminal codes; `ExplicitForegroundColor` and `ExplicitBackgroundColor` hold the exact colours, for a terminal that can show them. The hooks run inside the change, with interrupts masked: record what changed and return, without blocking or doing I/O. `OnFlush` and `OnClosed` run unmasked.
 - `SessionManager.TryRegister(session)` lists the session, then `SessionManager.Start(session, body)` runs a thread on it.
 
 The kernel's sockets are not safe to use from two threads at once, so the Telnet server reads and writes all its connections on one thread of its own: its hooks append to a buffer that thread sends.
@@ -147,10 +174,12 @@ A session's reader blocks on an `InterruptEvent` that is signalled when a key is
 | List the open sessions | `SessionManager.GetSessions()` |
 | Find the session on the display | `SessionManager.Active` |
 | Show a session on the display | `SessionManager.Switch(id)` |
+| Set a console colour outside the sixteen | `Console.SetForegroundColor(color)`, `Console.SetBackgroundColor(color)` |
+| Read the exact console colours | `Console.GetForegroundColor()`, `Console.GetBackgroundColor()` |
 | Serve a shell over Telnet | `new TelnetServer(shell)`, `server.Start()`, `server.Stop()` |
 | Write a session class for a remote terminal | `ConsoleSession(cols, rows)`, `Name`, `IsRemote` |
 | Queue a key the terminal sent | `EnqueueInput(key)` |
 | Follow the terminal's window size | `Resize(cols, rows)` |
 | Spot the changes to send to the terminal | `OnWritten`, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged` |
-| Read the cursor position and the colours | `CursorLeft`, `CursorTop`, `ExplicitForeground`, `ExplicitBackground` |
+| Read the cursor position and the colours | `CursorLeft`, `CursorTop`, `ExplicitForeground`, `ExplicitBackground`, `ExplicitForegroundColor`, `ExplicitBackgroundColor` |
 | List a remote session and start its thread | `SessionManager.TryRegister(session)`, `SessionManager.Start(session, body)` |

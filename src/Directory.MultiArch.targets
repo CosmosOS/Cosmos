@@ -6,8 +6,11 @@
 
     Package structure:
       build/{PackageId}.props                      - Adds correct reference based on RID
-      runtimes/linux-x64/lib/{tfm}/Assembly.dll    - x64 assembly
-      runtimes/linux-arm64/lib/{tfm}/Assembly.dll  - arm64 assembly
+      runtimes/linux-x64/lib/{tfm}/Assembly.dll    - x64 assembly, one per target framework
+      runtimes/linux-arm64/lib/{tfm}/Assembly.dll  - arm64 assembly, one per target framework
+
+    The setup script stages each build under artifacts/multiarch/{project}/{arch}/{tfm}/
+    and packs every target framework staged there.
 
     Usage: Set IsMultiArchPackage=true and import this file.
   -->
@@ -23,8 +26,8 @@
     <!-- Multi-arch staging directory (relative to repo root) -->
     <_RepoRoot>$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildProjectDirectory), 'Directory.Build.props'))/</_RepoRoot>
     <MultiArchStagingBase>$(_RepoRoot)artifacts/multiarch/$(MSBuildProjectName)/</MultiArchStagingBase>
-    <_MultiArchTFM>$(TargetFramework)</_MultiArchTFM>
-    <_MultiArchTFM Condition="'$(_MultiArchTFM)' == ''">net10.0</_MultiArchTFM>
+    <!-- The target framework whose build writes the props below: the first one. -->
+    <_MultiArchPropsTargetFramework>$(CosmosKernelTargetFrameworks.Split(';')[0])</_MultiArchPropsTargetFramework>
   </PropertyGroup>
 
   <!-- Static inclusion of staged files - evaluated at project load time -->
@@ -35,27 +38,26 @@
       <Pack>true</Pack>
       <PackagePath>build/</PackagePath>
     </None>
-    <None Include="$(MultiArchStagingBase)x64/$(AssemblyName).dll"
-          Condition="Exists('$(MultiArchStagingBase)x64/$(AssemblyName).dll')">
+    <!-- {arch}/{tfm}/{assembly}.dll: the folder under the architecture is the target framework. -->
+    <None Include="$(MultiArchStagingBase)x64/**/$(AssemblyName).dll">
       <Pack>true</Pack>
-      <PackagePath>runtimes/linux-x64/lib/$(_MultiArchTFM)/</PackagePath>
+      <PackagePath>runtimes/linux-x64/lib/%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
     </None>
-    <None Include="$(MultiArchStagingBase)arm64/$(AssemblyName).dll"
-          Condition="Exists('$(MultiArchStagingBase)arm64/$(AssemblyName).dll')">
+    <None Include="$(MultiArchStagingBase)arm64/**/$(AssemblyName).dll">
       <Pack>true</Pack>
-      <PackagePath>runtimes/linux-arm64/lib/$(_MultiArchTFM)/</PackagePath>
+      <PackagePath>runtimes/linux-arm64/lib/%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
     </None>
   </ItemGroup>
 
   <!-- Generate props file for compile-time assembly resolution -->
-  <!-- Runs AfterTargets="Build" so file exists when pack evaluates ItemGroups -->
+  <!-- Runs AfterTargets="Build" so file exists when pack evaluates ItemGroups.
+       The file is the same for every target framework, so only the build of
+       the first one writes it: the builds of the others run beside it. -->
   <Target Name="GenerateMultiArchProps"
           AfterTargets="Build"
-          Condition="'$(IsMultiArchPackage)' == 'true'">
+          Condition="'$(IsMultiArchPackage)' == 'true' and '$(TargetFramework)' == '$(_MultiArchPropsTargetFramework)'">
 
     <PropertyGroup>
-      <_TFM>$(TargetFramework)</_TFM>
-      <_TFM Condition="'$(_TFM)' == ''">net10.0</_TFM>
       <!-- Pre-compute property prefix by removing dots from PackageId -->
       <_PropPrefix>$([System.String]::Copy('$(PackageId)').Replace('.',''))</_PropPrefix>
       <!-- Check if source props file exists -->
@@ -67,14 +69,16 @@
   <PropertyGroup>
     <_$(_PropPrefix)RidFolder Condition="'%24(RuntimeIdentifier)' == 'linux-arm64'">linux-arm64</_$(_PropPrefix)RidFolder>
     <_$(_PropPrefix)RidFolder Condition="'%24(_$(_PropPrefix)RidFolder)' == ''">linux-x64</_$(_PropPrefix)RidFolder>
-    <_$(_PropPrefix)AssemblyPath>%24(MSBuildThisFileDirectory)../runtimes/%24(_$(_PropPrefix)RidFolder)/lib/$(_TFM)/$(AssemblyName).dll</_$(_PropPrefix)AssemblyPath>
   </PropertyGroup>
+  <!-- The assembly built for the kernel's target framework. The path is written in the
+       items, which are evaluated after every property: the project sets its
+       TargetFramework after this file, so a property here would not see it. -->
   <ItemGroup>
     <Reference Include="$(AssemblyName)">
-      <HintPath>%24(_$(_PropPrefix)AssemblyPath)</HintPath>
+      <HintPath>%24(MSBuildThisFileDirectory)../runtimes/%24(_$(_PropPrefix)RidFolder)/lib/%24(TargetFramework)/$(AssemblyName).dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <CosmosMultiArchReference Include="%24(_$(_PropPrefix)AssemblyPath)" />
+    <CosmosMultiArchReference Include="%24(MSBuildThisFileDirectory)../runtimes/%24(_$(_PropPrefix)RidFolder)/lib/%24(TargetFramework)/$(AssemblyName).dll" />
   </ItemGroup>
 </Project>]]></_MultiArchContent>
     </PropertyGroup>
@@ -104,8 +108,7 @@
           Condition="'$(IsMultiArchPackage)' == 'true'">
     <Message Importance="High" Text="Including multi-arch files for $(PackageId):" />
     <Message Importance="High" Text="  props: build/$(PackageId).props" />
-    <Message Importance="High" Text="  x64: runtimes/linux-x64/lib/$(_MultiArchTFM)/$(AssemblyName).dll" />
-    <Message Importance="High" Text="  arm64: runtimes/linux-arm64/lib/$(_MultiArchTFM)/$(AssemblyName).dll" />
+    <Message Importance="High" Text="  %(None.PackagePath)" Condition="$([System.String]::Copy('%(None.PackagePath)').StartsWith('runtimes/'))" />
   </Target>
 
 </Project>

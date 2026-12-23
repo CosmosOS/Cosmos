@@ -70,7 +70,7 @@ internal static unsafe partial class ManagedModule
         s_pClasslibFunctions[1] = null; // FailFast - not implemented yet
         s_pClasslibFunctions[2] = null; // ThreadEntryPoint - not implemented yet
         s_pClasslibFunctions[3] = null; // AppendExceptionStackFrame - not implemented yet
-        s_pClasslibFunctions[4] = null; // unused
+        s_pClasslibFunctions[4] = null; // ResolveDispatch - RhpCidResolve calls CoreLib's directly
         s_pClasslibFunctions[5] = (void*)(delegate*<MethodTable*>)&GetSystemArrayEEType; // GetSystemArrayEEType
         s_pClasslibFunctions[6] = null; // OnFirstChance - not implemented yet
         s_pClasslibFunctions[7] = null; // OnUnhandledException - not implemented yet
@@ -92,16 +92,25 @@ internal static unsafe partial class ManagedModule
             Serial.WriteString("\n");
 
             InitializeGlobalTablesForModule(modules[i], i, ref gcStaticBaseSpines);
+        }
 
+        // The modules are published before the first class constructor runs, as upstream does:
+        // an interface call resolves its dispatch cell by looking for the module whose cell
+        // region holds it (Internal.Runtime.Dispatch.ResolveDispatch).
+        s_modules = modules;
+        s_moduleCount = modules.Length;
+
+        for (int i = 0; i < modules.Length; i++)
+        {
             Serial.WriteString("[ManagedModule] - Running Static Constructors for all modules\n");
             RunInitializers(modules[i], ReadyToRunSectionType.EagerCctor);
         }
 
-        s_modules = modules;
-        s_moduleCount = modules.Length;
-
         Serial.WriteString("[ManagedModule] - Initilizing Module Handlers - Complete\n");
     }
+
+    /// <summary>The modules <see cref="InitializeModules"/> published, empty before.</summary>
+    public static ReadOnlySpan<TypeManagerHandle> LoadedModules => new(s_modules, 0, s_moduleCount);
 
     public static int GetLoadedModules(TypeManagerHandle[] outputModules)
     {

@@ -32,7 +32,9 @@ internal interface INetworkDevice
     bool Ready { get; }
 
     /// <summary>
-    /// Sends a packet over the network.
+    /// Sends a packet over the network. The device copies the bytes it
+    /// queues before returning: once the call returned, the stack may lend
+    /// the array to another frame.
     /// </summary>
     /// <param name="data">The packet data to send.</param>
     /// <param name="length">The length of the packet.</param>

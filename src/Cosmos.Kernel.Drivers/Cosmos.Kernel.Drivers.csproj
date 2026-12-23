@@ -10,12 +10,12 @@
     assembly holds no architecture-specific code by construction (no
     conditional compilation on the architecture, nothing from the runtime
     layer or the per-architecture HAL assemblies, which the layer analyzer
-    refuses), so it ships as one lib/net10.0 image over the HAL and System
-    public surfaces, which are the same on both architectures. Cosmos.Kernel
-    references it, so every kernel gets the drivers with the aggregator.
+    refuses), so it ships as one image per target framework (lib/<tfm>) over
+    the HAL and System public surfaces, which are the same on both
+    architectures. Cosmos.Kernel references it, so every kernel gets the
+    drivers with the aggregator.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>

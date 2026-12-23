@@ -1,5 +1,5 @@
 ---
-source_hash: 2c5474ae3977dfe1ea99e21b017baa3fa7230fd6
+source_hash: e243a4d5397e27e3a195d8ddfdfa7133a3ad550b
 ---
 <a id="writing-a-driver"></a>
 
@@ -1419,7 +1419,7 @@ if (SyntheticBus.RaiseInterrupt(node, 0))
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <CosmosDriverAssembly>true</CosmosDriverAssembly>
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>
@@ -1432,6 +1432,8 @@ if (SyntheticBus.RaiseInterrupt(node, 0))
 
 </Project>
 ```
+
+该库与 Cosmos 包一样同时为 .NET 10 和 .NET 11 编译，因此两个版本的内核都可以引用它，并获得与自身版本对应的那一份构建。只面向一个版本的库，在 `<TargetFramework>` 中只写那个版本即可。
 
 版本交由中央包管理决定。如果没有 `Directory.Packages.props`，请为每个引用指定你的内核所用的版本。
 

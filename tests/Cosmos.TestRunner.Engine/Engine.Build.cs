@@ -57,6 +57,9 @@ public partial class Engine
         string cosmosArch = _config.Architecture.ToLowerInvariant();
 
         string coverageArg = _config.CoverageEnabled ? "-p:CosmosCoverage=true " : "";
+        // CosmosTestFramework, read by tests/Kernels/Directory.Build.props: restore ignores a
+        // TargetFramework given on the command line.
+        string frameworkArg = _config.TargetFramework is not null ? $"-p:CosmosTestFramework={_config.TargetFramework} " : "";
 
         var startInfo = new ProcessStartInfo
         {
@@ -67,6 +70,7 @@ public partial class Engine
                        $"-p:DefineConstants=\"{defineConstants}\" " +
                        $"-p:CosmosArch=\"{cosmosArch}\" " +
                        $"{coverageArg}" +
+                       $"{frameworkArg}" +
                        $"\"{projectFile}\" " +
                        $"-o \"{outputDir}\"",
             WorkingDirectory = _config.KernelProjectPath,

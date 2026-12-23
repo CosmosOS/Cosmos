@@ -15,6 +15,9 @@ public sealed class CCBuildTask : ToolTask
     // Optional additional compiler flags
     public string? CompilerFlags { get; set; }
 
+    // Optional include directories, each passed as its own quoted -I argument
+    public string[]? IncludePaths { get; set; }
+
     // ILC path for linking
     public string? IlcPath { get; set; }
 
@@ -100,6 +103,16 @@ public sealed class CCBuildTask : ToolTask
             if (!string.IsNullOrEmpty(CompilerFlags))
             {
                 sb.Append($" {CompilerFlags} ");
+            }
+
+            // Add the include directories the project and its packages declare.
+            // A trailing separator goes: a backslash before the closing quote would escape it.
+            if (IncludePaths is not null)
+            {
+                foreach (string include in IncludePaths)
+                {
+                    sb.Append($" -I\"{include.TrimEnd('\\', '/')}\" ");
+                }
             }
 
             // Add compiler's freestanding include directory for standard headers (stdint.h, stddef.h, etc.)

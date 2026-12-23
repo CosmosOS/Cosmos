@@ -32,9 +32,16 @@ public class EthernetPacket
     public byte[] RawData { get; }
 
     /// <summary>
+    /// True while <see cref="RawData"/> is a frame <see cref="FramePool"/>
+    /// lent, which only a segment a TCP connection builds to send is in:
+    /// <see cref="ReleaseFrame"/> hands it back.
+    /// </summary>
+    internal bool FrameLent { get; private protected set; }
+
+    /// <summary>
     /// The source MAC address. The setter (used by the transmit path when
-    /// it stamps the sending device's address) rewrites the buffer and
-    /// re-parses the whole packet.
+    /// it stamps the sending device's address) writes the address into the
+    /// buffer and keeps it; no other field changes.
     /// </summary>
     public MacAddress SourceMac
     {
@@ -42,14 +49,14 @@ public class EthernetPacket
         internal set
         {
             value._bytes.AsSpan().CopyTo(RawData.AsSpan(6));
-            InitializeFields();
+            _srcMAC = value;
         }
     }
 
     /// <summary>
     /// The destination MAC address. The setter (used by the transmit path
-    /// once ARP resolution completes) rewrites the buffer and re-parses the
-    /// whole packet.
+    /// once ARP resolution completes) writes the address into the buffer and
+    /// keeps it; no other field changes.
     /// </summary>
     public MacAddress DestinationMac
     {
@@ -57,7 +64,7 @@ public class EthernetPacket
         internal set
         {
             value._bytes.AsSpan().CopyTo(RawData);
-            InitializeFields();
+            _destMAC = value;
         }
     }
 
@@ -76,6 +83,8 @@ public class EthernetPacket
     public EthernetPacket(byte[] rawData)
     {
         RawData = rawData;
+        _destMAC = new MacAddress(rawData, 0);
+        _srcMAC = new MacAddress(rawData, 6);
         InitializeFields();
     }
 
@@ -97,10 +106,25 @@ public class EthernetPacket
     /// <param name="type">EtherType of the frame.</param>
     /// <param name="packetSize">Total frame size in bytes; the buffer is allocated here.</param>
     private protected EthernetPacket(MacAddress dest, MacAddress src, ushort type, int packetSize)
+        : this(dest, src, type, new byte[packetSize])
     {
-        RawData = new byte[packetSize];
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="EthernetPacket"/> class in
+    /// <paramref name="frame"/>, writing the Ethernet header into it.
+    /// </summary>
+    /// <param name="dest">Destination MAC address.</param>
+    /// <param name="src">Source MAC address.</param>
+    /// <param name="type">EtherType of the frame.</param>
+    /// <param name="frame">The frame, zeroed and of the packet's total size: a new array, or one <see cref="FramePool"/> lent.</param>
+    private protected EthernetPacket(MacAddress dest, MacAddress src, ushort type, byte[] frame)
+    {
+        RawData = frame;
         dest._bytes.AsSpan().CopyTo(RawData);
         src._bytes.AsSpan().CopyTo(RawData.AsSpan(6));
+        _destMAC = dest;
+        _srcMAC = src;
 
         RawData[12] = (byte)(type >> 8);
         RawData[13] = (byte)(type >> 0);
@@ -109,16 +133,31 @@ public class EthernetPacket
 
     /// <summary>
     /// Parses the header fields from <see cref="RawData"/> into the typed
-    /// properties. Runs from the constructors (including the base
-    /// constructor, before derived-type state exists) and again whenever a
-    /// MAC address setter rewrites the buffer.
+    /// properties. Runs from each constructor of the chain, the base
+    /// constructor included, before derived-type state exists. The addresses
+    /// are not parsed here, since each would be a new object on every run:
+    /// a parse constructor reads them from the frame and a build constructor
+    /// keeps the ones it was given, once.
     /// </summary>
-    [MemberNotNull(nameof(_srcMAC), nameof(_destMAC))]
     private protected virtual void InitializeFields()
     {
-        _destMAC = new MacAddress(RawData, 0);
-        _srcMAC = new MacAddress(RawData, 6);
         EthernetType = (ushort)((RawData[12] << 8) | RawData[13]);
+    }
+
+    /// <summary>
+    /// Hands <see cref="RawData"/> back to <see cref="FramePool"/> when it
+    /// lent it, once the outgoing buffer is done with the packet: it refused
+    /// the packet, the device copied the frame, the packet had no route, or
+    /// the buffer gave up on its queue. Nothing reads the packet after.
+    /// Any other packet keeps its frame.
+    /// </summary>
+    internal void ReleaseFrame()
+    {
+        if (FrameLent)
+        {
+            FrameLent = false;
+            FramePool.Return(RawData);
+        }
     }
 
     /// <inheritdoc/>
