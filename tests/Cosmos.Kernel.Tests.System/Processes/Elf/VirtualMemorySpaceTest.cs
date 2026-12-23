@@ -1,0 +1,329 @@
+// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+
+using Cosmos.Kernel.Core.Memory;
+using NUnit.Framework;
+
+namespace Cosmos.Kernel.Tests.System.Processes.Elf;
+
+// Host tests of the generic VM service and inactive-root contract.
+// The supplied backend is deliberately a model; it executes no CPU instructions.
+[TestFixture]
+public class VirtualMemorySpaceTest
+{
+    private const ulong P = 4096;
+    private const ulong Start = P;
+    private const ulong End = 0x100000;
+    private const UserPagePermissions RW = UserPagePermissions.Read | UserPagePermissions.Write;
+    private const UserPagePermissions RX = UserPagePermissions.Read | UserPagePermissions.Execute;
+
+    [Test]
+    public void RegionsFindAlignedGapsWithoutAllocatingPages()
+    {
+        var regions = new VirtualRegionMap(Start, End);
+        Assert.That(regions.TryReserve(0x4000, 2 * P, VirtualRegionKind.Guard), Is.True);
+        Assert.That(regions.TryReserve(0x8000, P, VirtualRegionKind.Anonymous), Is.True);
+        Assert.That(regions.TryReserveAnywhere(0x2000, 0x20000, 3 * P, 2 * P,
+            VirtualRegionKind.Anonymous, out ulong address), Is.True);
+        Assert.That(address, Is.EqualTo(0xa000UL));
+        Assert.That(regions.Count, Is.EqualTo(3));
+        Assert.That(regions.ReservedBytes, Is.EqualTo(6 * P));
+        Assert.That(regions.TryFind(0x4fff, out VirtualRegion guard), Is.True);
+        Assert.That(guard.Kind, Is.EqualTo(VirtualRegionKind.Guard));
+        Assert.That(regions.TryFind(0x6000, out _), Is.False);
+        Assert.That(regions.TryReserve(0x5000, P, VirtualRegionKind.Anonymous), Is.False);
+        Assert.That(regions.TryRelease(0x4000, P), Is.False);
+        Assert.That(regions.TryRelease(0x4000, 2 * P), Is.True);
+        Assert.That(regions.TryReserveAnywhere(0x2000, 0x8000, 3 * P, 2 * P,
+            VirtualRegionKind.Anonymous, out address), Is.True);
+        Assert.That(address, Is.EqualTo(0x2000UL));
+    }
+
+    [TestCase(0UL, P)]
+    [TestCase(0x2001UL, P)]
+    [TestCase(0x2000UL, 0UL)]
+    [TestCase(0x2000UL, P + 1)]
+    [TestCase(End - P, P + P)]
+    [TestCase(0x1000UL, ulong.MaxValue)]
+    public void RangeRejectionDoesNotChangeReservations(ulong address, ulong size)
+    {
+        var regions = new VirtualRegionMap(Start, End);
+        Assert.That(regions.TryReserve(address, size, VirtualRegionKind.Anonymous), Is.False);
+        Assert.That(regions.Count, Is.Zero);
+        Assert.That(regions.ReservedBytes, Is.Zero);
+    }
+
+    [TestCase(0UL)]
+    [TestCase(2048UL)]
+    [TestCase(12288UL)]
+    [TestCase(ulong.MaxValue)]
+    public void InvalidAlignmentsDoNotReserve(ulong alignment)
+    {
+        var regions = new VirtualRegionMap(Start, End);
+        Assert.That(regions.TryReserveAnywhere(Start, End, P, alignment,
+            VirtualRegionKind.Anonymous, out ulong address), Is.False);
+        Assert.That(address, Is.Zero);
+        Assert.That(regions.Count, Is.Zero);
+    }
+
+    [Test]
+    public void RegionCapacityAndFullWindowFailWithoutMutation()
+    {
+        var regions = new VirtualRegionMap(Start, End, 1);
+        Assert.That(regions.TryReserve(Start, P, VirtualRegionKind.Guard), Is.True);
+        Assert.That(regions.TryReserveAnywhere(Start, End, P, P, VirtualRegionKind.Anonymous, out _), Is.False);
+        Assert.That(regions.TryReserve(2 * P, P, VirtualRegionKind.Anonymous), Is.False);
+        Assert.That(regions.TryRelease(Start, P), Is.True);
+        Assert.That(regions.TryReserve(Start, End - Start, VirtualRegionKind.Anonymous), Is.True);
+        Assert.That(regions.TryReserveAnywhere(Start, End, P, P, VirtualRegionKind.Guard, out _), Is.False);
+    }
+
+    [Test]
+    public void SparseReservationCommitDecommitAndRecommit()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, 2 * P, allocator, () => root)!;
+        Assert.That(space.TryReserveAnywhere(0x2000, End, 32 * P, 4 * P,
+            VirtualRegionKind.Anonymous, out ulong address), Is.True);
+        Assert.That(address, Is.EqualTo(0x4000UL));
+        Assert.That(space.ReservedBytes, Is.EqualTo(32 * P));
+        Assert.That(space.ResidentBytes, Is.Zero);
+        Assert.That(allocator.Frames, Is.Empty);
+        Assert.That(space.TryQuery(address + 10, out VirtualPageInfo info), Is.True);
+        Assert.That(info.IsCommitted, Is.False);
+        Assert.That(space.TryCommit(address + P, 2 * P), Is.True);
+        Assert.That(space.TryCommit(address, P), Is.False);
+        Assert.That(space.TryReleaseReservation(address, 32 * P), Is.False);
+        Assert.That(space.ResidentBytes, Is.EqualTo(2 * P));
+        Assert.That(space.TryWrite(address + P, [42]), Is.True);
+        Assert.That(space.TryProtect(address + P, P, RX), Is.True);
+        Assert.That(space.TryQuery(address + P, out info), Is.True);
+        Assert.That(info.IsFinalized, Is.True);
+        Assert.That(info.Permissions, Is.EqualTo(RX));
+        Assert.That(space.TryProtect(address + P, P, RW), Is.True);
+        Assert.That(space.TryWrite(address + P, [9]), Is.False);
+        Assert.That(space.TryDecommit(address + P, 2 * P), Is.True);
+        Assert.That(root.Pages, Is.Empty);
+        Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+        Assert.That(space.ResidentBytes, Is.Zero);
+        Assert.That(space.ReservedBytes, Is.EqualTo(32 * P));
+        Assert.That(space.PeakResidentBytes, Is.EqualTo(2 * P));
+        Assert.That(space.TryCommit(address + P, P), Is.True);
+        Assert.That(allocator.Frames[^1].Data, Is.All.EqualTo((byte)0));
+        Assert.That(space.TryDecommit(address + P, P), Is.True);
+        Assert.That(space.TryReleaseReservation(address, 32 * P), Is.True);
+        Assert.That(space.TryQuery(address, out _), Is.False);
+    }
+
+    [Test]
+    public void GuardCannotCommitAndDoesNotConsumeResidentQuota()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, P, allocator, () => root)!;
+        Assert.That(space.TryReserve(0x4000, 2 * P, VirtualRegionKind.Guard), Is.True);
+        Assert.That(space.TryCommit(0x4000, P), Is.False);
+        Assert.That(space.TryMap(0x5000, P), Is.False);
+        Assert.That(space.TryMap(0x6000, P), Is.True);
+        Assert.That(space.ReservedBytes, Is.EqualTo(3 * P));
+        Assert.That(space.ResidentBytes, Is.EqualTo(P));
+        Assert.That(space.TryQuery(0x5000, out VirtualPageInfo info), Is.True);
+        Assert.That(info.Region.Kind, Is.EqualTo(VirtualRegionKind.Guard));
+        Assert.That(info.IsCommitted, Is.False);
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    public void PartialUnmapFailureRetainsAllFramesUntilDestroy(int failure)
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator) { FailUnmapAt = failure };
+        using var space = VirtualMemorySpace.Create(Start, End, P, 2 * P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, 2 * P), Is.True);
+        Assert.That(space.TryDecommit(0x4000, 2 * P), Is.False);
+        Assert.That(space.IsPreparing, Is.False);
+        Assert.That(space.TryQuery(0x4000, out _), Is.False);
+        Assert.That(space.TryMap(0x8000, P), Is.False);
+        Assert.That(allocator.Frames.All(f => !f.Disposed), Is.True);
+        space.Dispose();
+        Assert.That(root.Pages, Is.Empty);
+        Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+    }
+
+    [Test]
+    public void UncommittedReservationsAreNotResidentAndSealedSpaceCannotChange()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, P, allocator, () => root)!;
+        Assert.That(space.TryReserve(0x4000, 64 * P, VirtualRegionKind.Anonymous), Is.True);
+        Assert.That(space.TryCommit(0x4000, P), Is.True);
+        Assert.That(space.TrySeal(), Is.False);
+        Assert.That(space.TryProtect(0x4000, P, RX), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.That(space.TryDecommit(0x4000, P), Is.False);
+        Assert.That(space.TryWrite(0x4000, [1]), Is.False);
+        Assert.That(space.TryQuery(0x5000, out VirtualPageInfo info), Is.True);
+        Assert.That(info.IsCommitted, Is.False);
+    }
+
+    [Test]
+    public void AccountQuotaOwnershipAndLeasesSurviveRetirement()
+    {
+        var allocator = new Allocator();
+        using var first = new ProcessPageAccount(allocator, 2);
+        using var second = new ProcessPageAccount(allocator, 1);
+        var a = first.Allocate()!;
+        var b = first.Allocate()!;
+        Assert.That(first.PeakPages, Is.EqualTo(2UL));
+        Assert.That(first.TrySetLimit(1), Is.False);
+        Assert.That(first.Allocate(), Is.Null);
+        Assert.That(second.Release(a), Is.False);
+        Assert.That(second.Borrow(a), Is.Null);
+        using var lease = first.Borrow(a)!;
+        Assert.That(lease, Is.Not.Null);
+        Assert.That(first.Release(a), Is.False);
+        Assert.That(first.Release(b), Is.True);
+        Assert.That(first.Release(b), Is.False);
+        Assert.That(first.TrySetLimit(1), Is.True);
+        first.Dispose();
+        Assert.That(first.IsClosed, Is.True);
+        Assert.That(first.Pages, Is.EqualTo(1UL));
+        Assert.That(first.Allocate(), Is.Null);
+        Assert.That(first.Borrow(a), Is.Null);
+        Assert.That(allocator.Frames[0].Disposed, Is.False);
+        lease.Dispose();
+        lease.Dispose();
+        Assert.That(first.Pages, Is.Zero);
+        Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+    }
+
+    [Test]
+    public void AllocationFailureDoesNotChargeAccount()
+    {
+        var allocator = new Allocator { Fail = true };
+        using var account = new ProcessPageAccount(allocator, 1);
+        Assert.That(account.Allocate(), Is.Null);
+        Assert.That(account.Pages, Is.Zero);
+        allocator.Fail = false;
+        Assert.That(account.Allocate(), Is.Not.Null);
+        Assert.That(account.Pages, Is.EqualTo(1UL));
+        account.Dispose();
+        Assert.That(account.Pages, Is.Zero);
+    }
+
+    [Test]
+    public void RetirementRetainsRealDataAndPageTableFramesUntilCpuAcknowledgement()
+    {
+        var allocator = new Allocator();
+        X64InactiveProcessPageTable root = X64InactiveProcessPageTable.Create(allocator, 8)!;
+        using var space = VirtualMemorySpace.Create(Start, End, P, 2 * P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, P), Is.True);
+        Assert.That(space.TryProtect(0x4000, P, RX), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.That(space.Lifetime.TryConfigureCpuTracking(8), Is.True);
+        Assert.That(space.Lifetime.TryEnter(7, out ulong ticket), Is.True);
+        Assert.That(space.TryRetire(), Is.False);
+        Assert.That(space.IsSealed, Is.False);
+        Assert.That(root.TryGetLeafEntry(0x4000, out _), Is.True);
+        Assert.That(allocator.Frames.All(f => !f.Disposed), Is.True);
+        Assert.Throws<InvalidOperationException>(() => space.Dispose());
+        Assert.That(space.Lifetime.TryConfirmExit(7, ticket), Is.True);
+        Assert.That(space.TryRetire(), Is.False);
+        Assert.That(allocator.Frames.All(f => !f.Disposed), Is.True);
+        ulong generation = space.Lifetime.RequestRetirement();
+        Assert.That(space.Lifetime.TryGetInvalidationRequest(7, generation, out var request), Is.True);
+        Assert.That(request.TryCompleteAfterFlush(7), Is.True);
+        Assert.That(space.TryRetire(), Is.False);
+        Assert.That(allocator.Frames.All(f => !f.Disposed), Is.True);
+        Assert.That(space.Lifetime.TryDrainInvalidation(7, generation), Is.True);
+        Assert.That(space.TryRetire(), Is.True);
+        Assert.That(root.TryGetLeafEntry(0x4000, out _), Is.False);
+        Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+        Assert.That(space.ResidentBytes, Is.Zero);
+        Assert.That(space.TryRetire(), Is.True);
+    }
+
+    [Test]
+    public void FailedTableDestructionKeepsDataFramesForRetry()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator) { FailDestroy = true };
+        using var space = VirtualMemorySpace.Create(Start, End, P, P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, P), Is.True);
+        Assert.That(space.TryProtect(0x4000, P, RX), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.Throws<InvalidOperationException>(() => space.TryRetire());
+        Assert.That(space.IsSealed, Is.False);
+        Assert.That(space.Lifetime.IsReclaimed, Is.False);
+        Assert.That(allocator.Frames.All(f => !f.Disposed), Is.True);
+        root.FailDestroy = false;
+        Assert.That(space.TryRetire(), Is.True);
+        Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+    }
+
+    private sealed class Frame(ulong physical) : ProcessFrame
+    {
+        internal readonly byte[] Data = Enumerable.Repeat((byte)0xab, (int)P).ToArray();
+        internal bool Disposed;
+        internal override ulong PhysicalAddress => physical;
+        internal override Span<byte> Bytes => Data;
+        public override void Dispose()
+        {
+            Assert.That(Disposed, Is.False);
+            Data.AsSpan().Clear();
+            Disposed = true;
+        }
+    }
+
+    private sealed class Allocator : IProcessFrameAllocator
+    {
+        internal readonly List<Frame> Frames = new();
+        internal bool Fail;
+        public ProcessFrame? Allocate()
+        {
+            if (Fail)
+            {
+                return null;
+            }
+            var frame = new Frame((ulong)(Frames.Count + 1) * P);
+            Frames.Add(frame);
+            return frame;
+        }
+        internal Frame Find(ulong physical) => Frames.Single(f => f.PhysicalAddress == physical);
+    }
+
+    private sealed class Root(Allocator allocator) : IUnpublishedProcessPageTable
+    {
+        internal readonly Dictionary<ulong, ulong> Pages = new();
+        internal int FailUnmapAt;
+        internal bool FailDestroy;
+        private int _unmaps;
+        public bool TryMapPage(ulong address, ulong physical, UserPagePermissions permissions)
+        {
+            Assert.That(permissions, Is.EqualTo(RW));
+            Assert.That(allocator.Find(physical).Data, Is.All.EqualTo((byte)0));
+            Pages.Add(address, physical);
+            return true;
+        }
+        public bool TryProtectPage(ulong address, UserPagePermissions permissions) => Pages.ContainsKey(address);
+        public bool TryUnmapPage(ulong address)
+        {
+            Assert.That(allocator.Find(Pages[address]).Disposed, Is.False);
+            Pages.Remove(address);
+            return ++_unmaps != FailUnmapAt;
+        }
+        public void Destroy()
+        {
+            if (FailDestroy)
+            {
+                throw new InvalidOperationException("Injected destroy failure.");
+            }
+            foreach (ulong physical in Pages.Values)
+            {
+                Assert.That(allocator.Find(physical).Disposed, Is.False);
+            }
+            Pages.Clear();
+        }
+    }
+}
