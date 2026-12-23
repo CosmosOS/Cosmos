@@ -90,6 +90,9 @@ internal class Mutex : IDisposable
                         return;
                     }
                 }
+
+                // The holder may be one of the threads that are ready: it runs now.
+                SchedulerManager.YieldThread(currentThread.CpuId);
             }
         }
 

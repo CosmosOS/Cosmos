@@ -44,6 +44,14 @@ internal static partial class Interop
             O_NOFOLLOW = 0x0200,
         }
 
+        internal enum AccessMode
+        {
+            F_OK = 0,
+            X_OK = 1,
+            W_OK = 2,
+            R_OK = 4,
+        }
+
         internal enum SeekWhence
         {
             SEEK_SET = 0,

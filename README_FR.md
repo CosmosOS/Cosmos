@@ -1,4 +1,4 @@
-<!-- source_hash: 0b7fc587374d85f0272654836d48a1450f83505b -->
+<!-- source_hash: 628b5f315b34a61ed57f283d2dcc472ee22734dd -->
 <p align="center">
   <img src="https://user-images.githubusercontent.com/63316499/89792973-43587480-daf3-11ea-99d6-82f89dd2ffc3.png" width="25%" />
 </p>
@@ -26,6 +26,7 @@ Cosmos gen2 compilait l'IL C# en assembleur x86 au moyen d'**IL2CPU**, un transp
 
 - Compilation NativeAOT
 - x64 et ARM64
+- Noyaux en C# ou en [Visual Basic](https://cosmosos.github.io/fr/articles/user/visual-basic.html)
 - Protocole d'amorçage [Limine](https://github.com/Limine-Bootloader/Limine)
 - [Système de plugs de Cosmos](https://cosmosos.github.io/fr/articles/dev/plugs.html)
 - Prise en charge du runtime .NET
@@ -38,7 +39,7 @@ Cosmos gen2 compilait l'IL C# en assembleur x86 au moyen d'**IL2CPU**, un transp
 - Port série UART
 - [Sous-système graphique de Cosmos](https://cosmosos.github.io/fr/articles/user/graphics.html)
 - Saisie au [clavier](https://cosmosos.github.io/fr/articles/user/keyboard.html) et à la [souris](https://cosmosos.github.io/fr/articles/user/mouse.html)
-- [Pile réseau](https://cosmosos.github.io/fr/articles/user/network.html)
+- [Pile réseau](https://cosmosos.github.io/fr/articles/user/network.html), avec [HTTP et HTTPS](https://cosmosos.github.io/fr/articles/user/network.html#http-and-https), FTP et Telnet sous forme de paquets
 - Pilotes de stockage (AHCI/SATA, NVMe, virtio-blk, stockage de masse USB) avec partitionnement MBR, GPT et EBR
 - [Systèmes de fichiers FAT12/16/32, ext2 et ISO 9660](https://cosmosos.github.io/fr/articles/user/filesystem.html) sur un VFS de type Unix (montage, superblocs, inodes, montages en lecture seule)
 - Minuteur / horloge

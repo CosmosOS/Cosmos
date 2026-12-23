@@ -72,7 +72,7 @@ public class TcpPacketTest
             {
                 Assert.That(packet.Network.DataLength, Is.EqualTo(25));
                 Assert.That(packet.TcpDataLength, Is.EqualTo(5));
-                Assert.That(packet.TcpData, Is.EqualTo(Payload()));
+                Assert.That(packet.TcpData.ToArray(), Is.EqualTo(Payload()));
                 Assert.That(packet.GetFlags(), Is.EqualTo("PSH|ACK"));
                 Assert.That(packet.Checksum, Is.EqualTo(0xaae7));
                 Assert.That(packet.VerifyChecksum(), Is.True);
@@ -102,6 +102,30 @@ public class TcpPacketTest
             packet.RawData[^1] ^= 0x01;
 
             Assert.That(new TcpPacket(packet.RawData).VerifyChecksum(), Is.False);
+        }
+
+        [Test]
+        public void GivenAMaximumSegmentSize_TheSynCarriesItAsAnOption()
+        {
+            TcpPacket packet = new(s_localV4, s_peerV4, LocalPort, PeerPort,
+                1000, 0, (byte)TcpFlags.SYN, 8192, 1460);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(packet.Network.DataLength, Is.EqualTo(24));
+                Assert.That(packet.TcpHeaderLength, Is.EqualTo(24));
+                Assert.That(packet.TcpDataLength, Is.EqualTo(0));
+                // Data offset 6, in the upper nibble.
+                Assert.That(packet.RawData[34 + 12], Is.EqualTo(0x60));
+                Assert.That(packet.RawData.AsSpan(54, 4).ToArray(), Is.EqualTo(new byte[] { 2, 4, 0x05, 0xB4 }));
+                Assert.That(packet.GetFlags(), Is.EqualTo("SYN"));
+                Assert.That(packet.Checksum, Is.EqualTo(0x8678));
+                Assert.That(packet.VerifyChecksum(), Is.True);
+                Assert.That(packet.Options, Has.Count.EqualTo(1));
+                Assert.That(packet.Options![0].Kind, Is.EqualTo(2));
+                Assert.That(packet.Options[0].Length, Is.EqualTo(4));
+                Assert.That(packet.Options[0].Data, Is.EqualTo(new byte[] { 0x05, 0xB4 }));
+            });
         }
     }
 
@@ -135,7 +159,7 @@ public class TcpPacketTest
             Assert.Multiple(() =>
             {
                 Assert.That(packet.TcpDataLength, Is.EqualTo(5));
-                Assert.That(packet.TcpData, Is.EqualTo(Payload()));
+                Assert.That(packet.TcpData.ToArray(), Is.EqualTo(Payload()));
                 Assert.That(packet.Checksum, Is.EqualTo(0x4238));
                 Assert.That(packet.VerifyChecksum(), Is.True);
             });
@@ -196,6 +220,66 @@ public class TcpPacketTest
                 Assert.That(packet.GetFlags(), Is.EqualTo("SYN|ACK"));
                 Assert.That(packet.Checksum, Is.EqualTo(0x8a9b));
                 Assert.That(packet.VerifyChecksum(), Is.True);
+            });
+        }
+
+        // SYN from 10.0.2.2:5557 to 10.0.2.15:49152 with the options a Linux
+        // peer sends: MSS 1460, SACK permitted, timestamps, a NOP and window
+        // scale 7, in a 40 byte header.
+        private const string PeerSynFrame =
+            "52540012345652540012349908004500003c1234" +
+            "4000400610780a0002020a00020f15b5c0000000" +
+            "138800000000a002faf04bc00000020405b40402" +
+            "080a000000010000000001030307";
+
+        // A data segment behind two NOPs and a timestamp option (a 32 byte
+        // header), carrying COSMOS_TCP_PAYLOAD.
+        private const string TimestampedDataFrame =
+            "5254001234565254001234990800450000461234" +
+            "40004006106e0a0002020a00020f15b5c0000000" +
+            "1389000003e98018faf0bfa500000101080a0000" +
+            "000200000001434f534d4f535f5443505f504159" +
+            "4c4f4144";
+
+        [Test]
+        public void GivenAPeerSyn_ReadsEveryOptionOfItsHeader()
+        {
+            TcpPacket packet = new(Convert.FromHexString(PeerSynFrame));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(packet.TcpHeaderLength, Is.EqualTo(40));
+                Assert.That(packet.TcpDataLength, Is.EqualTo(0));
+                Assert.That(packet.Checksum, Is.EqualTo(0x4bc0));
+                Assert.That(packet.VerifyChecksum(), Is.True);
+                // The options used to be read over the payload's length,
+                // which is zero on a SYN, so none came back.
+                Assert.That(packet.Options!.Select(option => option.Kind), Is.EqualTo(new byte[] { 2, 4, 8, 3 }));
+                Assert.That(packet.Options![0].Data, Is.EqualTo(new byte[] { 0x05, 0xB4 }));
+                Assert.That(packet.Options![1].Data, Is.Null);
+                Assert.That(packet.Options![2].Length, Is.EqualTo(10));
+                Assert.That(packet.Options![3].Data, Is.EqualTo(new byte[] { 7 }));
+            });
+        }
+
+        [Test]
+        public void GivenOptionsAndAPayload_ReadsTheOptionsFromTheHeaderOnly()
+        {
+            TcpPacket packet = new(Convert.FromHexString(TimestampedDataFrame));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(packet.TcpHeaderLength, Is.EqualTo(32));
+                Assert.That(packet.TcpDataLength, Is.EqualTo(18));
+                Assert.That(packet.Checksum, Is.EqualTo(0xbfa5));
+                Assert.That(packet.VerifyChecksum(), Is.True);
+                // Read over the payload's length, the parser went on into the
+                // payload and took its bytes for options, running past the
+                // end of the frame.
+                Assert.That(packet.Options, Has.Count.EqualTo(1));
+                Assert.That(packet.Options![0].Kind, Is.EqualTo(8));
+                Assert.That(packet.Options[0].Data, Is.EqualTo(new byte[] { 0, 0, 0, 2, 0, 0, 0, 1 }));
+                Assert.That(Encoding.ASCII.GetString(packet.TcpData), Is.EqualTo("COSMOS_TCP_PAYLOAD"));
             });
         }
     }

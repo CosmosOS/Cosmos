@@ -1,5 +1,5 @@
 ---
-source_hash: 2cbf6ad4186d6d05f52343bb41f9eb69a7b3bdbe
+source_hash: 997a3087f0608fb7ff3d343641d21872c6a0c86f
 ---
 <a id="keyboard"></a>
 
@@ -193,7 +193,7 @@ KeyboardManager.SetLayout(new FRStandardLayout());
 
 `KeyboardManager.GetLayout()` 返回当前布局；自定义布局是一个派生自 `KeyboardLayout` 的类，它重写 `InitializeKeys()`，用 `KeyMapping` 项填充 `Keys` 列表。该方法只运行一次，即在扫描码第一次到达该布局时。
 
-扫描码是第 1 套扫描码中的按下码（make code），并去掉了扩展键的 `E0` 前缀，内置布局正是这样列出 Windows 键和导航键区的。唯一的例外是右 Alt，它去掉前缀后的代码与左 Alt 相同：驱动程序把它报告为 `0x60`，这是第 1 套中未使用的代码。布局把这个代码映射到 `Key.AltGr`，可以让该键成为它的第三层修饰键；映射到 `Key.RAlt`，则让它保持为普通的 Alt。两者都不映射的布局会失去这个键。按键的第三层是 `KeyMapping` 的 `ctrlAlt` 参数，`ctrlAltShift` 则是第四层：
+扫描码是第 1 套扫描码中的按下码（make code），并去掉了扩展键的 `E0` 前缀，内置布局正是这样列出 Windows 键和导航键区的。有两个键是例外，因为布局必须把它们各自与去掉前缀后代码相同的那个键区分开：右 Alt 与左 Alt，小键盘的除号键与主键区的斜杠键。驱动程序把它们分别报告为 `0x60` 和 `0x61`，这是第 1 套中未使用的两个代码。布局把 `0x60` 映射到 `Key.AltGr`，可以让右 Alt 成为它的第三层修饰键；映射到 `Key.RAlt`，则让它保持为普通的 Alt。两者都不映射的布局会失去这个键。按键的第三层是 `KeyMapping` 的 `ctrlAlt` 参数，`ctrlAltShift` 则是第四层：
 
 ```csharp
 /* Right Alt selects the third level on this layout */
@@ -201,6 +201,8 @@ Keys.Add(new KeyMapping(0x60, Key.AltGr));
 /* Q: q, Q, and @ under AltGr */
 Keys.Add(new KeyMapping(0x10, 'q', 'Q', 'q', 'Q', 'q', 'Q', '@', Key.Q));
 ```
+
+自定义布局不需要为小键盘的除号键提供映射项。即使它没有为 `0x61` 列出任何内容，也会得到 `Key.NumDivide`，且 `KeyChar` 为 `'/'`，因为这个键在所有布局上输入的都是斜杠；在该键拥有自己的代码之前编写的布局因此仍然保有它。为 `0x61` 提供的映射项与其他项的读取方式相同：Num Lock 关闭时使用 `Key`，开启时使用 `NumLockKey`。
 
 <a id="current-limitations"></a>
 
@@ -214,7 +216,7 @@ Keys.Add(new KeyMapping(0x10, 'q', 'Q', 'q', 'Q', 'q', 'Q', '@', Key.Q));
 
 ## 工作原理
 
-在 x64 上，PS/2 键盘的每次按键都会触发 IRQ 1；8042 驱动程序的中断处理程序从控制器的数据端口读取字节，并把它交给键盘端口的 `Ps2Access`，后者的中断源会唤醒键盘驱动程序的处理程序：该处理程序把 0xE0 前缀和释放位合并为第 1 套扫描码（右 Alt 为 0x60），并通过键盘接收器报告给管理器的消费者。virtio 键盘则是在其队列上投递一条事件记录：队列的中断（PCI 上为 MSI-X 消息，MMIO 上为插槽的 GIC 中断线）会在驱动工具包的工作线程上调度驱动程序的排空操作，如果无法路由任何中断，排空操作就每 20 ms 运行一次；排空操作把 Linux 键码转换为同样的第 1 套扫描码，并通过键盘接收器报告给管理器的消费者，后者像 PS/2 键盘的消费者一样为 `KeyboardManager` 提供输入。USB 键盘的 8 字节引导协议报告到达其中断 IN 管道，由主机控制器驱动程序的中断投递（xHCI 上为 MSI-X 消息，EHCI 和 OHCI 上为该功能的传统中断线），在无法路由任何中断时则由其 20 ms 轮询投递；`UsbKeyboardDriver` 的处理程序把每份报告与上一份进行比较，得出同样的第 1 套扫描码，并通过同一个接收器报告；锁定键则通过 `SetLeds` 点亮它的指示灯，即在工具包工作线程上执行一次 SET_REPORT 控制传输。锁定键同样会通过 `SetLeds`（0xED 加指示灯字节）在工具包工作线程上点亮 PS/2 键盘的指示灯。管理器把锁定键和修饰键交给状态属性，其余按键则通过当前布局转换为 `KeyEvent`，放入按键缓冲区。`ReadKey()` 会让 CPU 暂停（halt），直到中断投递下一个事件；`TryReadKey()` 只是从队列中取出。`Console.ReadLine` 和 `Console.ReadKey` 是建立在同一队列之上的 plug，因此控制台输入和原始按键事件永远不会冲突。
+在 x64 上，PS/2 键盘的每次按键都会触发 IRQ 1；8042 驱动程序的中断处理程序从控制器的数据端口读取字节，并把它交给键盘端口的 `Ps2Access`，后者的中断源会唤醒键盘驱动程序的处理程序：该处理程序把 0xE0 前缀和释放位合并为第 1 套扫描码（右 Alt 为 0x60，小键盘的除号键为 0x61），并通过键盘接收器报告给管理器的消费者。virtio 键盘则是在其队列上投递一条事件记录：队列的中断（PCI 上为 MSI-X 消息，MMIO 上为插槽的 GIC 中断线）会在驱动工具包的工作线程上调度驱动程序的排空操作，如果无法路由任何中断，排空操作就每 20 ms 运行一次；排空操作把 Linux 键码转换为同样的第 1 套扫描码，并通过键盘接收器报告给管理器的消费者，后者像 PS/2 键盘的消费者一样为 `KeyboardManager` 提供输入。USB 键盘的 8 字节引导协议报告到达其中断 IN 管道，由主机控制器驱动程序的中断投递（xHCI 上为 MSI-X 消息，EHCI 和 OHCI 上为该功能的传统中断线），在无法路由任何中断时则由其 20 ms 轮询投递；`UsbKeyboardDriver` 的处理程序把每份报告与上一份进行比较，得出同样的第 1 套扫描码，并通过同一个接收器报告；锁定键则通过 `SetLeds` 点亮它的指示灯，即在工具包工作线程上执行一次 SET_REPORT 控制传输。锁定键同样会通过 `SetLeds`（0xED 加指示灯字节）在工具包工作线程上点亮 PS/2 键盘的指示灯。管理器把锁定键和修饰键交给状态属性，其余按键则通过当前布局转换为 `KeyEvent`，放入按键缓冲区。`ReadKey()` 会让 CPU 暂停（halt），直到中断投递下一个事件；`TryReadKey()` 只是从队列中取出。`Console.ReadLine` 和 `Console.ReadKey` 是建立在同一队列之上的 plug，因此控制台输入和原始按键事件永远不会冲突。
 
 ```
 Console.ReadLine / Console.ReadKey        (plugs, Cosmos.Kernel.Plugs)

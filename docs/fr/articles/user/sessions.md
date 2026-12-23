@@ -1,11 +1,11 @@
 ---
-source_hash: 5fa39ad645c5d9a09f04707b4b2c70ec39ff2796
+source_hash: 75d95fc006606706bbb80b038f515fecc80ea008
 ---
 <a id="console-sessions-and-telnet"></a>
 
 # Sessions de console et Telnet
 
-Dans cet article, nous verrons les sessions de console sur Cosmos Gen3 : exécuter plusieurs shells côte à côte sur l'écran local, passer de l'un à l'autre comme Linux passe d'un tty à l'autre, et servir un shell à des terminaux distants par Telnet.
+Dans cet article, nous verrons les sessions de console sur Cosmos Gen3 : exécuter plusieurs shells côte à côte sur l'écran local, passer de l'un à l'autre comme Linux passe d'un tty à l'autre, colorer leur texte au-delà des seize couleurs de console, et servir un shell à des terminaux distants par Telnet.
 
 Une session de console est une console à laquelle `System.Console` peut être liée : un écran, et les touches qui y sont tapées. `Console` suit le thread appelant. Un thread démarré sur une session lit les touches de cette session et écrit sur son écran, si bien que le même code `Console.ReadLine()` et `Console.WriteLine()` s'exécute sans modification sur chaque session, locale ou distante.
 
@@ -75,6 +75,36 @@ Dès qu'une deuxième session existe, le clavier est aiguillé : chaque touche v
 
 Quand QEMU s'exécute dans une fenêtre, le bureau de l'hôte peut intercepter Alt avec une touche de fonction avant que l'invité ne la voie ; Alt+F4 en particulier peut fermer la fenêtre. Alt avec les flèches, ou `SessionManager.Switch` depuis une commande du shell, évitent ce problème.
 
+<a id="console-colours"></a>
+
+## Couleurs de la console
+
+Une session dessine son texte sur le canvas de l'écran, pas en mode texte VGA : ses couleurs ne se limitent donc pas aux seize de `ConsoleColor`. `Console.ForegroundColor`, `Console.BackgroundColor` et `Console.ResetColor()` fonctionnent comme partout ailleurs en .NET, et la classe `ConsoleExtensions` de `Cosmos.Kernel.System` ajoute à `Console` quatre membres qui prennent et renvoient un `System.Drawing.Color` :
+
+```csharp
+using System.Drawing;
+using Cosmos.Kernel.System;
+
+Console.SetBackgroundColor(Color.FromArgb(18, 18, 18));
+Console.SetForegroundColor(Color.FromArgb(212, 212, 212));
+Console.Clear();   // fills the screen with the background
+Console.WriteLine("Charcoal and soft white");
+
+Console.SetForegroundColor(Color.Orange);
+Console.WriteLine("A colour ConsoleColor does not have");
+
+Color text = Console.GetForegroundColor();
+Console.ResetColor();   // white on black again
+```
+
+Ces quatre membres sont des membres d'extension : il leur faut `using Cosmos.Kernel.System;` lui-même, car l'alias `using Sys = Cosmos.Kernel.System;` qu'un nouveau noyau contient au départ ne les rend pas visibles.
+
+Après un tel appel, `Console.ForegroundColor` et `Console.BackgroundColor` lisent toujours l'une des seize couleurs, la plus proche. Le code qui sauvegarde une couleur puis la remet continue donc de fonctionner, et rétablit cette couleur la plus proche plutôt que la couleur exacte. Affecter à l'une de ces deux propriétés une valeur hors des seize lève `ArgumentException`, comme en .NET.
+
+`GetForegroundColor()` et `GetBackgroundColor()` renvoient la couleur par valeur. Comparez-la avec `ToArgb()`, car une couleur nommée comme `Color.Orange` n'est égale qu'à elle-même : `Console.GetForegroundColor() == Color.Orange` est faux après l'appel ci-dessus. L'alpha d'une couleur de texte compte aussi : `Color.FromArgb(67, 37, 21)` est opaque, alors que `Color.FromArgb(0x432515)` a un alpha de 0 et le texte de cette couleur n'est pas dessiné.
+
+Les couleurs appartiennent à la session, comme le reste de `Console` : un thread change les couleurs de sa propre session et laisse celles des autres telles quelles.
+
 <a id="serving-a-shell-over-telnet"></a>
 
 ## Servir un shell par Telnet
@@ -111,7 +141,7 @@ Le serveur négocie de la manière qu'attend un terminal :
 
 - Il renvoie en écho ce qui est tapé et supprime le go-ahead, ce qui place le client en mode caractère par caractère, si bien que l'éditeur de ligne fonctionne à distance : flèches, Début et Fin, Retour arrière et Suppr.
 - Il demande la taille de la fenêtre (NAWS), si bien que `Console.WindowWidth` et `WindowHeight` de la session sont ceux du client, et suivent ses changements quand la fenêtre est redimensionnée.
-- La sortie est envoyée sous forme de séquences VT100 : les couleurs, les déplacements du curseur et `Console.Clear()` s'affichent sur le client comme sur l'écran.
+- La sortie est envoyée sous forme de séquences VT100 : les couleurs, les déplacements du curseur et `Console.Clear()` s'affichent sur le client comme sur l'écran. Une couleur hors des seize couleurs de console fait exception : le client affiche la plus proche des seize.
 
 Avec le réseau utilisateur de QEMU, redirigez un port de l'hôte vers le port 23 de l'invité, puis connectez-vous depuis l'hôte :
 
@@ -131,7 +161,6 @@ Avec QEMU lancé directement, la redirection est une option de la carte réseau 
 
 - Il n'y a pas d'authentification : un client Telnet obtient un shell dès qu'il se connecte.
 - Il n'y a pas encore de SSH. Telnet est un premier transport au-dessus des mêmes sessions ; SSH demande un échange de clés, un algorithme de chiffrement et une source d'aléa dont le noyau ne dispose pas.
-- La pile TCP ne retransmet pas. Sur le réseau utilisateur de QEMU rien ne se perd, mais sur un vrai réseau un segment perdu bloque la session.
 - L'écran d'une session vit sur le canvas de l'écran, si bien qu'un noyau sans écran n'a aucune session, distantes comprises.
 - Ctrl+C parvient à la session comme une simple touche ; rien n'interrompt une commande en cours.
 
@@ -143,7 +172,7 @@ Un serveur pour un autre type de terminal distant est une classe dérivée de `C
 
 - Le constructeur `ConsoleSession(int cols, int rows)` donne à la session son écran, masqué jusqu'à ce qu'il soit affiché. Redéfinissez `Name`, le nom sous lequel elle est listée, et `IsRemote`, qui doit valoir true.
 - `EnqueueInput(KeyEvent)` met en file une touche envoyée par le terminal et réveille le lecteur de la session ; elle peut être appelée depuis n'importe quel thread. `Resize(cols, rows)` suit la fenêtre du terminal.
-- Les hooks `On` signalent chaque changement à envoyer au terminal : `OnWritten` pour chaque caractère, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged`, avec `CursorLeft`, `CursorTop`, `ExplicitForeground` et `ExplicitBackground` pour en lire l'état. Ils s'exécutent au sein du changement, interruptions masquées : enregistrez ce qui a changé et retournez, sans bloquer ni faire d'E/S. `OnFlush` et `OnClosed` s'exécutent sans masquage.
+- Les hooks `On` signalent chaque changement à envoyer au terminal : `OnWritten` pour chaque caractère, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged`, avec `CursorLeft`, `CursorTop`, `ExplicitForeground` et `ExplicitBackground` pour en lire l'état. Ces deux couleurs font toujours partie des seize couleurs de console, les plus proches quand un programme a choisi une couleur hors de celles-ci, et peuvent donc indexer une table de seize codes de terminal ; `ExplicitForegroundColor` et `ExplicitBackgroundColor` contiennent les couleurs exactes, pour un terminal capable de les afficher. Les hooks s'exécutent au sein du changement, interruptions masquées : enregistrez ce qui a changé et retournez, sans bloquer ni faire d'E/S. `OnFlush` et `OnClosed` s'exécutent sans masquage.
 - `SessionManager.TryRegister(session)` inscrit la session dans la liste, puis `SessionManager.Start(session, body)` exécute un thread dessus.
 
 Les sockets du noyau ne peuvent pas être utilisés sans risque par deux threads à la fois, si bien que le serveur Telnet lit et écrit toutes ses connexions sur un seul thread qui lui est propre : ses hooks ajoutent leurs données à un tampon que ce thread envoie.
@@ -168,10 +197,12 @@ Le lecteur d'une session se bloque sur un `InterruptEvent` qui est signalé quan
 | Lister les sessions ouvertes | `SessionManager.GetSessions()` |
 | Trouver la session à l'écran | `SessionManager.Active` |
 | Afficher une session à l'écran | `SessionManager.Switch(id)` |
+| Choisir une couleur de console hors des seize | `Console.SetForegroundColor(color)`, `Console.SetBackgroundColor(color)` |
+| Lire les couleurs exactes de la console | `Console.GetForegroundColor()`, `Console.GetBackgroundColor()` |
 | Servir un shell par Telnet | `new TelnetServer(shell)`, `server.Start()`, `server.Stop()` |
 | Écrire une classe de session pour un terminal distant | `ConsoleSession(cols, rows)`, `Name`, `IsRemote` |
 | Mettre en file une touche envoyée par le terminal | `EnqueueInput(key)` |
 | Suivre la taille de la fenêtre du terminal | `Resize(cols, rows)` |
 | Repérer les changements à envoyer au terminal | `OnWritten`, `OnCleared`, `OnCursorMoved`, `OnCursorVisibilityChanged`, `OnColorsChanged` |
-| Lire la position du curseur et les couleurs | `CursorLeft`, `CursorTop`, `ExplicitForeground`, `ExplicitBackground` |
+| Lire la position du curseur et les couleurs | `CursorLeft`, `CursorTop`, `ExplicitForeground`, `ExplicitBackground`, `ExplicitForegroundColor`, `ExplicitBackgroundColor` |
 | Inscrire une session distante dans la liste et démarrer son thread | `SessionManager.TryRegister(session)`, `SessionManager.Start(session, body)` |

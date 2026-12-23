@@ -271,6 +271,24 @@ public class KernelConsole
     }
 
     /// <summary>
+    /// Gets and sets the background color as <see cref="Color"/>.
+    /// </summary>
+    internal Color BackgroundColor
+    {
+        get => Color.FromArgb((int)_backgroundColor);
+        set => _backgroundColor = (uint)value.ToArgb();
+    }
+
+    /// <summary>
+    /// Gets and sets the foreground color as <see cref="Color"/>.
+    /// </summary>
+    internal Color ForegroundColor
+    {
+        get => Color.FromArgb((int)_foregroundColor);
+        set => _foregroundColor = (uint)value.ToArgb();
+    }
+
+    /// <summary>
     /// Creates a new KernelConsole on the given canvas.
     /// </summary>
     /// <param name="canvas">The canvas to render to.</param>
@@ -494,6 +512,31 @@ public class KernelConsole
     }
 
     /// <summary>
+    /// Finds the console color nearest to a color, by distance in RGB: the
+    /// color itself when the palette holds it. Alpha is not compared.
+    /// </summary>
+    internal static ConsoleColor NearestConsoleColor(Color color)
+    {
+        int nearest = 0;
+        int nearestDistance = int.MaxValue;
+        for (int i = 0; i < s_palette.Length; i++)
+        {
+            uint entry = s_palette[i];
+            int red = (int)((entry >> 16) & 0xFF) - color.R;
+            int green = (int)((entry >> 8) & 0xFF) - color.G;
+            int blue = (int)(entry & 0xFF) - color.B;
+            int distance = (red * red) + (green * green) + (blue * blue);
+            if (distance < nearestDistance)
+            {
+                nearest = i;
+                nearestDistance = distance;
+            }
+        }
+
+        return (ConsoleColor)nearest;
+    }
+
+    /// <summary>
     /// Gets the cell index for a given row and column.
     /// </summary>
     private int GetIndex(int row, int col)
@@ -696,7 +739,9 @@ public class KernelConsole
             _lock.Acquire();
             try
             {
+                EraseCursor();
                 WriteInternal(c);
+                DrawCursor();
             }
             finally
             {
@@ -761,21 +806,7 @@ public class KernelConsole
     /// </summary>
     internal void Write(string text)
     {
-        using (InternalCpu.DisableInterruptsScope())
-        {
-            _lock.Acquire();
-            try
-            {
-                foreach (char c in text)
-                {
-                    WriteInternal(c);
-                }
-            }
-            finally
-            {
-                _lock.Release();
-            }
-        }
+        Write(text.AsSpan());
     }
 
     /// <summary>
@@ -785,19 +816,28 @@ public class KernelConsole
     /// <param name="buffer">The characters to write.</param>
     internal void Write(ReadOnlySpan<char> buffer)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        const int ChunkSize = 256;
+        for (int i = 0; i < buffer.Length; i += ChunkSize)
         {
-            _lock.Acquire();
-            try
+            int count = Math.Min(ChunkSize, buffer.Length - i);
+            ReadOnlySpan<char> chunk = buffer.Slice(i, count);
+            using (InternalCpu.DisableInterruptsScope())
             {
-                foreach (char c in buffer)
+                _lock.Acquire();
+                try
                 {
-                    WriteInternal(c);
+                    EraseCursor();
+                    foreach (char c in chunk)
+                    {
+                        WriteInternal(c);
+                    }
+
+                    DrawCursor();
                 }
-            }
-            finally
-            {
-                _lock.Release();
+                finally
+                {
+                    _lock.Release();
+                }
             }
         }
     }
@@ -899,26 +939,42 @@ public class KernelConsole
     /// </summary>
     private void Scroll()
     {
-        // Shift all rows up by one
-        for (int row = 0; row < Rows - 1; row++)
+        Array.Copy(_cells, Cols, _cells, 0, (Rows - 1) * Cols);
+        Array.Fill(_cells, Cell.Empty(_foregroundColor, _backgroundColor), (Rows - 1) * Cols, Cols);
+
+        if (!_visible)
         {
-            for (int col = 0; col < Cols; col++)
+            return;
+        }
+
+        EraseCursor();
+
+        int visibleCols = Math.Min(Cols, Canvas.Width / _charWidth);
+        int visibleRows = Math.Min(Rows, Canvas.Height / _charHeight);
+        if (visibleCols <= 0 || visibleRows <= 0)
+        {
+            return;
+        }
+
+        int width = visibleCols * _charWidth;
+        int copyHeight = (visibleRows - 1) * _charHeight;
+
+        if (copyHeight > 0)
+        {
+            Canvas.CopyPixels(0, _charHeight, 0, 0, width, copyHeight);
+        }
+
+        if (visibleRows == Rows)
+        {
+            Canvas.DrawFilledRectangle(Color.FromArgb((int)_backgroundColor), 0, copyHeight, width, _charHeight);
+        }
+        else
+        {
+            for (int col = 0; col < visibleCols; col++)
             {
-                int currentIndex = GetIndex(row, col);
-                int nextIndex = GetIndex(row + 1, col);
-                _cells[currentIndex] = _cells[nextIndex];
+                DrawCharAt(col, visibleRows - 1);
             }
         }
-
-        // Clear the last row
-        for (int col = 0; col < Cols; col++)
-        {
-            int index = GetIndex(Rows - 1, col);
-            _cells[index] = Cell.Empty(_foregroundColor, _backgroundColor);
-        }
-
-        // Redraw the entire screen (lock already held)
-        RedrawInternal();
     }
 
     /// <summary>
