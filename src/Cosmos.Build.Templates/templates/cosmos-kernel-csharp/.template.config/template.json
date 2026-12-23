@@ -22,6 +22,12 @@
       ],
       "replaces": "net11.0",
       "defaultValue": "net11.0"
+    },
+    "Blank": {
+      "type": "parameter",
+      "description": "Create the kernel with empty methods instead of the sample shell.",
+      "datatype": "bool",
+      "defaultValue": "false"
     }
   },
   "postActions": [

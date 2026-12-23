@@ -24,6 +24,11 @@ public class NewSettings : CommandSettings
     [Description("The .NET the kernel targets (net11.0, net10.0); the template's own, net11.0, when omitted")]
     public string? Framework { get; set; }
 
+    [CommandOption("-t|--template")]
+    [Description("What the kernel starts with (shell: a small command prompt, blank: empty methods)")]
+    [DefaultValue("shell")]
+    public string Template { get; set; } = "shell";
+
     public override ValidationResult Validate()
     {
         if (NewCommand.TemplateFor(Language) is null)
@@ -34,6 +39,11 @@ public class NewSettings : CommandSettings
         if (Framework is not null && !NewCommand.s_frameworks.Contains(Framework))
         {
             return ValidationResult.Error($"Unknown framework '{Framework}': use {string.Join(" or ", NewCommand.s_frameworks)}.");
+        }
+
+        if (!NewCommand.s_templates.Contains(Template))
+        {
+            return ValidationResult.Error($"Unknown template '{Template}': use {string.Join(" or ", NewCommand.s_templates)}.");
         }
 
         return ValidationResult.Success();
@@ -57,6 +67,9 @@ public class NewCommand : AsyncCommand<NewSettings>
     /// <summary>The target frameworks the kernel templates take, as their <c>--framework</c> names them.</summary>
     internal static readonly string[] s_frameworks = ["net11.0", "net10.0"];
 
+    /// <summary>The starting points <c>-t</c> takes: the sample shell, or a kernel whose methods are empty.</summary>
+    internal static readonly string[] s_templates = ["shell", "blank"];
+
     /// <summary>
     /// The <c>dotnet new</c> template that creates a kernel in
     /// <paramref name="language"/>, or null for a language Cosmos has no
@@ -76,11 +89,12 @@ public class NewCommand : AsyncCommand<NewSettings>
     /// <summary>
     /// The <c>dotnet new</c> that creates the kernel <paramref name="name"/>
     /// from <paramref name="template"/> in <paramref name="outputDir"/>, for
-    /// <paramref name="framework"/> when one is given. The arguments reach the
-    /// process as a list, not as one joined string, so a path that holds a
-    /// space stays one argument.
+    /// <paramref name="framework"/> when one is given, and with empty methods
+    /// when <paramref name="blank"/> is set. The arguments reach the process as
+    /// a list, not as one joined string, so a path that holds a space stays one
+    /// argument.
     /// </summary>
-    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir, string? framework = null)
+    internal static ProcessStartInfo CreateStartInfo(string template, string name, string outputDir, string? framework = null, bool blank = false)
     {
         List<string> args =
         [
@@ -96,6 +110,11 @@ public class NewCommand : AsyncCommand<NewSettings>
         {
             args.Add("--framework");
             args.Add(framework);
+        }
+
+        if (blank)
+        {
+            args.Add("--blank");
         }
 
         return new ProcessStartInfo("dotnet", args)
@@ -120,13 +139,14 @@ public class NewCommand : AsyncCommand<NewSettings>
         {
             AnsiConsole.MarkupLine($"  Framework: [blue]{settings.Framework}[/]");
         }
+        AnsiConsole.MarkupLine($"  Template: [blue]{settings.Template}[/]");
         // AnsiConsole.MarkupLine($"  Architecture: [blue]{settings.Arch}[/]");
         // AnsiConsole.MarkupLine($"  Graphics: [blue]{(settings.Graphics ? "Yes" : "No")}[/]");
         AnsiConsole.WriteLine("  " + new string('-', 50));
         AnsiConsole.WriteLine();
 
         string outputDir = settings.Output ?? Path.Combine(Directory.GetCurrentDirectory(), settings.Name);
-        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir, settings.Framework);
+        ProcessStartInfo psi = CreateStartInfo(template, settings.Name, outputDir, settings.Framework, settings.Template == "blank");
 
         AnsiConsole.MarkupLine($"  [dim]Running: dotnet {string.Join(" ", psi.ArgumentList)}[/]");
         AnsiConsole.WriteLine();

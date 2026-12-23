@@ -74,6 +74,48 @@ public class NewCommandTests
     }
 
     [Fact]
+    public void Validate_DefaultsToTheShell()
+    {
+        NewSettings settings = new NewSettings { Name = "MyKernel" };
+
+        Assert.True(settings.Validate().Successful);
+        Assert.Equal("shell", settings.Template);
+    }
+
+    [Theory]
+    [InlineData("shell")]
+    [InlineData("blank")]
+    public void Validate_AcceptsTheKnownTemplates(string template)
+    {
+        NewSettings settings = new NewSettings { Name = "MyKernel", Template = template };
+
+        Assert.True(settings.Validate().Successful);
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("BLANK")]
+    [InlineData("")]
+    public void Validate_RejectsAnotherTemplate(string template)
+    {
+        NewSettings settings = new NewSettings { Name = "MyKernel", Template = template };
+
+        Assert.False(settings.Validate().Successful);
+    }
+
+    [Theory]
+    [InlineData("cosmos-kernel-csharp")]
+    [InlineData("cosmos-kernel-vb")]
+    public void CreateStartInfo_Blank_GoesToTheTemplate(string template)
+    {
+        string[] expected = ["new", template, "-n", "MyKernel", "-o", "MyKernel", "--blank"];
+
+        ProcessStartInfo startInfo = NewCommand.CreateStartInfo(template, "MyKernel", "MyKernel", blank: true);
+
+        Assert.Equal(expected, startInfo.ArgumentList);
+    }
+
+    [Fact]
     public void CreateStartInfo_OutputWithASpace_StaysOneArgument()
     {
         string outputDir = Path.Combine("Better Project", "MyKernel");
