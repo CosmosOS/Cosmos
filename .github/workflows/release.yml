@@ -34,7 +34,7 @@ on:
       - 'v*'
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
   # ── Build all NuGet packages ─────────────────────────────────────────────────
@@ -241,9 +241,10 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      # Same pinned version as build-docs.yml.
       - name: Install DocFX
         run: |
-          dotnet tool update -g docfx
+          dotnet tool update -g docfx --version 2.81.0
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       # Same restore scope as build-docs.yml: Cosmos.Kernel transitively
@@ -251,10 +252,46 @@ jobs:
       - name: Restore docs projects
         run: dotnet restore src/Cosmos.Kernel/Cosmos.Kernel.csproj
 
+      # The translated sites build after the English one, whose metadata pass
+      # writes the API pages they reuse. A backfilled tag older than the
+      # translations has no docs/<lang>/docfx.json, and is published in English
+      # only.
       - name: Build Docs
         run: |
           cd docs
           docfx docfx.json
+          for config in */docfx.json; do
+            if [[ -f "$config" ]]; then
+              docfx "$config"
+            fi
+          done
+
+      # The audio version, as build-docs.yml makes it: the store is the audio/
+      # folder already on the Pages site, which the dev site and every frozen
+      # version share (a file is named after a hash of the text it reads), so
+      # a release usually synthesizes nothing. A backfilled tag older than
+      # the script is published without audio.
+      - name: Fetch the published audio
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        run: |
+          pages="$RUNNER_TEMP/pages"
+          if git clone --quiet --depth 1 --filter=blob:none --sparse \
+               --branch "${{ steps.target.outputs.pages_branch }}" \
+               "https://github.com/${{ steps.target.outputs.pages_repository }}.git" "$pages"; then
+            git -C "$pages" sparse-checkout set audio
+          fi
+          mkdir -p "$pages/audio"
+          echo "$(find "$pages/audio" -name '*.mp3' | wc -l) audio file(s) published"
+
+      - name: Install edge-tts
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        run: pipx install edge-tts
+
+      - name: Narrate the user guides
+        if: hashFiles('.github/scripts/docs-audio.py') != ''
+        continue-on-error: true
+        timeout-minutes: 90
+        run: python3 .github/scripts/docs-audio.py build --strict --store "$RUNNER_TEMP/pages/audio"
 
       # versions.json lists the frozen releases already on gh-pages plus this
       # one, newest first. The dropdown adds the dev entry (site root) itself.
@@ -288,18 +325,26 @@ jobs:
 
       # Everything this release changes on the Pages site, assembled into one
       # tree: the frozen vX.Y.Z copy, the latest/ alias when this really is the
-      # newest release, and versions.json. It ships in a single deploy because
+      # newest release, versions.json, and the audio files at the root, in the
+      # audio/ folder every version reads (docs/templates/custom/public/main.js)
+      # instead of a copy per version. It ships in a single deploy because
       # peaceiris/actions-gh-pages starts an ssh-agent on a fixed socket path,
       # so a second deploy_key step in the same job dies on the socket the
       # first one left behind.
       - name: Assemble Pages payload
         run: |
           version="${{ steps.version.outputs.version }}"
+          if [[ -d docs/_site/audio ]]; then
+            mv docs/_site/audio /tmp/pages-out-audio
+          fi
           mkdir -p "/tmp/pages-out/$version"
           cp -r docs/_site/. "/tmp/pages-out/$version/"
           if [[ "${{ steps.version.outputs.is_latest }}" == "true" ]]; then
             mkdir -p /tmp/pages-out/latest
             cp -r docs/_site/. /tmp/pages-out/latest/
+          fi
+          if [[ -d /tmp/pages-out-audio ]]; then
+            mv /tmp/pages-out-audio /tmp/pages-out/audio
           fi
           cp /tmp/pages-root/versions.json /tmp/pages-out/versions.json
           find /tmp/pages-out -maxdepth 1 -mindepth 1 -printf '%f\n' | sort
@@ -328,10 +373,16 @@ jobs:
           keep_files: true
 
   # ── Windows Installer ────────────────────────────────────────────────────────
+  # One installer per architecture of the machines it is for. Both are built on
+  # the x64 runner: the tools are downloaded, not compiled, and Inno Setup
+  # writes an installer for either architecture.
   build-installer-windows:
-    name: Windows Installer
+    name: Windows Installer (${{ matrix.arch }})
     needs: build-packages
     runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [ x64, arm64 ]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -352,7 +403,7 @@ jobs:
         shell: pwsh
 
       - name: Build installer via cosmos install
-        run: cosmos install --auto --setup setup/bundle
+        run: cosmos install --auto --setup setup/bundle --arch ${{ matrix.arch }}
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -360,8 +411,11 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: installer-windows
+          name: installer-windows-${{ matrix.arch }}
           path: setup/output/CosmosSetup-*.exe
+          # cosmos install reports a failed download or a failed compile and
+          # still exits 0: without this, a release would go out one installer short
+          if-no-files-found: error
           retention-days: 30
 
   # ── Create GitHub Release ────────────────────────────────────────────────────
@@ -489,14 +543,15 @@ jobs:
 
             | Platform | File | Notes |
             |----------|------|-------|
-            | Windows | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows.exe` | Requires .NET 10 SDK, run installer |
-            | Linux / macOS | `dotnet tool install -g Cosmos.Tools && cosmos install` | Requires .NET 10 SDK |
+            | Windows | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows.exe` | Requires the .NET 10 or 11 SDK, run installer |
+            | Windows on ARM | `CosmosSetup-${{ needs.build-packages.outputs.version }}-windows-arm64.exe` | Requires the .NET 10 or 11 SDK and Windows 11, run installer |
+            | Linux / macOS | `dotnet tool install -g Cosmos.Tools && cosmos install` | Requires the .NET 10 or 11 SDK |
 
             Already installed? Run `cosmos update` to move to this release, or `dotnet tool update -g Cosmos.Tools && cosmos install` if your CLI predates the update command.
 
             ### Prerequisites
 
-            - [.NET 10 SDK](https://dot.net/download)
+            - [.NET 10 or 11 SDK](https://dot.net/download)
 
             ### Quick Start
 
@@ -512,4 +567,4 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            installers/installer-windows/*
+            installers/installer-windows-*/*

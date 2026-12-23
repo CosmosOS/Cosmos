@@ -24,7 +24,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 97;
+    private const int ExpectedTestCount = 99;
 
     /// <summary>Size of one per-CPU block, as <c>PerCpuBlock</c> lays it out and the native stubs assume.</summary>
     private const int PerCpuBlockNativeSize = 128;
@@ -113,6 +113,8 @@ public class Kernel : Sys.Kernel
     private const int PingPongRounds = 20;
     /// <summary>Scheduler ticks one side of the ping-pong waits for its turn before it calls the exchange stalled.</summary>
     private const uint PingPongTurnTicks = 100;
+    /// <summary>Calls to Thread.Yield the main thread makes beside a spinning worker.</summary>
+    private const int YieldProbes = 20;
 
     /// <summary>Polling interval (ms) while waiting on scheduler-test flags (worker holding, parked, woke, ...).</summary>
     private const int FlagPollIntervalMs = 50;
@@ -265,11 +267,13 @@ public class Kernel : Sys.Kernel
         TR.Run("Thread_GetCurrentProcessorId_IsBootCpu", TestThreadGetCurrentProcessorIdIsBootCpu);
         TR.Run("Mutex_IdleThreadContention_KeepsTicketAccounting", TestMutexIdleThreadContention);
         TR.Run("ConditionVariable_IdleThreadWait_KeepsTicketAccounting", TestConditionVariableIdleThreadWait);
+        TR.Run("ConditionVariable_IdleThreadJoin_LendsTheCpu", TestIdleThreadJoinLendsTheCpu);
         TR.Run("InterruptEvent_TwoWaiters_BothWake", TestInterruptEventTwoWaiters);
         TR.Run("Mutex_ThreeContenders_AllAcquire", TestMutexThreeContenders);
         TR.Run("Mutex_ReleaseHandsOffToParkedWaiter", TestMutexReleaseHandsOff);
         TR.Run("Thread_Yield_PingPong_BothWaitersFinish", TestThreadYieldPingPong);
         TR.Run("Thread_Yield_InterruptsMasked_ReturnsFalse", TestThreadYieldInterruptsMasked);
+        TR.Run("Thread_Yield_RunsAReadyThreadAtOnce", TestThreadYieldRunsAReadyThreadAtOnce);
 
         // ThreadPool / Task / async-await tests (validate fix for #245, #246)
         TR.Run("ThreadPool_QueueUserWorkItem_ExecutesCallback", TestThreadPoolQueueUserWorkItem);
@@ -863,6 +867,49 @@ public class Kernel : Sys.Kernel
         Assert.True(passAfterJoin > passBefore, "GlobalPass must keep advancing across idle-thread waits");
     }
 
+    // ===== An idle-thread wait lends the CPU =====
+    // The main thread is the scheduler's idle thread, which a wait never parks:
+    // it stays on the run queue, and each turn the policy gave it was spent
+    // halting until the next tick, out of the time of the thread it waited
+    // for. A worker the main thread joined got about half the CPU; a PegasiOS
+    // page that loads on a thread of its own took 65 s instead of 46. The
+    // worker spins as long as the main thread did alone, and must count
+    // nearly as many turns of its loop.
+    private const int LendWindowMs = 400;
+    private static long s_lendSpins;
+
+    private static void TestIdleThreadJoinLendsTheCpu()
+    {
+        long alone = SpinFor(LendWindowMs);
+
+        SysThread worker = new(static () => s_lendSpins = SpinFor(LendWindowMs));
+        worker.Start();
+        worker.Join();
+        long beside = s_lendSpins;
+
+        Serial.WriteString("[IdleLend] spins alone=");
+        Serial.WriteNumber(alone);
+        Serial.WriteString(" while joined=");
+        Serial.WriteNumber(beside);
+        Serial.WriteString("\n");
+
+        Assert.True(beside * 4 >= alone * 3, "a thread the idle thread joins must get the CPU the idle thread waits on");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long SpinFor(int milliseconds)
+    {
+        long end = global::System.Diagnostics.Stopwatch.GetTimestamp()
+            + (milliseconds * global::System.Diagnostics.Stopwatch.Frequency / 1000);
+        long spins = 0;
+        while (global::System.Diagnostics.Stopwatch.GetTimestamp() < end)
+        {
+            spins++;
+        }
+
+        return spins;
+    }
+
     // ===== Multi-waiter paths (List<Thread> scans on non-empty lists) =====
     // The single-waiter driver flow keeps _waiters/_waitingThreads empty at
     // the Contains call, so the list-scan path (EqualityComparer<Thread>)
@@ -956,9 +1003,14 @@ public class Kernel : Sys.Kernel
     // Release used to clear ownership and merely ready the parked waiter;
     // until that waiter's retry ran, ANY thread could re-take the mutex and
     // send the waiter to the back of the queue again, repeatably, so a
-    // waiter on a contended mutex could starve. The releaser's immediate
-    // TryAcquire is the deterministic probe: with ownership handed off in
-    // Release it must fail.
+    // waiter on a contended mutex could starve. The releaser's TryAcquire
+    // right after Release is the probe: with ownership handed off in Release
+    // it must fail. It is deterministic because both calls run with
+    // interrupts masked, not because they are back to back: Release readies
+    // the waiter, the next interrupt exit switches to it, and the waiter
+    // could take the mutex, release it and exit before the TryAcquire, which
+    // would then find the mutex free and report a barge that never happened
+    // (#3385).
     private static Cosmos.Kernel.Core.Scheduler.Mutex? s_handoffMutex;
     private static volatile bool s_handoffWorkerHolding;
     private static volatile bool s_handoffReleaseRequested;
@@ -1014,8 +1066,14 @@ public class Kernel : Sys.Kernel
         {
             // spin: stay runnable so the contender has to park behind us
         }
-        s_handoffMutex.Release();
-        bool barged = s_handoffMutex.TryAcquire();
+        // The switch Release asks for happens when the scope ends.
+        bool barged;
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            s_handoffMutex.Release();
+            barged = s_handoffMutex.TryAcquire();
+        }
+
         s_handoffBargeResult = barged ? BargeResultBarged : BargeResultNoBarge;
         if (barged)
         {
@@ -1078,9 +1136,9 @@ public class Kernel : Sys.Kernel
 
     /// <summary>
     /// Yields until the ping-pong turn reads <paramref name="turn"/>, for at
-    /// most <see cref="PingPongTurnTicks"/> scheduler ticks: a yield returns
-    /// before the switch it asks for, so only the tick count measures how
-    /// long the other side had.
+    /// most <see cref="PingPongTurnTicks"/> scheduler ticks: the policy
+    /// decides when the other side runs, so only the tick count measures how
+    /// long it had.
     /// </summary>
     private static bool YieldUntilTurn(int turn)
     {
@@ -1094,9 +1152,8 @@ public class Kernel : Sys.Kernel
     }
 
     /// <summary>
-    /// A yield asks for a switch and returns before it, so with interrupts
-    /// masked, where no interrupt exit comes to switch, it must still return,
-    /// reporting that no other thread ran.
+    /// With interrupts masked the reschedule interrupt cannot be taken, so a
+    /// yield must return at once, reporting that no other thread ran.
     /// </summary>
     private static void TestThreadYieldInterruptsMasked()
     {
@@ -1107,6 +1164,64 @@ public class Kernel : Sys.Kernel
         }
 
         Assert.False(switched, "Thread.Yield with interrupts masked must return without switching");
+    }
+
+    // ===== Thread.Yield runs a ready thread at once =====
+    // A yield used to set the reschedule request and return, and the thread
+    // that was ready ran at the next interrupt exit, the tick at the latest:
+    // a spin-then-block loop of CoreLib kept the CPU from the thread it waited
+    // for. The yield now raises the reschedule interrupt, so the ready thread
+    // runs before it returns. The main thread is the idle thread, which the
+    // policy queues behind every ready thread, so each of its yields must see
+    // the worker's counter move.
+    private static volatile int s_yieldSpins;
+    private static volatile bool s_yieldStop;
+
+    private static void TestThreadYieldRunsAReadyThreadAtOnce()
+    {
+        s_yieldSpins = 0;
+        s_yieldStop = false;
+
+        SysThread worker = new(YieldSpinner);
+        worker.Start();
+
+        uint since = SchedulerManager.TickCount;
+        while (s_yieldSpins == 0 && SchedulerManager.TickCount - since < PingPongTurnTicks)
+        {
+            SysThread.Yield();
+        }
+
+        int ran = 0;
+        for (int i = 0; i < YieldProbes; i++)
+        {
+            int before = s_yieldSpins;
+            SysThread.Yield();
+            if (s_yieldSpins != before)
+            {
+                ran++;
+            }
+        }
+
+        s_yieldStop = true;
+        worker.Join();
+
+        Serial.WriteString("[YieldAtOnce] worker ran during ");
+        Serial.WriteNumber((long)ran);
+        Serial.WriteString(" of ");
+        Serial.WriteNumber((long)YieldProbes);
+        Serial.WriteString(" yields\n");
+
+        Assert.True(ran * 4 >= YieldProbes * 3, "a thread that is ready must run before Thread.Yield returns");
+    }
+
+    private static void YieldSpinner()
+    {
+        // Spin until the main thread has made its yields: it sets the flag
+        // before it joins, whatever the yields gave.
+        while (!s_yieldStop)
+        {
+            s_yieldSpins++;
+        }
     }
 
     private static void TestMultipleThreads()

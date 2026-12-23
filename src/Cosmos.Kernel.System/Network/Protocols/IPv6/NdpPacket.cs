@@ -1,6 +1,5 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Network;
 
 namespace Cosmos.Kernel.System.Network.Protocols.IPv6;
@@ -192,12 +191,6 @@ internal sealed class NeighborSolicitation : NdpPacket
             return;
         }
 
-        Serial.WriteString("[NDP] Solicitation for ");
-        Serial.WriteString(solicitation.Target.ToString());
-        Serial.WriteString(" from ");
-        Serial.WriteString(solicitation.SourceIP.ToString());
-        Serial.WriteString("\n");
-
         MacAddress requester = solicitation.SourceLinkLayerAddress ?? solicitation.SourceMac;
         NeighborCache.Update(solicitation.SourceIP, requester);
 
@@ -281,10 +274,6 @@ internal sealed class NeighborAdvertisement : NdpPacket
         {
             return;
         }
-
-        Serial.WriteString("[NDP] Advertisement for ");
-        Serial.WriteString(advertisement.Target.ToString());
-        Serial.WriteString("\n");
 
         NeighborCache.Update(advertisement.Target, advertisement.TargetLinkLayerAddress ?? advertisement.SourceMac);
         AdvertisementsReceived++;

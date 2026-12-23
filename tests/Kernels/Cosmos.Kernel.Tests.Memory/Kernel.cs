@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.TestRunner.Framework;
 using Sys = Cosmos.Kernel.System;
@@ -12,7 +13,7 @@ namespace Cosmos.Kernel.Tests.Memory;
 public unsafe class Kernel : Sys.Kernel
 {
     /// <summary>Number of test cases registered with the TestRunner in BeforeRun.</summary>
-    private const int ExpectedTestCount = 74;
+    private const int ExpectedTestCount = 78;
 
     /// <summary>Expected argv length: argv[0] ("cosmos") plus the 3 args passed by limine.conf.</summary>
     private const int ExpectedArgvLength = 4;
@@ -61,6 +62,15 @@ public unsafe class Kernel : Sys.Kernel
 
     /// <summary>Large SIMD test length with an 8-byte unaligned tail.</summary>
     private const int CopyLength264Bytes = 264;
+
+    /// <summary>MemCmp test length: one 8-byte block plus a 5-byte tail.</summary>
+    private const int CompareLength13Bytes = 13;
+
+    /// <summary>Index of the byte the MemCmp tail test changes: the last one, past every whole 4- and 8-byte word.</summary>
+    private const int CompareTailIndex = 12;
+
+    /// <summary>Index of the first differing byte in the MemCmp sign test, inside the 8-byte block.</summary>
+    private const int CompareFirstDiffIndex = 2;
 
     /// <summary>Mask that truncates an index to a byte value when building fill patterns.</summary>
     private const int ByteValueMask = 0xFF;
@@ -168,6 +178,9 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("MemCopy_0Bytes", TestMemCopy0Bytes);
         TR.Run("MemCopy_1Byte", TestMemCopy1Byte);
         TR.Run("MemMove_Overlap_DestBeforeSrc", TestMemMoveOverlapDestBeforeSrc);
+        TR.Run("MemCmp_EqualBuffers", TestMemCmpEqualBuffers);
+        TR.Run("MemCmp_DifferenceInTail", TestMemCmpDifferenceInTail);
+        TR.Run("MemCmp_SignFollowsFirstUnsignedByte", TestMemCmpSignFollowsFirstUnsignedByte);
 
         // Per-thread allocation accounting (TLAB)
         TR.Run("Memory_ThreadAllocBytesPositive", TestThreadAllocBytesPositive);
@@ -191,6 +204,9 @@ public unsafe class Kernel : Sys.Kernel
         TR.Run("V2P_HhdmAlias_Translates", TestV2PHhdmAliasTranslates);
         TR.Run("V2P_PhysicalValue_PassesThrough", TestV2PPhysicalPassesThrough);
         TR.Run("V2P_KernelImageAddress_Rejected", TestV2PKernelImageRejected);
+
+        // The per-type page counts the live-debug snapshot reads from the timer tick.
+        TR.Run("PageAllocator_PageCounts_MatchTheRat", TestPageCountsMatchTheRat);
 
         TR.Finish();
     }
@@ -1133,6 +1149,50 @@ public unsafe class Kernel : Sys.Kernel
         Assert.True(passed, "MemMove: overlapping regions (dest < src)");
     }
 
+    private static void FillComparePair(byte* a, byte* b)
+    {
+        for (int i = 0; i < CompareLength13Bytes; i++)
+        {
+            a[i] = (byte)(i + 1);
+            b[i] = (byte)(i + 1);
+        }
+    }
+
+    private static void TestMemCmpEqualBuffers()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) == 0, "MemCmp: equal buffers compare to 0");
+        Assert.True(MemoryOp.MemCmp(a, b, 0) == 0, "MemCmp: 0 bytes compare to 0");
+    }
+
+    private static void TestMemCmpDifferenceInTail()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+        b[CompareTailIndex]++;
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) < 0, "MemCmp: a difference past the last 8-byte block counts");
+        Assert.True(MemoryOp.MemCmp(a, b, CompareTailIndex) == 0, "MemCmp: bytes past count are ignored");
+    }
+
+    private static void TestMemCmpSignFollowsFirstUnsignedByte()
+    {
+        byte* a = stackalloc byte[CompareLength13Bytes];
+        byte* b = stackalloc byte[CompareLength13Bytes];
+        FillComparePair(a, b);
+
+        // The first difference decides, even when a later byte differs the other way
+        // (a numeric compare of little-endian words would let the later byte win).
+        a[CompareFirstDiffIndex] = 0x80;
+        b[CompareFirstDiffIndex] = 0x01;
+        a[CompareFirstDiffIndex + 1] = 0x00;
+        b[CompareFirstDiffIndex + 1] = 0xFF;
+        Assert.True(MemoryOp.MemCmp(a, b, CompareLength13Bytes) > 0, "MemCmp: 0x80 sorts after 0x01 (unsigned bytes)");
+        Assert.True(MemoryOp.MemCmp(b, a, CompareLength13Bytes) < 0, "MemCmp: swapping the operands flips the sign");
+    }
+
     // ==================== Array.Copy Tests ====================
 
     private static void TestArrayCopyIntArray()
@@ -1320,6 +1380,75 @@ public unsafe class Kernel : Sys.Kernel
         {
             return true;
         }
+    }
+
+    /// <summary>Pages of the run <see cref="TestPageCountsMatchTheRat"/> allocates.</summary>
+    private const ulong CountedRunPages = 3;
+
+    // GetPageCountsByType reads counts that AllocPages and Free keep, since the
+    // live-debug snapshot calls it from the timer tick: it scanned the RAT, one
+    // byte per page of RAM every 100 ms, and took a sixth of the CPU of a
+    // PegasiOS page load under emulation. The counts must stay what a scan of
+    // the RAT finds, across a single page, a run and the frees of both.
+    private static unsafe void TestPageCountsMatchTheRat()
+    {
+        void* page = PageAllocator.AllocPages(PageType.Unmanaged, 1);
+        void* run = PageAllocator.AllocPages(PageType.HeapLarge, CountedRunPages);
+        Assert.True(page != null && run != null, "page allocations must succeed");
+
+        bool whileHeld = PageCountsMatchTheRat();
+        PageAllocator.Free(run);
+        PageAllocator.Free(page);
+        bool afterFree = PageCountsMatchTheRat();
+
+        Assert.True(whileHeld, "the page counts must match the RAT while a page and a run are held");
+        Assert.True(afterFree, "the page counts must match the RAT once they are freed");
+    }
+
+    // Counts and scan are read with interrupts masked, so no page is allocated
+    // in between, and the scan's tallies live on the stack for the same reason.
+    private static unsafe bool PageCountsMatchTheRat()
+    {
+        ulong* scanned = stackalloc ulong[256];
+        for (int i = 0; i < 256; i++)
+        {
+            scanned[i] = 0;
+        }
+
+        ulong empty, gcHeap, heapSmall, heapMedium, heapLarge, unmanaged, pageDirectory, pageAllocator, smt, extension, unknown;
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            PageAllocator.GetPageCountsByType(out empty, out gcHeap, out heapSmall, out heapMedium, out heapLarge,
+                out unmanaged, out pageDirectory, out pageAllocator, out smt, out extension, out unknown);
+
+            byte* rat = (byte*)PageAllocator.RatAddress;
+            for (ulong i = 0; i < PageAllocator.TotalPageCount; i++)
+            {
+                scanned[rat[i]]++;
+            }
+        }
+
+        ulong known = 0;
+        PageType[] types = [PageType.Empty, PageType.GCHeap, PageType.HeapSmall, PageType.HeapMedium, PageType.HeapLarge,
+            PageType.Unmanaged, PageType.PageDirectory, PageType.PageAllocator, PageType.SMT, PageType.Extension];
+        foreach (PageType type in types)
+        {
+            known += scanned[(byte)type];
+        }
+
+        Console.WriteLine($"[PageCounts] counted empty={empty} unmanaged={unmanaged} heapLarge={heapLarge} extension={extension}, scanned {scanned[(byte)PageType.Empty]} {scanned[(byte)PageType.Unmanaged]} {scanned[(byte)PageType.HeapLarge]} {scanned[(byte)PageType.Extension]}");
+
+        return empty == scanned[(byte)PageType.Empty]
+            && gcHeap == scanned[(byte)PageType.GCHeap]
+            && heapSmall == scanned[(byte)PageType.HeapSmall]
+            && heapMedium == scanned[(byte)PageType.HeapMedium]
+            && heapLarge == scanned[(byte)PageType.HeapLarge]
+            && unmanaged == scanned[(byte)PageType.Unmanaged]
+            && pageDirectory == scanned[(byte)PageType.PageDirectory]
+            && pageAllocator == scanned[(byte)PageType.PageAllocator]
+            && smt == scanned[(byte)PageType.SMT]
+            && extension == scanned[(byte)PageType.Extension]
+            && unknown == PageAllocator.TotalPageCount - known;
     }
 }
 

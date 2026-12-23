@@ -200,6 +200,13 @@ internal class ConditionVariable : IDisposable
                 }
             }
 
+            // A thread that is ready runs now, and this one checks again after it: halting
+            // would keep the CPU from it until the next tick.
+            if (SchedulerManager.YieldThread(currentThread.CpuId))
+            {
+                continue;
+            }
+
             // Interrupts are back on here: a Signal that lands before the halt readies nothing
             // (this thread is Running), but the thread that signalled ran on an interrupt exit,
             // and the next one, the tick at the latest, ends the halt for the re-check.

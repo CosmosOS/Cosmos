@@ -1,7 +1,6 @@
 ﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Network;
 using Cosmos.Kernel.System.Network.Protocols.Arp;
 using Cosmos.Kernel.System.Network.Protocols.Tcp;
@@ -131,6 +130,8 @@ public class IPPacket : InternetPacket
     public IPPacket(byte[] rawData)
         : base(rawData)
     {
+        _sourceIP = new Address4(RawData, 26);
+        _destinationIP = new Address4(RawData, 30);
     }
 
     /// <summary>
@@ -147,6 +148,22 @@ public class IPPacket : InternetPacket
     /// <param name="flags">Raw value of header byte 20: the 3 flag bits followed by the upper 5 bits of the fragment offset.</param>
     internal IPPacket(ushort dataLength, byte protocol, Address source, Address dest, byte flags)
         : this(GetSourceMac(source), MacAddress.None, dataLength, protocol, source, dest, flags)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="IPPacket"/> class in
+    /// <paramref name="frame"/>, as the constructor without it does in an
+    /// array of its own.
+    /// </summary>
+    /// <param name="dataLength">Length of the IP payload, in bytes.</param>
+    /// <param name="protocol">IP protocol number of the payload.</param>
+    /// <param name="source">Source address.</param>
+    /// <param name="dest">Destination address.</param>
+    /// <param name="flags">Raw value of header byte 20: the 3 flag bits followed by the upper 5 bits of the fragment offset.</param>
+    /// <param name="frame">The frame, zeroed and 34 bytes longer than <paramref name="dataLength"/>.</param>
+    internal IPPacket(ushort dataLength, byte protocol, Address source, Address dest, byte flags, byte[] frame)
+        : this(GetSourceMac(source), MacAddress.None, dataLength, protocol, source, dest, flags, frame)
     {
     }
 
@@ -180,7 +197,17 @@ public class IPPacket : InternetPacket
     /// <param name="flags">Raw value of header byte 20: the 3 flag bits followed by the upper 5 bits of the fragment offset.</param>
     public IPPacket(MacAddress srcMac, MacAddress destMac, ushort dataLength, byte protocol,
         Address source, Address dest, byte flags)
-        : base(destMac, srcMac, EtherTypeIPv4, dataLength + 14 + 20)
+        : this(srcMac, destMac, dataLength, protocol, source, dest, flags, new byte[dataLength + 14 + 20])
+    {
+    }
+
+    /// <summary>
+    /// Writes the Ethernet header and the complete IPv4 header into
+    /// <paramref name="frame"/>, as the public constructor describes.
+    /// </summary>
+    private IPPacket(MacAddress srcMac, MacAddress destMac, ushort dataLength, byte protocol,
+        Address source, Address dest, byte flags, byte[] frame)
+        : base(destMac, srcMac, EtherTypeIPv4, frame)
     {
         RawData[14] = 0x45;
         RawData[15] = 0;
@@ -203,6 +230,10 @@ public class IPPacket : InternetPacket
             RawData[26 + b] = source.Parts[b];
             RawData[30 + b] = dest.Parts[b];
         }
+        // An IPv4 address is kept as given; any other was written as its
+        // first four bytes, which are what the header holds.
+        _sourceIP = source as Address4 ?? new Address4(RawData, 26);
+        _destinationIP = dest as Address4 ?? new Address4(RawData, 30);
         IPCRC = CalcIPCrc(20);
         RawData[24] = (byte)((IPCRC >> 8) & 0xFF);
         RawData[25] = (byte)((IPCRC >> 0) & 0xFF);
@@ -238,10 +269,6 @@ public class IPPacket : InternetPacket
                     break;
             }
         }
-        else
-        {
-            Serial.WriteString("[IP] Packet not for us, dropping\n");
-        }
     }
 
     /// <summary>
@@ -254,7 +281,8 @@ public class IPPacket : InternetPacket
 
     /// <summary>
     /// Parses the IPv4 header fields from <see cref="EthernetPacket.RawData"/>,
-    /// in addition to the base fields. No length field is validated.
+    /// in addition to the base fields, except the addresses, which the
+    /// constructors set once. No length field is validated.
     /// </summary>
     private protected override void InitializeFields()
     {
@@ -269,8 +297,6 @@ public class IPPacket : InternetPacket
         TTL = RawData[22];
         Protocol = RawData[23];
         IPCRC = (ushort)((RawData[24] << 8) | RawData[25]);
-        _sourceIP = new Address4(RawData, 26);
-        _destinationIP = new Address4(RawData, 30);
         _dataOffset = (ushort)(14 + HeaderLength);
     }
 

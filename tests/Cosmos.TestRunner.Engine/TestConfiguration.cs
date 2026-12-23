@@ -90,4 +90,10 @@ public class TestConfiguration
     /// Passes -p:CosmosCoverage=true to dotnet publish.
     /// </summary>
     public bool CoverageEnabled { get; set; } = false;
+
+    /// <summary>
+    /// The target framework the kernel is built for (net10.0 or net11.0), passed as
+    /// -p:CosmosTestFramework to dotnet publish; <see langword="null"/> builds the project's own.
+    /// </summary>
+    public string? TargetFramework { get; set; }
 }
