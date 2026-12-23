@@ -37,16 +37,22 @@ on:
         required: false
         type: boolean
         default: false
+      frameworks:
+        description: 'JSON list of the target frameworks the kernel is built for, one job per framework and architecture'
+        required: false
+        type: string
+        default: '["net11.0", "net10.0"]'
 
 jobs:
   run-tests:
-    name: ${{ inputs.suite_name }} Tests - ${{ matrix.arch }}
+    name: ${{ inputs.suite_name }} Tests - ${{ matrix.framework }} - ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.job_timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
-        dotnet-version: [ 10.0.x ]
+        dotnet-version: [ 11.0.x ]
+        framework: ${{ fromJSON(inputs.frameworks) }}
         arch: [ x64, arm64 ]
 
     steps:
@@ -137,15 +143,16 @@ jobs:
           if [ "${{ inputs.coverage }}" = "true" ]; then
             COVERAGE_ARG="--coverage"
           fi
-          echo "Running ${{ inputs.suite_name }} kernel tests for ${{ matrix.arch }}..."
+          echo "Running ${{ inputs.suite_name }} kernel tests for ${{ matrix.framework }} on ${{ matrix.arch }}..."
           dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csproj \
             --no-build \
             -- ${{ inputs.kernel_path }} \
             ${{ matrix.arch }} \
             $TIMEOUT \
-            test-results-${{ inputs.suite_id }}-${{ matrix.arch }}.xml \
+            test-results-${{ inputs.suite_id }}-${{ matrix.framework }}-${{ matrix.arch }}.xml \
             ci \
-            $COVERAGE_ARG
+            $COVERAGE_ARG \
+            --framework=${{ matrix.framework }}
         timeout-minutes: ${{ inputs.step_timeout_minutes }}
         continue-on-error: false
 
@@ -153,15 +160,15 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-results-${{ inputs.suite_id }}-${{ matrix.arch }}
-          path: test-results-${{ inputs.suite_id }}-${{ matrix.arch }}.xml
+          name: test-results-${{ inputs.suite_id }}-${{ matrix.framework }}-${{ matrix.arch }}
+          path: test-results-${{ inputs.suite_id }}-${{ matrix.framework }}-${{ matrix.arch }}.xml
           retention-days: 30
 
       - name: 📤 Upload Coverage JSON
         uses: actions/upload-artifact@v4
         if: always() && inputs.coverage
         with:
-          name: coverage-${{ inputs.suite_id }}-${{ matrix.arch }}
+          name: coverage-${{ inputs.suite_id }}-${{ matrix.framework }}-${{ matrix.arch }}
           path: coverage-${{ matrix.arch }}.json
           if-no-files-found: warn
           retention-days: 30
@@ -170,7 +177,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: uart-log-${{ inputs.suite_id }}-${{ matrix.arch }}
+          name: uart-log-${{ inputs.suite_id }}-${{ matrix.framework }}-${{ matrix.arch }}
           path: uart-output.log
           retention-days: 7
 
@@ -178,7 +185,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ inputs.suite_name }}-Test-ISO-${{ matrix.arch }}
+          name: ${{ inputs.suite_name }}-Test-ISO-${{ matrix.framework }}-${{ matrix.arch }}
           path: |
             ${{ inputs.kernel_path }}/output-${{ matrix.arch }}/*.iso
             ${{ inputs.kernel_path }}/output-${{ matrix.arch }}/*.elf

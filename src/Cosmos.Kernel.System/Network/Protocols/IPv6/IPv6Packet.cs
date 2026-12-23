@@ -97,6 +97,8 @@ internal class IPv6Packet : InternetPacket
     public IPv6Packet(byte[] rawData)
         : base(rawData)
     {
+        _sourceIP = new Address6(RawData, SourceOffset);
+        _destinationIP = new Address6(RawData, DestinationOffset);
     }
 
     /// <summary>
@@ -111,6 +113,21 @@ internal class IPv6Packet : InternetPacket
     /// <param name="destination">Destination address.</param>
     internal IPv6Packet(ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination)
         : this(GetSourceMac(source), GetDestinationMac(destination), payloadLength, nextHeader, hopLimit, source, destination)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance in <paramref name="frame"/>, as the
+    /// constructor without it does in an array of its own.
+    /// </summary>
+    /// <param name="payloadLength">Length of the payload following the fixed header, in bytes.</param>
+    /// <param name="nextHeader">Protocol of the payload.</param>
+    /// <param name="hopLimit">Hop limit.</param>
+    /// <param name="source">Source address.</param>
+    /// <param name="destination">Destination address.</param>
+    /// <param name="frame">The frame, zeroed and <see cref="PayloadOffset"/> bytes longer than <paramref name="payloadLength"/>.</param>
+    internal IPv6Packet(ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination, byte[] frame)
+        : this(GetSourceMac(source), GetDestinationMac(destination), payloadLength, nextHeader, hopLimit, source, destination, frame)
     {
     }
 
@@ -142,7 +159,16 @@ internal class IPv6Packet : InternetPacket
     /// <param name="source">Source address.</param>
     /// <param name="destination">Destination address.</param>
     internal IPv6Packet(MacAddress sourceMac, MacAddress destinationMac, ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination)
-        : base(destinationMac, sourceMac, EtherTypeIPv6, PayloadOffset + payloadLength)
+        : this(sourceMac, destinationMac, payloadLength, nextHeader, hopLimit, source, destination, new byte[PayloadOffset + payloadLength])
+    {
+    }
+
+    /// <summary>
+    /// Writes the Ethernet header and the complete IPv6 header into
+    /// <paramref name="frame"/>, as the constructor without it describes.
+    /// </summary>
+    private IPv6Packet(MacAddress sourceMac, MacAddress destinationMac, ushort payloadLength, byte nextHeader, byte hopLimit, Address6 source, Address6 destination, byte[] frame)
+        : base(destinationMac, sourceMac, EtherTypeIPv6, frame)
     {
         RawData[14] = 0x60;
         RawData[15] = 0;
@@ -154,6 +180,8 @@ internal class IPv6Packet : InternetPacket
         RawData[21] = hopLimit;
         source.ToBytes().CopyTo(RawData.AsSpan(SourceOffset, 16));
         destination.ToBytes().CopyTo(RawData.AsSpan(DestinationOffset, 16));
+        _sourceIP = source;
+        _destinationIP = destination;
 
         InitializeFields();
     }
@@ -176,14 +204,6 @@ internal class IPv6Packet : InternetPacket
 
         IPv6Packet packet = new(packetData);
 
-        Serial.WriteString("[IPv6] From ");
-        Serial.WriteString(packet.SourceIP.ToString());
-        Serial.WriteString(" to ");
-        Serial.WriteString(packet.DestinationIP.ToString());
-        Serial.WriteString(" next=");
-        Serial.WriteNumber((ulong)packet.NextHeader);
-        Serial.WriteString("\n");
-
         if (PayloadOffset + packet.PayloadLength > packetData.Length)
         {
             Serial.WriteString("[IPv6] Payload length past the frame, dropping\n");
@@ -192,7 +212,6 @@ internal class IPv6Packet : InternetPacket
 
         if (!IsForUs(packet.DestinationIP))
         {
-            Serial.WriteString("[IPv6] Packet not for us, dropping\n");
             return;
         }
 
@@ -269,7 +288,8 @@ internal class IPv6Packet : InternetPacket
 
     /// <summary>
     /// Parses the header fields from <see cref="EthernetPacket.RawData"/>, in
-    /// addition to the base fields.
+    /// addition to the base fields, except the addresses, which the
+    /// constructors set once.
     /// </summary>
     private protected override void InitializeFields()
     {
@@ -277,8 +297,6 @@ internal class IPv6Packet : InternetPacket
         PayloadLength = (ushort)((RawData[18] << 8) | RawData[19]);
         NextHeader = RawData[20];
         HopLimit = RawData[21];
-        _sourceIP = new Address6(RawData, SourceOffset);
-        _destinationIP = new Address6(RawData, DestinationOffset);
     }
 
     /// <summary>

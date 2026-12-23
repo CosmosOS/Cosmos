@@ -31,6 +31,8 @@ using Cosmos.Kernel.HAL.DriverKit.Engine;
 using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
 using Cosmos.Kernel.System.Diagnostics;
+using Cosmos.Kernel.System.FileSystem;
+using Cosmos.Kernel.System.FileSystem.Fat;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Network;
 using Cosmos.Kernel.System.Storage;
@@ -49,8 +51,10 @@ namespace Cosmos.Kernel.Tests.Drivers;
 /// consumer, interrupt delivery in a synthetic dispatch, deferred work,
 /// periodic work, driver threads, teardown order and accounting, child
 /// nodes, a display published to the ring's display manager, and a block
-/// device published to the ring's storage manager. Every assertion reads
-/// <see cref="DriverDiagnostics"/>, the display manager, the storage manager or
+/// device published to the ring's storage manager, with the mounts a
+/// retracted disk takes along. Every assertion reads
+/// <see cref="DriverDiagnostics"/>, the display manager, the storage manager,
+/// the VFS mount table or
 /// the suite's own drivers and consumer, never the serial log. One node is published from
 /// the constructor, before the driver stage, to cover the boot path; the
 /// rest are published from the tests, which is the hot-plug path.
@@ -104,11 +108,17 @@ namespace Cosmos.Kernel.Tests.Drivers;
 /// </summary>
 public class Kernel : Sys.Kernel
 {
-    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 1 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
-    private const int ExpectedTestCount = 63;
+    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 3 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
+    private const int ExpectedTestCount = 65;
 
     /// <summary>Key of the node the constructor publishes, before the engine starts.</summary>
     private const string BootKey = "boot";
+
+    /// <summary>Name the block tests register the FAT driver under.</summary>
+    private const string BlockFileSystemName = "synthetic-fat";
+
+    /// <summary>Where the block tests mount the synthetic disk's partition.</summary>
+    private const string BlockMountPoint = "/synthetic";
 
     /// <summary>Firings the periodic test waits for.</summary>
     private const int PeriodicMinimumRuns = 3;
@@ -318,6 +328,12 @@ public class Kernel : Sys.Kernel
     /// <summary>Asks the engine to press and release a key (see TR.RequestHost): QEMU's qcode a, which reaches the active keyboard: the 8042's translation delivers it as set 1 make 0x1E and break 0x9E, and the USB keyboard driver maps HID usage 0x04 to the same codes.</summary>
     private const string KeyPressRequest = "key-press a";
 
+    /// <summary>Asks the engine to press and release the keypad divide: QEMU's qcode kp_divide, which the 8042's translation delivers as the slash key's set 1 codes behind the 0xE0 prefix, and the USB keyboard as HID usage 0x54.</summary>
+    private const string KeypadDividePressRequest = "key-press kp_divide";
+
+    /// <summary>The scan code every keyboard driver reports for the keypad divide, where the key's bare set 1 code is the slash key's 0x35.</summary>
+    private const byte KeypadDivideScanCode = 0x61;
+
     /// <summary>Asks the engine to move the mouse 10 units right and none down; QEMU hands it to the active mouse, the USB one when present.</summary>
     private const string MouseMoveRequest = "mouse-move 10 0";
 
@@ -525,6 +541,8 @@ public class Kernel : Sys.Kernel
 
         // ==================== Block device ====================
         TR.Run("Publish_Block_ReachesStorageManager", TestPublishBlockReachesStorageManager);
+        TR.Run("Retract_Block_DetachesMountBeforeUnlisting", TestRetractBlockDetachesMountBeforeUnlisting);
+        TR.Run("Retract_Block_RefusesMountInProgress", TestRetractBlockRefusesMountInProgress);
 
         // ==================== Retract ====================
         TR.Run("Retract_DetachOrderAndAccounting", TestRetractDetachOrderAndAccounting);
@@ -1170,6 +1188,127 @@ public class Kernel : Sys.Kernel
         Assert.Equal(0, state.FlushCount, "nothing writes to the synthetic disk, so nothing flushes it");
     }
 
+    // The storage manager detaches the mounts made on a disk before the
+    // disk leaves its lists: a reader that finds the disk gone must not
+    // find a filesystem still mounted from it. The manager's unregistered
+    // line carries the disk's name, so the probe on the name runs inside
+    // the teardown, on the kit worker, where a preempted worker once left
+    // the two tables apart for a test thread to see.
+    private static void TestRetractBlockDetachesMountBeforeUnlisting()
+    {
+        if (!TryPublishFormattedDisk(out DeviceNode node, out BlockState? state, out Partition? partition))
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+            return;
+        }
+
+        Assert.True(VfsManager.TryMount(BlockFileSystemName, partition, MountFlags.None, BlockMountPoint, out _), "mount of the synthetic disk's partition must succeed");
+
+        int unlistedReads = 0;
+        bool mountOutlived = false;
+        state.NameRead = () =>
+        {
+            if (!HoldsDevice(StorageManager.Devices, state))
+            {
+                unlistedReads++;
+                mountOutlived |= IsMounted(BlockMountPoint);
+            }
+        };
+
+        SyntheticBus.Retract(node);
+        SyntheticBus.WaitForQueuedJobs();
+        state.NameRead = null;
+
+        Assert.True(unlistedReads > 0, "the manager should read the disk's name once it left the list, or the probe saw nothing");
+        Assert.False(mountOutlived, "the mount outlived its disk");
+        Assert.False(IsMounted(BlockMountPoint), "the retracted disk's mount should be detached");
+        Assert.Equal(0, StorageManager.GetPartitions(state).Count, "the retracted disk's partition should be gone");
+    }
+
+    // A mount still being made when its disk goes must not outlive it
+    // either. The FAT driver reads the boot sector after the VFS found the
+    // partition registered and before it adds the mount: the probe on that
+    // read retracts the node and returns once the teardown is over, so the
+    // mount is finished against a disk the manager has dropped.
+    private static void TestRetractBlockRefusesMountInProgress()
+    {
+        if (!TryPublishFormattedDisk(out DeviceNode node, out BlockState? state, out Partition? partition))
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+            return;
+        }
+
+        bool retracted = false;
+        state.BlockRead = () =>
+        {
+            if (!retracted)
+            {
+                retracted = true;
+                SyntheticBus.Retract(node);
+                SyntheticBus.WaitForQueuedJobs();
+            }
+        };
+
+        bool mounted = VfsManager.TryMount(BlockFileSystemName, partition, MountFlags.None, BlockMountPoint, out _);
+        state.BlockRead = null;
+
+        Assert.True(retracted, "the mount should have read the disk, or the probe retracted nothing");
+        Assert.False(HoldsDevice(StorageManager.Devices, state), "the retracted disk should have left the manager's list");
+        Assert.False(mounted, "a mount finished after its disk left should be refused");
+        Assert.False(IsMounted(BlockMountPoint), "the mount outlived its disk");
+
+        // Nothing is left behind for the tests that follow, whatever failed.
+        if (IsMounted(BlockMountPoint))
+        {
+            _ = VfsManager.TryUnmount(BlockMountPoint);
+        }
+
+        if (!retracted)
+        {
+            SyntheticBus.Retract(node);
+            SyntheticBus.WaitForQueuedJobs();
+        }
+    }
+
+    /// <summary>
+    /// Publishes the synthetic disk, formats it as one FAT volume with no
+    /// partition table and has the storage manager scan it again, so the
+    /// disk carries the one partition a mount needs.
+    /// </summary>
+    /// <param name="node">The published node, which the caller retracts.</param>
+    /// <param name="state">The disk, or null when the block driver did not bind it.</param>
+    /// <param name="partition">The disk's partition, or null when the scan did not find exactly one.</param>
+    /// <returns>True when the disk is registered with its one partition.</returns>
+    private static bool TryPublishFormattedDisk(out DeviceNode node, [NotNullWhen(true)] out BlockState? state, [NotNullWhen(true)] out Partition? partition)
+    {
+        partition = null;
+        node = SyntheticBus.Publish(BlockDriver.Key, []);
+        SyntheticBus.WaitForQueuedJobs();
+
+        state = node.Binding?.DriverState as BlockState;
+        Assert.NotNull(state, "the block driver should hold the node");
+        if (state is null)
+        {
+            return false;
+        }
+
+        Assert.True(new FatFileSystemType(state).TryFormat(string.Empty, null), "FAT format of the synthetic disk must succeed");
+        StorageManager.RescanPartitions(state);
+        _ = VfsManager.RegisterFileSystem(BlockFileSystemName, new FatFileSystemType());
+
+        IReadOnlyList<Partition> partitions = StorageManager.GetPartitions(state);
+        Assert.Equal(1, partitions.Count, "the formatted disk must carry exactly one whole-disk partition");
+        if (partitions.Count != 1)
+        {
+            return false;
+        }
+
+        partition = partitions[0];
+        return true;
+    }
+
     // ==================== Retract ====================
 
     // Teardown order: devices withdrawn (the consumer is told), interrupts
@@ -1706,6 +1845,8 @@ public class Kernel : Sys.Kernel
         Assert.True(_keyboardConsumer.LastScanCode == TestScanCode && _keyboardConsumer.LastReleased, "the last report is the release");
         Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == UsbKeyboardName, "the key came from the USB keyboard");
         Assert.True(state.KeyEvents >= eventsBefore + 2, "the driver should have forwarded the press and the release");
+
+        AssertKeypadDivideInjected(UsbKeyboardName);
     }
 
     // The node leaves the tree on the kit worker, in the teardown's last
@@ -2024,6 +2165,8 @@ public class Kernel : Sys.Kernel
         Assert.True(_keyboardConsumer.LastScanCode == TestScanCode && _keyboardConsumer.LastReleased, "the last report is the release, 0x9E on the wire");
         Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == Ps2KeyboardName, "the key came from the PS/2 keyboard");
         Assert.True(state.KeyEvents >= eventsBefore + 2, "the driver should have decoded the make and the break");
+
+        AssertKeypadDivideInjected(Ps2KeyboardName);
     }
 
     // Runs on the boot thread after the driver stage returned, when no
@@ -3068,6 +3211,26 @@ public class Kernel : Sys.Kernel
     private static TState? FindDriverState<TState>(string path) where TState : class => FindNode(path)?.Binding?.DriverState as TState;
 
     /// <summary>
+    /// Has the engine press the keypad divide and reads its make and its
+    /// break in the suite's consumer. Besides the right Alt it is the one key
+    /// a keyboard driver reports under a code of its own: its bare set 1 code
+    /// is the slash key's, so a driver that reported that one would have the
+    /// layouts type whatever they keep on the slash key.
+    /// </summary>
+    /// <param name="keyboardName">The name of the keyboard the key must come from.</param>
+    private void AssertKeypadDivideInjected(string keyboardName)
+    {
+        int keysBefore = _keyboardConsumer.KeyCount;
+
+        TR.RequestHost(KeypadDividePressRequest);
+
+        Assert.True(WaitUntil(() => _keyboardConsumer.KeyCount >= keysBefore + 2), "the make and the break of the keypad divide should reach the consumer");
+        Assert.Equal(KeypadDivideScanCode, _keyboardConsumer.LastPressedScanCode, "the driver reports the keypad divide as 0x61, not as the slash key's 0x35");
+        Assert.True(_keyboardConsumer.LastScanCode == KeypadDivideScanCode && _keyboardConsumer.LastReleased, "the last report is its release, under the same code");
+        Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == keyboardName, "the keypad divide came from the same keyboard");
+    }
+
+    /// <summary>
     /// Waits for a hot-plug to show up, sleeping so the hot-plug thread and
     /// the kit worker get to run, for at most the hot-plug budget.
     /// </summary>
@@ -3165,6 +3328,26 @@ public class Kernel : Sys.Kernel
         for (int i = 0; i < devices.Count; i++)
         {
             if (ReferenceEquals(devices[i], device))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the VFS holds a mount at <paramref name="mountPoint"/>. Walks
+    /// the table by index, so it allocates nothing: the name probe calls it
+    /// from inside the ring's teardown.
+    /// </summary>
+    /// <param name="mountPoint">The mount point looked for.</param>
+    private static bool IsMounted(string mountPoint)
+    {
+        IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
+        for (int i = 0; i < mounts.Count; i++)
+        {
+            if (mounts[i].MountPoint == mountPoint)
             {
                 return true;
             }

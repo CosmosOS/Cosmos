@@ -256,9 +256,37 @@ public static class NetworkStack
                     IPv6Packet.IPv6Handler(packetData);
                     break;
                 default:
-                    Serial.WriteString("[NetworkStack] Unknown EtherType, ignoring\n");
+                    // An EtherType the stack does not speak: dropped.
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the stack may go on reading a received frame's array after
+    /// <see cref="HandlePacket"/> returned. A UDP datagram and an ICMP or
+    /// ICMPv6 echo reply wait in their client's queue as the packet parsed
+    /// from the array, so any frame may be kept except a TCP segment's, over
+    /// IPv4 or IPv6: the connection copies its bytes and its options, and the
+    /// addresses parsed from it hold bytes of their own. Read from the
+    /// EtherType and the protocol field. Any context.
+    /// </summary>
+    /// <param name="frame">The received frame, from its Ethernet header.</param>
+    /// <returns>False for a TCP segment, true for any other frame.</returns>
+    internal static bool MayKeepFrame(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < 14)
+        {
+            return true;
+        }
+
+        ushort etherType = (ushort)((frame[12] << 8) | frame[13]);
+        return etherType switch
+        {
+            // The IPv4 header's protocol field, the IPv6 header's next header.
+            0x0800 => frame.Length <= 23 || frame[23] != InternetPacket.ProtocolTcp,
+            0x86DD => frame.Length <= 20 || frame[20] != InternetPacket.ProtocolTcp,
+            _ => true,
+        };
     }
 }

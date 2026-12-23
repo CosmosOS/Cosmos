@@ -320,13 +320,15 @@ public interface IScheduler
     // ========== Diagnostics ==========
 
     /// <summary>
-    /// Report how many threads are waiting in the run structure. Read-only
-    /// introspection for the <c>SchedulerDiagnostics</c> facade, called from
-    /// thread context under the CPU's queue lock, which the caller holds
-    /// through <see cref="SchedulerManager.LockCpu"/> around the whole walk
-    /// (this count, then each index): one hook call alone would be atomic,
-    /// the walk would not, and the tick could rotate the queue between the
-    /// calls.
+    /// Report how many threads are waiting in the run structure, without
+    /// changing it. <c>Thread.Yield</c> switches only when it is not 0, so a
+    /// count that stays 0 while threads are queued turns every yield into a
+    /// plain return; the <c>SchedulerDiagnostics</c> facade reads it too. Both
+    /// call it from thread context under the CPU's queue lock, which the
+    /// caller holds through <see cref="SchedulerManager.LockCpu"/>, the facade
+    /// around its whole walk (this count, then each index): one hook call
+    /// alone would be atomic, the walk would not, and the tick could rotate
+    /// the queue between the calls.
     /// </summary>
     /// <param name="cpuState">CPU to inspect.</param>
     /// <returns>The number of queued threads.</returns>

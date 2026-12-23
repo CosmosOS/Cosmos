@@ -9,12 +9,17 @@ namespace Cosmos.TestRunner.Engine.Hosts;
 
 /// <summary>
 /// TCP test server for network testing with QEMU guests.
-/// Handles three test scenarios:
+/// Handles five test scenarios:
 /// 1. ClientConnectTest: Listens for kernel's TCP connection, receives data and echoes it back
 /// 2. ServerConnectTest: Connects to the kernel's TCP server when the kernel asks for it
 ///    (<see cref="ConnectRequest"/>), sends data, expects echo
 /// 3. CloseNoPeerFinTest: Listens for kernel's TCP connection, echoes, then deliberately
 ///    keeps its side of the connection open — the kernel's Close() must still succeed (issue #369)
+/// 4. ClientPeerClosesFirst: Listens for kernel's TCP connection, sends a banner and closes
+///    at once, so the data and the FIN follow the handshake before the kernel's Connect returns
+/// 5. ServerHalfClose: Connects to the kernel's TCP server when the kernel asks for it
+///    (<see cref="HalfCloseRequest"/>), sends a request, shuts down its sending side and reads
+///    the answer until the kernel's FIN
 /// </summary>
 public class TcpTestServer : IDisposable
 {
@@ -31,15 +36,33 @@ public class TcpTestServer : IDisposable
     /// </summary>
     public const string ConnectRequest = "tcp-connect";
 
+    /// <summary>
+    /// The host request a kernel test sends once its listener is up for a
+    /// half-closing client: the server connects to the kernel's TCP server,
+    /// sends <see cref="HalfCloseQuestion"/>, shuts down its sending side and
+    /// reads the answer until the kernel closes. Sent for the same reason as
+    /// <see cref="ConnectRequest"/>.
+    /// </summary>
+    public const string HalfCloseRequest = "tcp-halfclose";
+
+    /// <summary>What the half-closing client sends before it shuts down its sending side.</summary>
+    public const string HalfCloseQuestion = "HALF_CLOSE_REQUEST";
+
+    /// <summary>What the banner server sends to each connection before it closes it.</summary>
+    public const string Banner = "COSMOS_BANNER";
+
     private readonly int _listenPort;
     private readonly int _connectPort;
     private readonly int _lingerPort;
+    private readonly int _bannerPort;
     private TcpListener? _listener;
     private TcpListener? _lingerListener;
+    private TcpListener? _bannerListener;
     private CancellationTokenSource? _cts;
     private Task? _listenerTask;
     private Task? _connectTask;
     private Task? _lingerTask;
+    private Task? _bannerTask;
     private bool _disposed;
 
     /// <summary>
@@ -63,16 +86,24 @@ public class TcpTestServer : IDisposable
     public string? LastEchoFromKernel { get; private set; }
 
     /// <summary>
+    /// What the kernel's TCP server answered the half-closing client on the
+    /// last <see cref="HalfCloseRequest"/>, null until it did.
+    /// </summary>
+    public string? LastHalfCloseAnswer { get; private set; }
+
+    /// <summary>
     /// Creates a new TCP test server.
     /// </summary>
     /// <param name="listenPort">Port to listen for kernel connections (default 5557)</param>
     /// <param name="connectPort">Port to connect to kernel's server (default 5558)</param>
     /// <param name="lingerPort">Port to listen for kernel connections that are echoed but never closed from this side (default 5559)</param>
-    public TcpTestServer(int listenPort = 5557, int connectPort = 5558, int lingerPort = 5559)
+    /// <param name="bannerPort">Port to listen for kernel connections that get a banner and are closed at once (default 5561)</param>
+    public TcpTestServer(int listenPort = 5557, int connectPort = 5558, int lingerPort = 5559, int bannerPort = 5561)
     {
         _listenPort = listenPort;
         _connectPort = connectPort;
         _lingerPort = lingerPort;
+        _bannerPort = bannerPort;
     }
 
     /// <summary>
@@ -90,6 +121,7 @@ public class TcpTestServer : IDisposable
         EchosSent = 0;
         LastReceivedFromKernel = null;
         LastEchoFromKernel = null;
+        LastHalfCloseAnswer = null;
 
         // Task 1: Listen for kernel's TCP connections (kernel connects to us)
         try
@@ -121,6 +153,20 @@ public class TcpTestServer : IDisposable
         {
             Console.WriteLine($"[TcpTestServer] Failed to start linger listener: {ex.Message}");
         }
+
+        // Task 4: Listen for kernel connections that get a banner and are
+        // closed at once, the peer closing first.
+        try
+        {
+            _bannerListener = new TcpListener(IPAddress.Any, _bannerPort);
+            _bannerListener.Start();
+            _bannerTask = AcceptBannerConnectionsAsync(_cts.Token);
+            Console.WriteLine($"[TcpTestServer] Listening for banner connections on port {_bannerPort}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TcpTestServer] Failed to start banner listener: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -137,6 +183,7 @@ public class TcpTestServer : IDisposable
 
         _listener?.Stop();
         _lingerListener?.Stop();
+        _bannerListener?.Stop();
 
         try
         {
@@ -168,10 +215,21 @@ public class TcpTestServer : IDisposable
         catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
 
+        try
+        {
+            if (_bannerTask is not null)
+            {
+                await _bannerTask.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+
         _cts.Dispose();
         _cts = null;
         _listener = null;
         _lingerListener = null;
+        _bannerListener = null;
 
         Console.WriteLine($"[TcpTestServer] Stopped. Connections: {ConnectionsAccepted}, Echos: {EchosSent}");
         if (LastReceivedFromKernel != null)
@@ -183,13 +241,15 @@ public class TcpTestServer : IDisposable
     /// <summary>
     /// Carries out a host request addressed to this server: on
     /// <see cref="ConnectRequest"/>, starts the connect-and-echo exchange
-    /// with the kernel's TCP server and returns at once, the exchange running
-    /// on its own task so the caller's UART scan is not held. Returns false
-    /// for any other request, which is not this server's to handle.
+    /// with the kernel's TCP server, and on <see cref="HalfCloseRequest"/>
+    /// the half-closing client's exchange, and returns at once, the exchange
+    /// running on its own task so the caller's UART scan is not held.
+    /// Returns false for any other request, which is not this server's to
+    /// handle.
     /// </summary>
     public bool TryDispatch(string request)
     {
-        if (request != ConnectRequest)
+        if (request is not (ConnectRequest or HalfCloseRequest))
         {
             return false;
         }
@@ -201,7 +261,9 @@ public class TcpTestServer : IDisposable
         }
 
         Console.WriteLine($"[TcpTestServer] {request}: connecting to kernel on port {_connectPort}");
-        _connectTask = ConnectToKernelAsync(_cts.Token);
+        _connectTask = request == ConnectRequest
+            ? ConnectToKernelAsync(_cts.Token)
+            : HalfCloseToKernelAsync(_cts.Token);
         return true;
     }
 
@@ -400,6 +462,114 @@ public class TcpTestServer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Accepts kernel connections on the banner port. Each gets
+    /// <see cref="Banner"/> and is closed right away, so its data and this
+    /// side's FIN follow the handshake as a server that speaks first and
+    /// hangs up sends them.
+    /// </summary>
+    private async Task AcceptBannerConnectionsAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                using TcpClient client = await _bannerListener!.AcceptTcpClientAsync(cancellationToken);
+                Console.WriteLine($"[TcpTestServer] Accepted banner connection from {client.Client.RemoteEndPoint}, sending the banner and closing");
+
+                byte[] banner = Encoding.ASCII.GetBytes(Banner);
+                await client.GetStream().WriteAsync(banner, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.OperationAborted)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[TcpTestServer] Banner error: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Connects to the kernel's TCP server, sends <see cref="HalfCloseQuestion"/>,
+    /// shuts down this side's sending half and reads the answer until the
+    /// kernel's FIN. Runs when the kernel asks (<see cref="HalfCloseRequest"/>).
+    /// </summary>
+    private async Task HalfCloseToKernelAsync(CancellationToken cancellationToken)
+    {
+        // Only the connect is tried again, on a new client each time as
+        // ConnectToKernelAsync does: an exchange that failed once is the
+        // kernel's answer, not a refused connect.
+        TcpClient? connected = null;
+        for (int attempts = 1; connected is null && attempts <= 10; attempts++)
+        {
+            TcpClient candidate = new();
+            try
+            {
+                await candidate.ConnectAsync(IPAddress.Loopback, _connectPort, cancellationToken);
+                connected = candidate;
+            }
+            catch (OperationCanceledException)
+            {
+                candidate.Dispose();
+                return;
+            }
+            catch (Exception ex)
+            {
+                candidate.Dispose();
+                Console.WriteLine($"[TcpTestServer] Half-close connect attempt {attempts} failed: {ex.Message}");
+                await Task.Delay(500, cancellationToken);
+            }
+        }
+
+        if (connected is null)
+        {
+            return;
+        }
+
+        using TcpClient client = connected;
+        try
+        {
+            NetworkStream stream = client.GetStream();
+            byte[] question = Encoding.ASCII.GetBytes(HalfCloseQuestion);
+            await stream.WriteAsync(question, cancellationToken);
+            client.Client.Shutdown(SocketShutdown.Send);
+            Console.WriteLine($"[TcpTestServer] Sent '{HalfCloseQuestion}' to kernel and shut down the sending side");
+
+            // The kernel's FIN ends the answer; a kernel that never sends it
+            // leaves the read to this bound.
+            using CancellationTokenSource readBound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            readBound.CancelAfter(TimeSpan.FromSeconds(10));
+            StringBuilder answer = new();
+            var buffer = new byte[1024];
+            int bytesRead;
+            while ((bytesRead = await stream.ReadAsync(buffer, readBound.Token)) > 0)
+            {
+                answer.Append(Encoding.ASCII.GetString(buffer, 0, bytesRead));
+            }
+
+            LastHalfCloseAnswer = answer.ToString();
+            Console.WriteLine($"[TcpTestServer] Half-close answer from kernel: '{LastHalfCloseAnswer}'");
+        }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine("[TcpTestServer] Half-close exchange cut short: no FIN from the kernel");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[TcpTestServer] Half-close exchange failed: {ex.Message}");
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -411,6 +581,7 @@ public class TcpTestServer : IDisposable
         _cts?.Cancel();
         _listener?.Stop();
         _lingerListener?.Stop();
+        _bannerListener?.Stop();
         _cts?.Dispose();
     }
 }

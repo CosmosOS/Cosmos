@@ -83,6 +83,7 @@ public sealed class USStandardLayout : KeyboardLayout
         Keys.Add(new KeyMapping(0x38, Key.LAlt));
         /* Right Alt: a second Alt on this layout */
         Keys.Add(new KeyMapping(RightAltScanCode, Key.RAlt));
+        Keys.Add(new KeyMapping(NumDivideScanCode, '/', '/', '/', '/', '/', '/', Key.NumDivide));
         /* Space */
         Keys.Add(new KeyMapping(0x39, ' ', Key.Spacebar));
         /* Caps */

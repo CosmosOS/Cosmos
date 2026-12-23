@@ -7,5 +7,8 @@
     <AsmSearchPath Include="$(MSBuildThisFileDirectory)/CPU/" />
     <AsmSearchPath Include="$(MSBuildThisFileDirectory)/Memory/" />
     <AsmSearchPath Include="$(MSBuildThisFileDirectory)/Runtime/" />
+    <!-- The stubs whose contract changed between .NET 10 and .NET 11 (interface
+         dispatch, write barriers), for the .NET the kernel targets. -->
+    <AsmSearchPath Include="$(MSBuildThisFileDirectory)/Runtime/net$(TargetFrameworkVersion.TrimStart('vV'))/" />
   </ItemGroup>
 </Project>

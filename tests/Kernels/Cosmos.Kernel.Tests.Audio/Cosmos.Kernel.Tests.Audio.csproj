@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
     <!-- The tests build streams in AudioFormat and AudioBitDepth, which are
          the driver kit's experimental audio vocabulary (COSMOS0003), and call
          Console.Beep(int, int), which .NET implements on Windows alone

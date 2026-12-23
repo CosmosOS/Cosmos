@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Cosmos.Kernel.Boot.Limine;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.Heap;
@@ -92,6 +93,13 @@ internal static unsafe class PageAllocator
     /// allocation in <see cref="InitializeHeap"/>, before any thread exists.
     /// </summary>
     private static Scheduler.SpinLock s_ratLock;
+
+    /// <summary>
+    /// Number of RAT entries that hold each byte value, kept by every write to the RAT, under
+    /// <see cref="s_ratLock"/>, so <see cref="GetPageCountsByType"/> reads them instead of
+    /// scanning the RAT: it runs from the timer tick, and a scan reads one byte per page of RAM.
+    /// </summary>
+    private static RatEntryCounts s_entryCounts;
 
     /// <summary>
     /// Size of heap.
@@ -530,6 +538,8 @@ internal static unsafe class PageAllocator
 
         // Free page count is total minus RAT pages
         FreePageCount = TotalPageCount - xRatPageCount;
+        s_entryCounts[(byte)PageType.Empty] = FreePageCount;
+        s_entryCounts[(byte)PageType.PageAllocator] = xRatPageCount;
 
         Serial.WriteString("[PageAllocator] Heap initialization complete!\n");
         Serial.WriteString("  Total pages: ");
@@ -624,6 +634,9 @@ internal static unsafe class PageAllocator
             }
 
             FreePageCount -= aPageCount;
+            s_entryCounts[(byte)PageType.Empty] -= aPageCount;
+            s_entryCounts[(byte)aType]++;
+            s_entryCounts[(byte)PageType.Extension] += aPageCount - 1;
             pageAddress = RamStart + (ulong)offset * PageSize;
         }
 
@@ -787,6 +800,7 @@ internal static unsafe class PageAllocator
         {
             byte* p = s_mRAT + aPageIdx;
             byte* ratEnd = s_mRAT + TotalPageCount;
+            s_entryCounts[*p]--;
             *p = (byte)PageType.Empty;
             FreePageCount++;
 
@@ -797,6 +811,10 @@ internal static unsafe class PageAllocator
                 *p = (byte)PageType.Empty;
                 FreePageCount++;
             }
+
+            ulong freed = (ulong)(p - s_mRAT) - aPageIdx;
+            s_entryCounts[(byte)PageType.Extension] -= freed - 1;
+            s_entryCounts[(byte)PageType.Empty] += freed;
 
             // The searches of AllocPages find the pages again
             if (aPageIdx < s_singlePageHint)
@@ -851,10 +869,19 @@ internal static unsafe class PageAllocator
     }
 
     /// <summary>
-    /// Fills out per-PageType counts by scanning the RAT. Returns zeros when
-    /// the heap is not yet initialized. Used by the live-debug snapshot so
-    /// the host VS Code extension can show RAT composition without pausing.
+    /// Fills out per-PageType counts of the RAT. Returns zeros when the heap
+    /// is not yet initialized. Used by the live-debug snapshot so the host
+    /// VS Code extension can show RAT composition without pausing.
     /// </summary>
+    /// <remarks>
+    /// Reads the counts <see cref="AllocPages"/> and <see cref="Free(uint)"/>
+    /// keep, so the cost does not depend on the size of the RAM: the snapshot
+    /// calls it from the timer tick, with interrupts masked, and the scan of
+    /// the RAT it replaced read one byte per page of RAM each time (half a
+    /// million on a 2 GiB machine), up to a sixth of the CPU under emulation.
+    /// Takes no lock, as the scan did not: a count read while a run is
+    /// allocated or freed on another CPU can be off by that run.
+    /// </remarks>
     public static void GetPageCountsByType(
         out ulong empty,
         out ulong gcHeap,
@@ -876,24 +903,18 @@ internal static unsafe class PageAllocator
             return;
         }
 
-        for (ulong i = 0; i < TotalPageCount; i++)
-        {
-            byte b = s_mRAT[i];
-            switch ((PageType)b)
-            {
-                case PageType.Empty: empty++; break;
-                case PageType.GCHeap: gcHeap++; break;
-                case PageType.HeapSmall: heapSmall++; break;
-                case PageType.HeapMedium: heapMedium++; break;
-                case PageType.HeapLarge: heapLarge++; break;
-                case PageType.Unmanaged: unmanaged++; break;
-                case PageType.PageDirectory: pageDirectory++; break;
-                case PageType.PageAllocator: pageAllocator++; break;
-                case PageType.SMT: smt++; break;
-                case PageType.Extension: extension++; break;
-                default: unknown++; break;
-            }
-        }
+        empty = s_entryCounts[(byte)PageType.Empty];
+        gcHeap = s_entryCounts[(byte)PageType.GCHeap];
+        heapSmall = s_entryCounts[(byte)PageType.HeapSmall];
+        heapMedium = s_entryCounts[(byte)PageType.HeapMedium];
+        heapLarge = s_entryCounts[(byte)PageType.HeapLarge];
+        unmanaged = s_entryCounts[(byte)PageType.Unmanaged];
+        pageDirectory = s_entryCounts[(byte)PageType.PageDirectory];
+        pageAllocator = s_entryCounts[(byte)PageType.PageAllocator];
+        smt = s_entryCounts[(byte)PageType.SMT];
+        extension = s_entryCounts[(byte)PageType.Extension];
+        unknown = TotalPageCount - empty - gcHeap - heapSmall - heapMedium - heapLarge - unmanaged
+            - pageDirectory - pageAllocator - smt - extension;
     }
 
     internal static void DumpPageCounts()
@@ -925,4 +946,13 @@ internal static unsafe class PageAllocator
         if (unknown > 0) { Serial.WriteString("  Unknown/Other: "); Serial.WriteNumber(unknown); Serial.WriteString("\n"); }
         Serial.WriteString("  Total: "); Serial.WriteNumber(TotalPageCount); Serial.WriteString("\n");
     }
+}
+
+/// <summary>
+/// One count per value a RAT entry can hold, indexed by the entry's byte.
+/// </summary>
+[InlineArray(256)]
+internal struct RatEntryCounts
+{
+    private ulong _element0;
 }

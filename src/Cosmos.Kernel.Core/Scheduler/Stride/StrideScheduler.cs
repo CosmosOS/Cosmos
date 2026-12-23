@@ -244,6 +244,24 @@ internal class StrideScheduler : IScheduler
             threadData.Pass = (long)cpuData.GlobalPass;
         }
 
+        // The idle thread goes behind every thread that is ready. It is only
+        // charged for the ticks that land while it runs, and a wait gives its
+        // turn up before one does (SchedulerManager.YieldThread): queued by its
+        // own pass, it would stay at the head and be picked again at once.
+        // A Run that works rather than waits is charged each tick it runs,
+        // so it still takes turns with the other threads.
+        if (thread.IsIdle)
+        {
+            for (int i = 0; i < cpuData.RunQueue.Count; i++)
+            {
+                StrideThreadData? otherData = ThreadDataOf(cpuData.RunQueue[i]);
+                if (otherData is not null && otherData.Pass >= threadData.Pass)
+                {
+                    threadData.Pass = otherData.Pass + 1;
+                }
+            }
+        }
+
         InsertByPass(cpuData, thread);
     }
 

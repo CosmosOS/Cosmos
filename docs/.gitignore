@@ -7,3 +7,5 @@
 /**/bin/
 /**/obj/
 _site
+# The audio files of the narrated pages (.github/scripts/docs-audio.py).
+_audio

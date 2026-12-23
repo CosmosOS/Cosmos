@@ -1,7 +1,47 @@
 <Project>
   <Import Project="src/Cosmos.Build.Common/build/Cosmos.ArchitecturePicker.props" />
+  <!--
+    The .NET a kernel can target. The libraries compiled into a kernel, listed in
+    CosmosKernelLibraryNames, build once for each, so a kernel gets the assemblies
+    of its own target framework from the same packages (lib/<tfm>, or
+    runtimes/<rid>/lib/<tfm> for the multi-arch ones) and their code can use the
+    newer API under #if NET11_0_OR_GREATER. A listed project sets no
+    TargetFramework of its own. Everything else (the tools, the MSBuild tasks,
+    the unit tests) targets net10.0.
+  -->
   <PropertyGroup>
+    <CosmosKernelTargetFrameworks>net10.0;net11.0</CosmosKernelTargetFrameworks>
+    <CosmosKernelLibraryNames>
+      Cosmos.Kernel;
+      Cosmos.Kernel.Boot.Limine;
+      Cosmos.Kernel.Core;
+      Cosmos.Kernel.Core.ARM64;
+      Cosmos.Kernel.Core.X64;
+      Cosmos.Kernel.Debug;
+      Cosmos.Kernel.Drivers;
+      Cosmos.Kernel.HAL;
+      Cosmos.Kernel.HAL.ARM64;
+      Cosmos.Kernel.HAL.X64;
+      Cosmos.Kernel.Plugs;
+      Cosmos.Kernel.System;
+      Cosmos.Kernel.Tests.Drivers.Library;
+      Cosmos.TestRunner.Framework
+    </CosmosKernelLibraryNames>
+    <_CosmosKernelLibraryNames>;$([System.Text.RegularExpressions.Regex]::Replace('$(CosmosKernelLibraryNames)', '\s', ''));</_CosmosKernelLibraryNames>
+    <_CosmosIsKernelLibrary>$(_CosmosKernelLibraryNames.Contains(';$(MSBuildProjectName);'))</_CosmosIsKernelLibrary>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(_CosmosIsKernelLibrary)' == 'true'">
+    <TargetFrameworks>$(CosmosKernelTargetFrameworks)</TargetFrameworks>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(_CosmosIsKernelLibrary)' != 'true'">
     <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The tools (cosmos, cosmos.patcher), the test runner and the unit tests
+         run on the newest .NET installed when .NET 10 is not: a machine with
+         only the .NET 11 SDK runs them on .NET 11. -->
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -13,6 +53,10 @@
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>true</AppendRuntimeIdentifierToOutputPath>
     <UseArtifactsOutput>true</UseArtifactsOutput>
+    <!-- The repository's artifacts folder, also for a project under a nested
+         Directory.Build.props (tests/Kernels), whose folder the SDK would
+         otherwise take. -->
+    <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
     <!--pack as nuget-->
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <!--pack as nuget-->
@@ -52,7 +96,7 @@
          see the same value the setup script generated)
 
     Everything else (Directory.Packages.props, the Cosmos.Sdk shipped Sdk.props,
-    the cosmos-kernel template, Cosmos.Kernel's generated VersionString and
+    the kernel templates, Cosmos.Kernel's generated VersionString and
     kmain_version.h, the BuildCache test fixture) derives from $(VersionPrefix).
   -->
   <PropertyGroup>

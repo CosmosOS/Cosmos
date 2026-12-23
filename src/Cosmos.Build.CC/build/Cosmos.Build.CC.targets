@@ -36,8 +36,6 @@
       <!-- Architecture-specific flags with target for cross-compilation -->
       <CCCompilerFlags Condition="'$(TargetArchitecture)' == 'x64'">$(CCCompilerFlags) --target=x86_64-elf -DARCH_X64 -m64 -mcmodel=kernel -fno-PIC -ffreestanding</CCCompilerFlags>
       <CCCompilerFlags Condition="'$(TargetArchitecture)' == 'arm64'">$(CCCompilerFlags) --target=aarch64-none-elf -DARCH_ARM64 -march=armv8-a -mcmodel=large -fno-PIC -ffreestanding -mno-outline-atomics</CCCompilerFlags>
-      <!-- Add include paths from GCCIncludePath items -->
-      <CCCompilerFlags Condition="'@(GCCIncludePath)' != ''">$(CCCompilerFlags) @(GCCIncludePath->'-I%(Identity)', ' ')</CCCompilerFlags>
     </PropertyGroup>
 
     <!-- Create output directory if needed -->
@@ -53,12 +51,15 @@
 
     <Message Text="[CC] C source files: @(CSourceFiles->Count())" Importance="High" />
 
-    <!-- Single invocation with all C files -->
+    <!-- Single invocation with all C files. The GCCIncludePath items go to the
+         task as paths, which quotes each: one of them sits in the NuGet cache,
+         under a user profile whose name can hold a space. -->
     <CCBuildTask
       CCPath="$(CCPath)"
       SourceFiles="@(CSourceFiles)"
       OutputPath="$(CCOutputPath)"
-      CompilerFlags="$(CCCompilerFlags)" />
+      CompilerFlags="$(CCCompilerFlags)"
+      IncludePaths="@(GCCIncludePath)" />
 
     <Message Text="[CC] C files compiled to object files in: $(CCOutputPath)" Importance="High" />
   </Target>

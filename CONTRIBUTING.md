@@ -49,10 +49,10 @@ Stack trace (raw return addresses, symbolicate with nm):
   [0]  0xFFFFFFFF80050947
 ```
 
-The built kernel ELF at `bin/<Config>/net10.0/linux-<arch>/<KernelName>.elf` contains the symbols to resolve them:
+The built kernel ELF at `bin/<Config>/net11.0/linux-<arch>/<KernelName>.elf` contains the symbols to resolve them:
 
 ```bash
-addr2line -e bin/Debug/net10.0/linux-x64/MyKernel.elf -f -C 0xFFFFFFFF80050A1E 0xFFFFFFFF80050947
+addr2line -e bin/Debug/net11.0/linux-x64/MyKernel.elf -f -C 0xFFFFFFFF80050A1E 0xFFFFFFFF80050947
 ```
 
 The `ip` address is where the CPU faulted; the numbered entries are the call chain. Paste the resolved names into the issue, or attach the `.elf` file so maintainers can resolve them.
@@ -70,7 +70,7 @@ The `ip` address is where the CPU faulted; the numbered entries are the call cha
 
 ## Development Setup
 
-Requires .NET SDK 10.0.100+ (see `global.json`). See [Dev Container Setup](docs/articles/dev/install-dev.md) for the full description of the bootstrap script.
+Requires .NET SDK 11.0.100+ (see `global.json`). See [Dev Container Setup](docs/articles/dev/install-dev.md) for the full description of the bootstrap script.
 
 ```bash
 ./.devcontainer/postCreateCommand.sh    # build all packages, install the cosmos and cosmos-patcher tools
@@ -95,6 +95,7 @@ dotnet test tests/Cosmos.Tests.Patcher            # one build-toolchain suite; S
 dotnet test tests/Cosmos.Kernel.Tests.System      # host-side unit tests of Cosmos.Kernel.System
 make test KERNEL=Memory         # kernel integration suite in QEMU
 make test KERNEL=Memory ARCH=arm64
+make test KERNEL=Memory FRAMEWORK=net10.0   # the same suite built for .NET 10
 ```
 
 Before submitting a PR, run the suites relevant to the change. CI runs both architectures; a PR needs both green.

@@ -167,14 +167,6 @@ public class UdpClient : IDisposable
     {
         ThrowIfDisposed();
 
-        Serial.WriteString("[UdpClient] Send to ");
-        Serial.WriteString(dest.ToString());
-        Serial.WriteString(":");
-        Serial.WriteNumber((ulong)destPort);
-        Serial.WriteString(" _localPort=");
-        Serial.WriteNumber((ulong)_localPort);
-        Serial.WriteString("\n");
-
         Address? source = IPConfig.FindNetwork(dest);
         if (source is null)
         {
@@ -182,14 +174,8 @@ public class UdpClient : IDisposable
             throw new InvalidOperationException("No configured interface can reach the destination address.");
         }
 
-        Serial.WriteString("[UdpClient] Source IP: ");
-        Serial.WriteString(source.ToString());
-        Serial.WriteString("\n");
-
         UdpPacket packet = new(source, dest, (ushort)_localPort, (ushort)destPort, data);
-        Serial.WriteString("[UdpClient] UdpPacket created, adding to outgoing buffer\n");
         packet.Network.Enqueue();
-        Serial.WriteString("[UdpClient] Packet added to outgoing buffer\n");
     }
 
     /// <summary>

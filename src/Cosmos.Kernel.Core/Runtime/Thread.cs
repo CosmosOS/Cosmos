@@ -89,10 +89,16 @@ internal class Thread
     }
 
     /// <summary>
-    /// Backs <c>Thread.Yield</c>, and through it CoreLib's spin waits: asks
-    /// the next interrupt exit to switch, and returns before it does.
+    /// Backs <c>Thread.Yield</c>, and through it CoreLib's spin waits: raises
+    /// the reschedule interrupt when the policy has a thread queued on this
+    /// CPU (<see cref="SchedulerManager.YieldThread"/>).
     /// </summary>
-    /// <returns>0: no other thread has run yet when it returns.</returns>
+    /// <returns>
+    /// 0, as NativeAOT returns on Linux, where <c>sched_yield</c> does not
+    /// say whether a switch took place: nothing records it here either, and a
+    /// policy whose <see cref="IScheduler.PickNext"/> returns the current
+    /// thread keeps the caller on the CPU.
+    /// </returns>
     [RuntimeExport("RhYield")]
     internal static int RhYield()
     {

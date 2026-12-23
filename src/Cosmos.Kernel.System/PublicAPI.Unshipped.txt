@@ -79,6 +79,8 @@ Cosmos.Kernel.System.Audio.WaveHeader.Format.get -> Cosmos.Kernel.HAL.Devices.Au
 Cosmos.Kernel.System.Audio.WaveHeader.FrameCount.get -> uint
 Cosmos.Kernel.System.Audio.WaveHeader.SampleRate.get -> uint
 Cosmos.Kernel.System.Audio.WaveHeader.WaveHeader() -> void
+Cosmos.Kernel.System.ConsoleExtensions
+Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!)
 Cosmos.Kernel.System.Diagnostics.DeviceNodeInfo
 Cosmos.Kernel.System.Diagnostics.DeviceNodeInfo.BusName.get -> string!
 Cosmos.Kernel.System.Diagnostics.DeviceNodeInfo.ChildCount.get -> int
@@ -686,6 +688,8 @@ Cosmos.Kernel.System.Input.Layouts.USDvorakLayout
 Cosmos.Kernel.System.Input.Layouts.USDvorakLayout.USDvorakLayout() -> void
 Cosmos.Kernel.System.Input.Layouts.USStandardLayout
 Cosmos.Kernel.System.Input.Layouts.USStandardLayout.USStandardLayout() -> void
+Cosmos.Kernel.System.Input.Layouts.ITStandardLayout
+Cosmos.Kernel.System.Input.Layouts.ITStandardLayout.ITStandardLayout() -> void
 Cosmos.Kernel.System.Input.MouseManager
 Cosmos.Kernel.System.Internal.KernelEntry
 Cosmos.Kernel.System.Kernel
@@ -828,7 +832,9 @@ Cosmos.Kernel.System.Sessions.ConsoleSession.CursorLeft.get -> int
 Cosmos.Kernel.System.Sessions.ConsoleSession.CursorTop.get -> int
 Cosmos.Kernel.System.Sessions.ConsoleSession.EnqueueInput(Cosmos.Kernel.System.Input.KeyEvent! key) -> void
 Cosmos.Kernel.System.Sessions.ConsoleSession.ExplicitBackground.get -> System.ConsoleColor?
+Cosmos.Kernel.System.Sessions.ConsoleSession.ExplicitBackgroundColor.get -> System.Drawing.Color?
 Cosmos.Kernel.System.Sessions.ConsoleSession.ExplicitForeground.get -> System.ConsoleColor?
+Cosmos.Kernel.System.Sessions.ConsoleSession.ExplicitForegroundColor.get -> System.Drawing.Color?
 Cosmos.Kernel.System.Sessions.ConsoleSession.Id.get -> int
 Cosmos.Kernel.System.Sessions.ConsoleSession.IsActive.get -> bool
 Cosmos.Kernel.System.Sessions.ConsoleSession.IsClosed.get -> bool
@@ -941,6 +947,14 @@ static Cosmos.Kernel.System.Audio.AudioPlayback.TryStart(Cosmos.Kernel.System.Au
 static Cosmos.Kernel.System.Audio.MemoryAudioStream.FromWave(byte[]! file) -> Cosmos.Kernel.System.Audio.MemoryAudioStream!
 static Cosmos.Kernel.System.Audio.WaveAudioStream.TryOpen(Cosmos.Kernel.System.FileSystem.IVfsFileHandle! file, out Cosmos.Kernel.System.Audio.WaveAudioStream? stream) -> bool
 static Cosmos.Kernel.System.Audio.WaveHeader.TryParse(System.ReadOnlySpan<byte> file, out Cosmos.Kernel.System.Audio.WaveHeader header) -> bool
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).GetBackgroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).GetForegroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetBackgroundColor(System.Drawing.Color color) -> void
+static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetForegroundColor(System.Drawing.Color color) -> void
+static Cosmos.Kernel.System.ConsoleExtensions.GetBackgroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.GetForegroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.SetBackgroundColor(System.Drawing.Color color) -> void
+static Cosmos.Kernel.System.ConsoleExtensions.SetForegroundColor(System.Drawing.Color color) -> void
 static Cosmos.Kernel.System.Diagnostics.DriverDiagnostics.DeviceCount.get -> int
 static Cosmos.Kernel.System.Diagnostics.DriverDiagnostics.DriverCount.get -> int
 static Cosmos.Kernel.System.Diagnostics.DriverDiagnostics.GetTotalHeldResourceCount() -> int
@@ -1069,6 +1083,7 @@ static Cosmos.Kernel.System.KernelFeatures.Storage.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.Timer.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.Uart.get -> bool
 static Cosmos.Kernel.System.KernelFeatures.Usb.get -> bool
+static Cosmos.Kernel.System.KernelFeatures.BootConsole.get -> bool
 static Cosmos.Kernel.System.Network.Address.operator !=(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> bool
 static Cosmos.Kernel.System.Network.Address.operator &(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> Cosmos.Kernel.System.Network.MaskedAddress
 static Cosmos.Kernel.System.Network.Address.operator ==(Cosmos.Kernel.System.Network.Address! a, Cosmos.Kernel.System.Network.Address! b) -> bool

@@ -1,5 +1,5 @@
 ---
-source_hash: 86a75862e5053e5fdca2ca093d3a1a3f11e645a6
+source_hash: 5681ca2dbc81f2647e1919ef2dd1d05a337ed698
 ---
 <a id="credits"></a>
 
@@ -16,8 +16,9 @@ Code copié dans ce dépôt (les adaptations locales sont notées dans un `READM
 | Projet | Licence | Utilisé pour | Emplacement |
 |---|---|---|---|
 | [BigGustave](https://github.com/EliotJones/BigGustave) | Unlicense | Décodage PNG (`Cosmos.Kernel.System.Graphics.Png`) | `src/Cosmos.Kernel.System/ThirdParty/BigGustave/` |
-| [SharpZipLib](https://github.com/icsharpcode/SharpZipLib) | MIT | Décompression DEFLATE/zlib managée pour le décodeur PNG | `src/Cosmos.Kernel.System/ThirdParty/SharpZipLib/` |
+| [SharpZipLib](https://github.com/icsharpcode/SharpZipLib) | MIT | Décompression DEFLATE managée pour le décodeur PNG et pour `DeflateStream`, `ZLibStream` et `GZipStream` | `src/Cosmos.Kernel.System/ThirdParty/SharpZipLib/` |
 | [LunarFonts](https://github.com/Relfos/LunarFonts) | MIT | Chargement et rastérisation TrueType (`TrueTypeFont`) | `src/Cosmos.Kernel.System/ThirdParty/LunarFonts/` |
+| [Brotli](https://github.com/google/brotli) | MIT | Décompression Brotli managée pour `BrotliStream` et `BrotliDecoder` : le dictionnaire statique, les tables de transformation et de contexte, et le décodeur, porté depuis celui de Brotli | `src/Cosmos.Kernel.System/ThirdParty/Brotli/` (les tables) et `src/Cosmos.Kernel.System/Compression/` : `BrotliDecompressor*.cs` et `BrotliHuffman.cs` (le portage du décodeur) |
 | [Spleen](https://github.com/fcambus/spleen) | BSD-2-Clause | La police 16x32 par défaut de la console et du canvas | `src/Cosmos.Kernel.System/Graphics/Fonts/` |
 | [Cosm3D](https://github.com/Samma2009/Cosm3D) | MIT | La couche de commandes SVGA3D et le canvas du pilote d'écran VMware SVGA II (`Cosmos.Kernel.Drivers.Pci.Display.VmwareSvga.VmwareSvga3D`, `VmwareSvgaCanvas3D`) | `src/Cosmos.Kernel.Drivers/Pci/Display/VmwareSvga/` : `VmwareSvga3D.cs`, `VmwareSvgaCanvas3D.cs` ainsi que le vocabulaire de `Enums/` et `Structs/` |
 
