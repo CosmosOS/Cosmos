@@ -13,6 +13,7 @@
 .global _native_cpu_set_block
 .global _native_cpu_read_index
 .global _native_cpu_block_address
+.global X86Base_CpuId
 .global RhCpuIdEx
 
 // The per-CPU block (SMP phase 1; Core/CPU/PerCpuBlock.cs is the layout's home): IA32_GS_BASE
@@ -114,10 +115,12 @@ _native_cpu_block_address:
     mov     rax, qword ptr gs:[PERCPU_SELF]
     ret
 
-// NativeAOT runtime helper backing System.Runtime.Intrinsics.X86.X86Base.CpuId.
-// void RhCpuIdEx(int* cpuInfo /*RDI*/, int functionId /*ESI*/, int subFunctionId /*EDX*/)
+// The helper behind System.Runtime.Intrinsics.X86.X86Base.CpuId: the QCall
+// X86Base_CpuId of .NET 11, RhCpuIdEx in .NET 10.
+// void X86Base_CpuId(int* cpuInfo /*RDI*/, int functionId /*ESI*/, int subFunctionId /*EDX*/)
 // Mirrors dotnet/runtime nativeaot amd64 MiscStubs; RBX is callee-saved and
 // clobbered by CPUID, so preserve it.
+X86Base_CpuId:
 RhCpuIdEx:
     push    rbx
     mov     r8, rdi         // cpuInfo out pointer (CPUID clobbers all four regs)

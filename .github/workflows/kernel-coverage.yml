@@ -14,6 +14,10 @@ permissions:
   contents: read
   checks: write
 
+# Every suite runs for net11.0 only (frameworks below): the report unions
+# method hits per architecture, and Core does not have the same methods in
+# its net10.0 build, so a union over both builds would mix two method sets.
+
 jobs:
   # ── Setup ─────────────────────────────────────────────────────────────────────
   setup:
@@ -33,6 +37,7 @@ jobs:
       timeout_arm64: 90
       step_timeout_minutes: 5
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Memory ────────────────────────────────────────────────────────────────────
   memory-tests:
@@ -47,6 +52,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── TypeCasting ───────────────────────────────────────────────────────────────
   typecasting-tests:
@@ -61,6 +67,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Timer ─────────────────────────────────────────────────────────────────────
   timer-tests:
@@ -75,6 +82,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Network ───────────────────────────────────────────────────────────────────
   network-tests:
@@ -89,6 +97,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Runtime ───────────────────────────────────────────────────────────────────
   runtime-tests:
@@ -103,6 +112,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Threading ─────────────────────────────────────────────────────────────────
   threading-tests:
@@ -119,6 +129,7 @@ jobs:
       timeout_arm64: 240
       step_timeout_minutes: 12
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Graphic ───────────────────────────────────────────────────────────────────
   graphic-tests:
@@ -133,6 +144,7 @@ jobs:
       timeout_arm64: 90
       step_timeout_minutes: 5
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Power ─────────────────────────────────────────────────────────────────────
   power-tests:
@@ -147,6 +159,7 @@ jobs:
       timeout_arm64: 270
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── GarbageCollector ──────────────────────────────────────────────────────────
   garbagecollector-tests:
@@ -161,6 +174,7 @@ jobs:
       timeout_arm64: 180
       step_timeout_minutes: 10
       coverage: true
+      frameworks: '["net11.0"]'
 
   # ── Coverage Report ──────────────────────────────────────────────────────────
   coverage-report:

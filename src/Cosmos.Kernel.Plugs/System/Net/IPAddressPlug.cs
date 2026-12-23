@@ -13,8 +13,8 @@ public static class IPAddressPlug
     public const int IPv4AddressBytes = 4;
     public const int IPv6AddressBytes = 16;
 
-    // Store address data per instance (public for cross-assembly access when patched)
-    public static readonly Dictionary<int, uint> _addresses = [];
+    // Store address data per instance
+    internal static readonly PlugTable<uint> s_addresses = new();
 
     // Use object memory address as unique ID (RuntimeHelpers.GetHashCode not available in bare metal)
     public static unsafe int GetId(IPAddress aThis) => (int)*(nint*)Unsafe.AsPointer(ref aThis);
@@ -23,7 +23,7 @@ public static class IPAddressPlug
     public static void Ctor(IPAddress aThis, long address)
     {
         int id = GetId(aThis);
-        _addresses[id] = (uint)address;
+        s_addresses[id] = (uint)address;
     }
 
     [PlugMember(".ctor")]
@@ -44,12 +44,12 @@ public static class IPAddressPlug
         int id = GetId(aThis);
         if (address.Length == IPv4AddressBytes)
         {
-            _addresses[id] = (uint)((address[0] << 0) | (address[1] << 8) | (address[2] << 16) | (address[3] << 24));
+            s_addresses[id] = (uint)((address[0] << 0) | (address[1] << 8) | (address[2] << 16) | (address[3] << 24));
         }
         else if (address.Length == IPv6AddressBytes)
         {
             // IPv6 not fully supported yet
-            _addresses[id] = 0;
+            s_addresses[id] = 0;
         }
         else
         {
@@ -68,7 +68,7 @@ public static class IPAddressPlug
     public static byte[] GetAddressBytes(IPAddress aThis)
     {
         int id = GetId(aThis);
-        uint addr = _addresses.TryGetValue(id, out uint a) ? a : 0;
+        uint addr = s_addresses.TryGetValue(id, out uint a) ? a : 0;
         return
         [
             (byte)(addr & 0xFF),
@@ -82,7 +82,7 @@ public static class IPAddressPlug
     public static string ToString(IPAddress aThis)
     {
         int id = GetId(aThis);
-        uint addr = _addresses.TryGetValue(id, out uint a) ? a : 0;
+        uint addr = s_addresses.TryGetValue(id, out uint a) ? a : 0;
         // Use simple string concatenation with manual byte conversion to avoid resource loading
         return ByteToString((byte)(addr & 0xFF)) + "." +
                ByteToString((byte)((addr >> 8) & 0xFF)) + "." +
@@ -179,6 +179,6 @@ public static class IPAddressPlug
     public static uint GetAddress(IPAddress aThis)
     {
         int id = GetId(aThis);
-        return _addresses.TryGetValue(id, out uint a) ? a : 0;
+        return s_addresses.TryGetValue(id, out uint a) ? a : 0;
     }
 }

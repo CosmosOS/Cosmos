@@ -18,4 +18,14 @@ public unsafe partial class StartupCodeHelpersPlug
     {
         return ManagedModule.GetLoadedModules(outputModules);
     }
+
+    /// <summary>
+    /// The modules, for CoreLib's readers of module sections: the resolver of the
+    /// dispatch cells of interface and generic virtual calls among them.
+    /// </summary>
+    [PlugMember]
+    internal static ReadOnlySpan<TypeManagerHandle> GetLoadedModules()
+    {
+        return ManagedModule.LoadedModules;
+    }
 }

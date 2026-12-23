@@ -60,24 +60,39 @@ public static class StorageManager
         /// <summary>The partitions found on the device, in on-disk order; replaced whole by a rescan.</summary>
         public Partition[] Partitions { get; }
 
+        /// <summary>
+        /// Whether <see cref="UnregisterDevice"/> has started on the device:
+        /// it is still listed while its mounts are detached, and takes no
+        /// new mount.
+        /// </summary>
+        public bool Leaving { get; }
+
         /// <summary>Builds an entry.</summary>
         /// <param name="device">The block device.</param>
         /// <param name="nodePath">The path of the kit node whose driver published it, or null when hand-registered.</param>
         /// <param name="driverName">The name of the kit driver that published it, or null when hand-registered.</param>
         /// <param name="partitions">The partitions found on it, in on-disk order.</param>
-        public BlockDeviceEntry(IBlockDevice device, string? nodePath, string? driverName, Partition[] partitions)
+        /// <param name="leaving">Whether the device is being unregistered.</param>
+        public BlockDeviceEntry(IBlockDevice device, string? nodePath, string? driverName, Partition[] partitions, bool leaving = false)
         {
             Device = device;
             NodePath = nodePath;
             DriverName = driverName;
             Partitions = partitions;
+            Leaving = leaving;
         }
 
         /// <summary>The same entry with another partition list.</summary>
         /// <param name="partitions">The new partitions.</param>
         public BlockDeviceEntry WithPartitions(Partition[] partitions)
         {
-            return new(Device, NodePath, DriverName, partitions);
+            return new(Device, NodePath, DriverName, partitions, Leaving);
+        }
+
+        /// <summary>The same entry, marked as being unregistered.</summary>
+        public BlockDeviceEntry AsLeaving()
+        {
+            return new(Device, NodePath, DriverName, Partitions, leaving: true);
         }
     }
 
@@ -120,10 +135,12 @@ public static class StorageManager
 
     /// <summary>
     /// Gets the primary block device: the first entry of <see cref="Devices"/>
-    /// in the manager's order (a kit disk before a hand-registered one, the
+    /// in the manager's order (a writable disk before a read-only medium
+    /// such as a CD-ROM, a kit disk before a hand-registered one, the
     /// lowest node path among kit disks, then registration order), or
     /// <see langword="null"/> when storage is compiled out or no device is
-    /// registered.
+    /// registered. A kernel booted from a CD with no disk attached gets
+    /// the CD.
     /// </summary>
     public static IBlockDevice? PrimaryDevice
     {
@@ -140,9 +157,11 @@ public static class StorageManager
     public static int DeviceCount => s_devices?.Length ?? 0;
 
     /// <summary>
-    /// Every registered block device, in the manager's order: kit disks by
-    /// node path, then hand-registered disks in registration order. Empty
-    /// before initialization and when storage support is compiled out.
+    /// Every registered block device, in the manager's order: writable
+    /// devices first, kit disks by node path, then hand-registered disks in
+    /// registration order, and read-only media (a CD-ROM drive) after them
+    /// in the same order. Empty before initialization and when storage
+    /// support is compiled out.
     /// </summary>
     public static IReadOnlyList<IBlockDevice> Devices => s_devices ?? [];
 
@@ -307,20 +326,27 @@ public static class StorageManager
 
     /// <summary>
     /// Forgets a block device that is gone (a USB disk pulled out, a kit disk
-    /// withdrawn): it leaves <see cref="Devices"/>, its partitions leave
-    /// <see cref="Partitions"/>, and the filesystems mounted from them are
-    /// detached from the VFS without a flush, since the device can take no
-    /// more writes. When it was the primary device, the first one left
-    /// takes its place: the order of the rest does not change. Thread
-    /// context: the kit worker in a teardown.
+    /// withdrawn): the filesystems mounted from its partitions are detached
+    /// from the VFS without a flush, since the device can take no more
+    /// writes, then it leaves <see cref="Devices"/> and its partitions leave
+    /// <see cref="Partitions"/>. The mounts go first, so a reader that finds
+    /// the device gone never finds a mount over it, and the device is marked
+    /// as leaving before they go, so no mount is made on it between the two
+    /// steps. When it was the primary device, the first one left takes its
+    /// place: the order of the rest does not change. Thread context: the
+    /// kit worker in a teardown.
     /// </summary>
     /// <param name="device">The device that is gone.</param>
     internal static void UnregisterDevice(IBlockDevice device)
     {
-        if (s_entries is null)
+        if (s_entries is null || !TryMarkLeaving(device))
         {
             return;
         }
+
+        // Between the two holds of the mutation lock, not inside one: the
+        // detach takes the mount lock, and the two locks never nest.
+        VfsManager.DetachMounts(device);
 
         bool wasPrimary;
         IBlockDevice? next;
@@ -366,7 +392,65 @@ public static class StorageManager
         }
 
         Serial.WriteString("\n");
-        VfsManager.DetachMounts(device);
+    }
+
+    /// <summary>
+    /// Marks a registered device as leaving, the first step of
+    /// <see cref="UnregisterDevice"/>: from then on
+    /// <see cref="AcceptsMounts"/> answers false for it. Only the entry
+    /// table is replaced, since the two flat arrays list the same devices
+    /// and partitions as before.
+    /// </summary>
+    /// <param name="device">The device that is gone.</param>
+    /// <returns>False when the device is not registered, or is already leaving because another caller is unregistering it.</returns>
+    private static bool TryMarkLeaving(IBlockDevice device)
+    {
+        s_mutationLock.Acquire();
+        try
+        {
+            BlockDeviceEntry[]? entries = s_entries;
+            if (entries is null)
+            {
+                return false;
+            }
+
+            int index = IndexOf(entries, device);
+            if (index < 0 || entries[index].Leaving)
+            {
+                return false;
+            }
+
+            BlockDeviceEntry[] marked = new BlockDeviceEntry[entries.Length];
+            Array.Copy(entries, marked, entries.Length);
+            marked[index] = entries[index].AsLeaving();
+            s_entries = marked;
+            return true;
+        }
+        finally
+        {
+            s_mutationLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Whether a filesystem may be mounted from a partition of
+    /// <paramref name="device"/>: the device is registered and
+    /// <see cref="UnregisterDevice"/> has not started on it. Takes no lock
+    /// and allocates nothing, so <see cref="VfsManager"/> asks under its
+    /// mount lock. The mark is never cleared: a registered device that
+    /// stopped accepting mounts does not accept one again.
+    /// </summary>
+    /// <param name="device">The disk the partition lives on.</param>
+    internal static bool AcceptsMounts(IBlockDevice device)
+    {
+        BlockDeviceEntry[]? entries = s_entries;
+        if (entries is null)
+        {
+            return false;
+        }
+
+        int index = IndexOf(entries, device);
+        return index >= 0 && !entries[index].Leaving;
     }
 
     /// <summary>
@@ -393,10 +477,11 @@ public static class StorageManager
         s_mutationLock.Acquire();
         try
         {
-            // Unplugged while it was scanned: nothing left to rescan.
+            // Unplugged while it was scanned: nothing left to rescan, and
+            // a device that is leaving gets no new partition to mount.
             BlockDeviceEntry[] entries = s_entries;
             int index = IndexOf(entries, device);
-            if (index >= 0)
+            if (index >= 0 && !entries[index].Leaving)
             {
                 BlockDeviceEntry[] next = new BlockDeviceEntry[entries.Length];
                 Array.Copy(entries, next, entries.Length);
@@ -464,15 +549,24 @@ public static class StorageManager
     }
 
     /// <summary>
-    /// The order rule: a kit device (one with a node path) before a
-    /// hand-registered one; among kit devices the smaller node path by
-    /// ordinal comparison; equal paths and hand-registered devices compare
-    /// equal, so their registration order holds.
+    /// The order rule: a writable device before a read-only medium (a
+    /// CD-ROM), so <see cref="PrimaryDevice"/> is a disk a kernel can
+    /// write whenever one is there; then a kit device (one with a node
+    /// path) before a hand-registered one; among kit devices the smaller
+    /// node path by ordinal comparison; equal paths and hand-registered
+    /// devices compare equal, so their registration order holds.
     /// </summary>
     /// <param name="left">One entry.</param>
     /// <param name="right">The other.</param>
     private static int Compare(BlockDeviceEntry left, BlockDeviceEntry right)
     {
+        bool leftReadOnly = left.Device is IRemovableMedia { IsReadOnly: true };
+        bool rightReadOnly = right.Device is IRemovableMedia { IsReadOnly: true };
+        if (leftReadOnly != rightReadOnly)
+        {
+            return leftReadOnly ? 1 : -1;
+        }
+
         bool leftKit = left.NodePath is not null;
         bool rightKit = right.NodePath is not null;
         if (leftKit != rightKit)
@@ -512,6 +606,19 @@ public static class StorageManager
     private static List<Partition> ScanPartitions(IBlockDevice device)
     {
         List<Partition> partitions = [];
+
+        // A read-only medium (a CD-ROM) carries no partition table a kernel
+        // could write, and a 2048-byte-sector device reads an ISO's
+        // protective MBR at the wrong granularity anyway: its entries are
+        // in 512-byte units. The whole medium is its one partition, so a
+        // mount by index reaches the volume, as the Partitions contract
+        // promises for an unpartitioned host.
+        if (device is IRemovableMedia { IsReadOnly: true })
+        {
+            partitions.Add(new Partition(device, 0, device.BlockCount, 0u));
+            return partitions;
+        }
+
         try
         {
             if (Gpt.IsGpt(device))

@@ -104,7 +104,7 @@ public static partial class VfsManager
     /// <param name="flags">Mount flags.</param>
     /// <param name="mountPoint">Mount point (normalized to leading /, no trailing /).</param>
     /// <param name="mount">Resulting mount data.</param>
-    /// <returns><c>true</c> on success, <c>false</c> if the driver is missing, the partition is not registered, or the mount fails.</returns>
+    /// <returns><c>true</c> on success, <c>false</c> if the driver is missing, the partition is not registered, its disk is pulled out before the mount is made, or the mount fails.</returns>
     /// <remarks>
     /// The driver still receives the index as its source string:
     /// <see cref="IVfsFileSystemType.TryMount"/> takes a driver-specific source
@@ -140,18 +140,39 @@ public static partial class VfsManager
             return false;
         }
 
+        // A volume the driver cannot write is read-only whatever the caller
+        // asked for, so the mount records what it will enforce.
+        MountFlags effectiveFlags = superblock.IsReadOnly ? flags | MountFlags.ReadOnly : flags;
         string normalizedMountPoint = NormalizeMountPoint(mountPoint);
-        mount = new VfsMount(name, source.ToString(), normalizedMountPoint, fileSystemType, superblock, partition);
+        VfsMount made = new(name, source.ToString(), normalizedMountPoint, fileSystemType, superblock, partition, effectiveFlags);
+        bool added;
         s_mountLock.Acquire();
         try
         {
-            s_mounts = [.. s_mounts, mount];
+            // The disk may have been pulled out while the driver read it.
+            // Asked under the lock DetachMounts takes, and the storage
+            // manager marks a disk as leaving before it detaches its
+            // mounts: either this mount is in the table for that detach to
+            // find, or the mark is already set here.
+            added = partition is null || StorageManager.AcceptsMounts(partition.Host);
+            if (added)
+            {
+                s_mounts = [.. s_mounts, made];
+            }
         }
         finally
         {
             s_mountLock.Release();
         }
 
+        if (!added)
+        {
+            // The superblock is left unflushed, like the ones DetachMounts
+            // takes out: the disk takes no more writes.
+            return false;
+        }
+
+        mount = made;
         return true;
     }
 
@@ -290,7 +311,9 @@ public static partial class VfsManager
     /// Detaches every mount whose partition lives on <paramref name="host"/>,
     /// a disk that is gone. The mounts leave the table without their driver
     /// being asked to flush, since the disk takes no more writes; files still
-    /// open on them fail their next I/O.
+    /// open on them fail their next I/O. The storage manager calls it while
+    /// the disk is still in its lists and already marked as leaving, so a
+    /// mount on that disk is refused from here on.
     /// </summary>
     /// <param name="host">The disk that is gone.</param>
     internal static void DetachMounts(IBlockDevice host)
@@ -652,6 +675,17 @@ public static partial class VfsManager
         }
 
         return path.Length == mountPoint.Length || path[mountPoint.Length] == Path.DirectorySeparatorChar;
+    }
+
+    /// <summary>
+    /// True when the mount covering <paramref name="fullPath"/> is read-only
+    /// (<see cref="VfsMount.IsReadOnly"/>). A path no mount covers is not:
+    /// the virtual root has its own refusal.
+    /// </summary>
+    /// <param name="fullPath">The absolute path to check.</param>
+    internal static bool IsReadOnlyPath(string fullPath)
+    {
+        return FindMount(fullPath) is { IsReadOnly: true };
     }
 
     private static VfsMount? FindMount(string path)

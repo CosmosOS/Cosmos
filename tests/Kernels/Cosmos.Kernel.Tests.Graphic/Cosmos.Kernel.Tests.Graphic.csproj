@@ -4,7 +4,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
     <!-- The display tests read the experimental driver kit seam (COSMOS0003):
          the IDisplayModes, IHardwareCursor and ISvgaAdapter facets and the
          ICanvas3DFactory through DisplayDevice.TryGetFacet. -->
@@ -25,7 +24,7 @@
        VmwareSvgaDriver, with the firmware framebuffer retired since it was
        the same device; on `virtio-gpu`, which adds a virtio-gpu-pci beside
        the default adapter on both arches, the VirtioGpuDriver's display
-       beside the firmware one. Every cell registers the same 24 tests: the
+       beside the firmware one. Every cell registers the same 30 tests: the
        SVGA facet and FIFO wire tests skip without the adapter, the
        virtio-gpu state test skips without the device, and the cell is read
        from the device tree so a driver that failed to bind fails the suite

@@ -1,6 +1,6 @@
 ## Overview
 
-The scheduler is **[preemptive](sched-concepts/preemption.md)**, **[pluggable](../user/scheduler-plugging.md)**, and by default **[virtual-time fair-share](sched-concepts/virtual-time-fair-share.md)**. Every context switch happens in interrupt context: the hardware tick lands, the interrupt stub has already saved the current thread's registers on its stack, and the scheduler decides which saved stack the interrupt returns into. There is no dedicated scheduler thread and, today, no working voluntary switch: a thread runs until an interrupt exit switches away from it (the tick, or a device interrupt whose handler woke another thread), until it parks on a blocking primitive, or until it exits. Each linked term has a short background note in the [glossary](scheduler-glossary.md); pluggable links to the how-to instead.
+The scheduler is **[preemptive](sched-concepts/preemption.md)**, **[pluggable](../user/scheduler-plugging.md)**, and by default **[virtual-time fair-share](sched-concepts/virtual-time-fair-share.md)**. Every context switch happens in interrupt context: the hardware tick lands, the interrupt stub has already saved the current thread's registers on its stack, and the scheduler decides which saved stack the interrupt returns into. There is no dedicated scheduler thread, and nothing switches outside an interrupt: a thread runs until an interrupt exit switches away from it (the tick, or a device interrupt whose handler woke another thread), until it parks on a blocking primitive or yields to a queued thread, both of which raise an interrupt on its own CPU, or until it exits. Each linked term has a short background note in the [glossary](scheduler-glossary.md); pluggable links to the how-to instead.
 
 The design splits [policy from mechanism](sched-concepts/policy-and-mechanism.md). Mechanism is fixed and shared: the thread registry, the lifecycle transitions, the timer-tick entry, the assembly that saves and restores registers, and the bridge the GC scans threads through. Policy, everything that decides *which* thread runs *when*, is a single interface, [`IScheduler`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/IScheduler.cs), that any algorithm can implement. The default implementation is [Stride](#the-stride-policy), a virtual-time fair-share scheduler; [Writing a scheduler](../user/scheduler-plugging.md) shows how to replace it.
 
@@ -109,7 +109,7 @@ stateDiagram-v2
 | `MarkSleeping` | `Sleeping`, after computing `WakeupTime` | `OnThreadBlocked` | no halt; the caller parks itself (see [the park protocol](#the-park-protocol)) |
 | `Sleep` | via `MarkSleeping` | | then `Park` |
 | `Park` | none | none | sets `_needReschedule` and raises the controller's reschedule interrupt; returns once the thread runs again (see [Parking](#parking)) |
-| `YieldThread` | none | none; the switch it asks for calls `OnThreadYield` | sets `_needReschedule` and returns before the switch |
+| `YieldThread` | none | none; the switch it asks for calls `OnThreadYield` | when the policy has a thread queued, sets `_needReschedule` and raises the reschedule interrupt, as `Park` does, but does not wait for the switch (see [Yielding](#yielding)) |
 | `ExitThread` | `Dead` | `OnThreadExit` | runs the exit callback, returns the TLAB to the GC, clears the registry slot |
 
 Three details are deliberate:
@@ -138,7 +138,7 @@ The scheduler does not own a timer; it exposes `OnTimerInterrupt` and lets the p
 
 | Architecture | Scheduler tick | Software timers ([Timers and alarms](#timers-and-alarms)) |
 |--------------|----------------|------------------------------|
-| x64 | LAPIC timer, vector 239, periodic, 10 ms | PIT on IRQ 0, one-shot re-armed per interrupt |
+| x64 | LAPIC timer, vector 239, periodic, 10 ms | PIT on IRQ 0, one-shot re-armed per interrupt, 10 ms |
 | ARM64 | Generic Timer, INTID 30, re-armed per interrupt, 10 ms | same interrupt, dispatched before the scheduler tick |
 
 In both cases the handler passes the *configured* interval as `elapsedNs`, not a measured elapsed time, and computes the saved-context address itself: the managed IRQ entry receives a pointer to the general-register block, and the handler subtracts the SIMD save area (256 bytes on x64, 512 on ARM64) to recover the `ThreadContext` base. That address is what a preempted thread's `StackPointer` will hold.
@@ -206,9 +206,17 @@ A thread that blocks or sleeps gives the CPU away through `SchedulerManager.Park
 
 `Park` then waits until the state leaves `Blocked` or `Sleeping`, which happens once a wake readied the thread and the scheduler ran it again, or at once when the wake landed before the switch. Halting instead left the CPU idle for the rest of the tick every time a thread blocked. A thread parking before the controller can raise the interrupt still halts; the idle thread never parks at all (see the primitives below), and halts between its checks of the condition variable.
 
-### What there is not: a voluntary switch
+A thread must not park with interrupts masked. The reschedule interrupt and the tick would both stay pending, nothing could switch away from the thread or wake it, and the CPU would spin with the timer off until something outside killed the machine. `Park` checks the flag first and panics instead, naming the member that parked (`Mutex.Acquire`, `ConditionVariable.Wait`, `InterruptEvent.WaitCore`...), so a blocking lock reached from a masked section, or from under an IRQ-safe spinlock, stops the kernel with its location rather than freezing it without a word ([#3387](https://github.com/CosmosOS/Cosmos/issues/3387): the network stack's receive path ran masked and hung on a contended CoreLib lock).
 
-`SchedulerManager.Schedule` and `ContextSwitch.Switch` exist in the tree but have no callers, and neither can complete a synchronous switch: they only *stage* a target stack pointer, the staged switch is consumed on an interrupt exit, and a voluntary caller has no interrupt-saved register frame for that exit to restore (`Schedule`'s helper does not even save the outgoing stack pointer). The one voluntary-yield entry that works, the runtime's `RhYield` behind `Thread.Yield`, borrows the interrupt path instead: `YieldThread` sets `_needReschedule`, so the next hardware interrupt exit switches even when the quantum has not run out, and returns at once. That switch picks the replacement first and re-queues the yielding thread through `OnThreadYield` afterwards, exactly as a preemption does, so the thread is never queued while it still runs. The caller does not wait for the switch, and `Thread.Yield` always reports that no other thread ran: waiting would cost every call up to a tick, while CoreLib calls `Thread.Yield` once per spin of its spin-then-block loops (on one CPU, an idle thread pool worker spins 70 times before it parks, and `Thread.Start` spins until the new thread reports started). Halting until the switch made those loops last 70 ticks. A true synchronous switch would need its own save path (the equivalent of the IRQ stub's, entered from a call instead of an interrupt), which does not exist yet.
+### Yielding
+
+A thread that calls `Thread.Yield` gives the CPU away through the same interrupt. `Thread.Yield` reaches the runtime's `RhYield`, which calls `SchedulerManager.YieldThread`. When the policy has a thread queued on the CPU (its `GetRunQueueCount` is not 0), `YieldThread` sets `_needReschedule` and raises the reschedule interrupt, as `Park` does, and the interrupt's exit switches. The switch picks the replacement first and re-queues the yielding thread through `OnThreadYield` afterwards, exactly as a preemption does, so the thread is never queued while it still runs. Unlike `Park`, `YieldThread` does not wait for the switch: the interrupt lands a few instructions after the raise, usually before the call returns, and the caller resumes where it was taken once the policy gives it the CPU back. Before the interrupt controller can raise that interrupt, `YieldThread` only sets `_needReschedule`, and the next interrupt exit switches. When nothing is queued, or interrupts are masked, it returns at once and asks for nothing. This is what `SwitchToThread` does for `Thread.Yield` on Windows, which also yields only to a thread ready on the caller's processor.
+
+Switching at once when a thread is queued, and returning at once when none is, both matter because CoreLib calls `Thread.Yield` once per spin of its spin-then-block loops: on one CPU, an idle thread pool worker spins 70 times before it parks, and `Thread.Start` spins until the new thread reports started. A yield that halted until the switch made those loops last 70 ticks, and one that only set `_needReschedule` left the thread they waited for queued until the next interrupt exit, the tick at the latest, while the loop kept the CPU. Now each spin lets the policy pick among the queued threads at once, and a spin with nothing queued costs one call.
+
+`Thread.Yield` still reports that no other thread ran (`RhYield` returns 0), as NativeAOT does on Linux, where `sched_yield` does not say whether a switch took place. Here too nothing records it, and a policy may keep the yielding thread on the CPU: Stride never does, since `PickNext` takes the head of the queue before the yielding thread is back in it, but a `PickNext` that returns the current thread, as the [FIFO sketch](../user/scheduler-plugging.md#fifo-cooperative) does, keeps it.
+
+Nothing in the tree switches from a call, which is why a thread that gives the CPU up, by blocking or by yielding, raises an interrupt on its own CPU. `SchedulerManager.Schedule` and `ContextSwitch.Switch` exist but have no callers, and neither can complete a synchronous switch: they only *stage* a target stack pointer, the staged switch is consumed on an interrupt exit, and a call has no interrupt-saved register frame for that exit to restore (`Schedule`'s helper does not even save the outgoing stack pointer). Switching from a call would need a save path of its own, the equivalent of the IRQ stub's entered from a call instead of an interrupt.
 
 ---
 
@@ -232,7 +240,7 @@ What Stride does in each hook:
 | `OnThreadBlocked` | Save `Remain = Pass - GlobalPass`, remove from the queue, subtract tickets |
 | `OnThreadExit` | Remove from the queue, subtract tickets, drop the thread's bookkeeping |
 | `OnTick` | Advance the current thread's `Pass` and the CPU's `GlobalPass`; reschedule if the queue head's `Pass` is strictly lower, or the quantum elapsed |
-| `OnThreadYield` | Clamp `Pass` up to `GlobalPass` if it fell behind, then re-insert |
+| `OnThreadYield` | Clamp `Pass` up to `GlobalPass` if it fell behind, then re-insert; the idle thread goes behind every queued thread |
 | `PickNext` | Pop the head (lowest `Pass`); null on an empty queue, and the manager runs the idle thread |
 | `OnPickFailed` | Re-insert a thread the manager could not switch to |
 | `SelectCpu` | Honor `Pinned`; otherwise accept a CPU whose load (`TotalTickets`) is under 80% of the best load found so far |
@@ -287,13 +295,13 @@ flowchart TD
 
 [`Mutex`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Mutex.cs) is a recursive blocking lock: an owner reference, a recursion depth, and a FIFO wait list. A contended acquire parks by the protocol above on the first failed attempt; there is no spin-then-park stage. Release at depth zero performs a **direct hand-off**: still under the lock, it dequeues the head waiter and makes it the owner before readying it, so a running thread cannot barge in and retake the mutex during the waiter's wake-up latency. The woken waiter recognizes the hand-off (it owns the mutex it never explicitly acquired) and returns.
 
-Two special cases: the idle thread never parks (blocking it would just get it re-picked as the idle fallback), so it spin-acquires with interrupts enabled between attempts. And with no thread context at all (scheduler off or not yet ready), `Acquire`/`Release` are no-ops and `TryAcquire` succeeds, so early-boot code can run through mutex-protected paths.
+Two special cases: the idle thread never parks (blocking it would just get it re-picked as the idle fallback), so it spin-acquires with interrupts enabled between attempts, and between two of them gives the CPU to a ready thread, if there is one, through `SchedulerManager.YieldThread` ([Yielding](#yielding)), since the holder may be that thread. And with no thread context at all (scheduler off or not yet ready), `Acquire`/`Release` are no-ops and `TryAcquire` succeeds, so early-boot code can run through mutex-protected paths.
 
 ### ConditionVariable and Monitor
 
 [`ConditionVariable`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/ConditionVariable.cs) is wait/signal with mutex integration. `Wait(mutex)` inserts itself, releases the mutex, and blocks, all in one scope (rule 1; releasing the mutex outside the scope is the #357 bug), then re-acquires the mutex on wake. `WaitTimeout` parks through `MarkSleeping` with the deadline, and reports signaled-vs-timeout by membership (rule 3). `Signal` readies the FIFO head; `SignalAll` readies everyone.
 
-The same special case as `Mutex`: the idle thread never parks here either. It inserts itself and releases the mutex in the one scope, then checks the waiter list between halts until a `Signal` removes it or the deadline passes. It halts rather than spins, unlike the mutex (whose holds are short by contract) and the interrupt event (whose signal may come from an ISR with no interrupt after it): a condition-variable signal comes from a thread, which only runs on an interrupt exit, so the halt ends on the next tick at the latest, and a kernel pacing its `Run` with `Thread.Sleep` does not burn the CPU for the whole sleep. Parking it took its tickets out of the Stride total without the wake that returns them (the idle fallback puts it back as `Running`), so the total wrapped, `GlobalPass` froze, and threads created afterwards kept the main thread off the CPU; CoreLib's `Thread.Sleep` and `Thread.Join` reach this path through the low-level monitor, so the main kernel thread hits it constantly.
+The same special case as `Mutex`: the idle thread never parks here either. It inserts itself and releases the mutex in the one scope, then checks the waiter list between halts until a `Signal` removes it or the deadline passes. It halts rather than spins, unlike the mutex (whose holds are short by contract) and the interrupt event (whose signal may come from an ISR with no interrupt after it): a condition-variable signal comes from a thread, which only runs on an interrupt exit, so the halt ends on the next tick at the latest, and a kernel pacing its `Run` with `Thread.Sleep` does not burn the CPU for the whole sleep. Before each halt it gives the CPU to a thread that is ready on its CPU, if there is one: `SchedulerManager.YieldThread` ([Yielding](#yielding)) raises the reschedule interrupt, and Stride queues the idle thread behind every ready thread. It halts only when none is ready. It stays on the run queue while it waits, so each turn the policy gave it used to be spent halting until the next tick, and a kernel whose `Run` joined a thread left that thread about half the CPU. Parking it took its tickets out of the Stride total without the wake that returns them (the idle fallback puts it back as `Running`), so the total wrapped, `GlobalPass` froze, and threads created afterwards kept the main thread off the CPU; CoreLib's `Thread.Sleep` and `Thread.Join` reach this path through the low-level monitor, so the main kernel thread hits it constantly.
 
 [`Monitor`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Scheduler/Monitor.cs) composes one `Mutex` and one `ConditionVariable` into the classic monitor shape; its `Signal`/`SignalAll` also release the mutex, so signaling exits the monitor.
 
@@ -303,7 +311,7 @@ The same special case as `Mutex`: the idle thread never parks here either. It in
 
 Signals are **counted**, not latched: two signals wake two waiters, and signals arriving with no waiter are banked and consumed one per future wait (auto-reset). The signal side is interrupt-safe by construction: it takes the IRQ-safe lock, bumps the count, dequeues one waiter, and calls `ReadyThread`, with no allocation and no interface dispatch on the path (the waiter list is pre-sized to four, so typical waits do not allocate under the lock the interrupt handler spins on either). The `ReadyThread` sets `_needReschedule`, so the woken waiter runs on this same interrupt's exit path (see [Waking from an interrupt handler](#waking-from-an-interrupt-handler)).
 
-The wait side follows the park protocol, with two twists. Callers without park capability (the idle thread, or code running before the scheduler is ready) poll the signal count with interrupts enabled between checks and deliberately never halt: if the signaling interrupt fired just before a halt, no further interrupt might ever arrive to end it. And `Wait(maxIterations)` bounds the wait by loop passes, a hang-breaker for lost device interrupts rather than a clock.
+The wait side follows the park protocol, with two twists. Callers without park capability (the idle thread, or code running before the scheduler is ready) poll the signal count with interrupts enabled between checks, the idle thread giving the CPU to a ready thread between two of them, and deliberately never halt: if the signaling interrupt fired just before a halt, no further interrupt might ever arrive to end it. And `Wait(maxIterations)` bounds the wait by loop passes, a hang-breaker for lost device interrupts rather than a clock.
 
 ---
 
@@ -340,7 +348,7 @@ The scheduler is the GC's source of truth for stack roots; the full story is in 
 - **Parked threads are scanned conservatively from their saved state.** For each thread that is not currently running, the GC reads the saved `ThreadContext` through `SchedulerThread.GetContext()` and treats the saved general registers as root candidates (the SIMD area and the flags are skipped), then scans every pointer-sized word from `StackPointer` to the stack top. Precise scanning of parked threads needs return-address hijacking, tracked in issue [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385).
 - **The triggering thread is scanned precisely.** The thread that entered `Collect` reached it through a managed call chain, so its stack is walked frame by frame from GCInfo (see [Precise Stack Scanning](garbage-collector-gcinfo.md)); the scheduler contributes the stack bounds.
 
-Conservative scanning is also why `TryMarkRoot` validates aggressively: a stack word is only a candidate if it points into the GC heap, and the `MethodTable` pointer found there must lie outside the heap and above `AddressSpace.KernelSpaceStart` (the kernel higher half) before it is dereferenced.
+Conservative scanning is also why `TryMarkRoot` validates aggressively: a stack word is only a candidate if it points into the GC heap, and the `MethodTable` pointer found there must point into the kernel image or the unmanaged heap, the two places a `MethodTable` can be (see [MethodTable](garbage-collector.md#methodtable)), before it is dereferenced.
 
 Collections run with interrupts disabled on the triggering thread, so no tick, no switch, and no interrupt handler can mutate thread state mid-scan. The same discipline protects the other direction: because `AllocObject` is interrupt-atomic too, interrupt handlers (the tick itself, input drivers) may allocate.
 
@@ -356,7 +364,7 @@ The runtime and CoreLib see the scheduler through exports in [`Runtime/Thread.cs
 | `RhGetThreadStaticStorage` | Ref to the current thread's `[ThreadStatic]` backing store (a static spine when the switch is off) |
 | `RhGetDefaultStackSize` | `SchedulerThread.DefaultStackSize`, 256 KiB |
 | `RhSetThreadExitCallback` | Stores the callback `ExitThread` invokes; CoreLib uses it for managed thread cleanup |
-| `RhYield` | Backs `Thread.Yield`: asks for a switch at the next interrupt exit through `YieldThread` and returns 0 before it; see [What there is not](#what-there-is-not-a-voluntary-switch) |
+| `RhYield` | Backs `Thread.Yield`: through `YieldThread`, raises the reschedule interrupt when the policy has a thread queued, so the policy picks the next thread at once, and returns 0; see [Yielding](#yielding) |
 | `RhSpinWait` | A counted empty loop |
 | `RhGetThreadEntryPointAddress`, `RhSetCurrentThreadName` | Stubs: zero, and a serial log |
 
@@ -379,7 +387,7 @@ The scheduler is gated by `CosmosEnableScheduler` in the kernel `.csproj`, surfa
 ## Limitations and evolution
 
 - **One CPU runs threads** ([CPU affinity and load balancing](sched-concepts/cpu-affinity.md)). The application processors are started (SMP phase 2, [#3339](https://github.com/CosmosOS/Cosmos/issues/3339)) and the mechanism is safe with several CPUs touching it (phase 3a, [#3340](https://github.com/CosmosOS/Cosmos/issues/3340): the queue and registry locks, the remote wake, the migration primitive, the stopped-world policy swap), but every thread is still placed on CPU 0 and nothing ever calls `SelectCpu` or `Balance`. What SMP still needs is a collector that stops every CPU, since a thread running on another CPU is neither stopped nor scanned by a collection on CPU 0 (phase 4, [#3342](https://github.com/CosmosOS/Cosmos/issues/3342)), affinity (phase 3b) and a placement call site (phase 5); the epic is CosmosOS/Cosmos#3336.
-- **No voluntary switch.** A thread that blocks raises the reschedule interrupt on its own CPU and switches on its exit, but `Thread.Yield` only sets `_needReschedule` and waits for the next interrupt, up to one quantum on an idle system. The fix is a synchronous save path symmetrical to the IRQ stub's.
+- **A voluntary switch borrows an interrupt.** A thread that blocks, or that yields while the policy has a thread queued, raises the reschedule interrupt on its own CPU and switches on its exit ([Yielding](#yielding)), so each such switch pays for a self-interrupt and for the IRQ stub's full register save, SIMD state included, as a preemption does. Switching from a call would need a synchronous save path symmetrical to the IRQ stub's.
 - **The registry caps at 256 threads.** A full registry refuses the thread: `Thread.Start` throws, as on an OS that could not create the thread, and `KernelThread.TryStart` returns false (issue [#444](https://github.com/valentinbreiz/nativeaot-patcher/issues/444)). The cap itself stays.
 - **No stack protection.** No guard page, and the saved context sits in the overflow path of the thread's own frames.
 - **No priority inheritance.** `Mutex` wakes FIFO and hands off directly, which is fair but [inverts priorities](sched-concepts/priority-inversion.md): a low-tickets holder is not boosted while a high-tickets thread waits. The `SetPriority` hook is the raw material for an inheritance protocol; no policy implements one.
@@ -390,7 +398,7 @@ The scheduler is gated by `CosmosEnableScheduler` in the kernel `.csproj`, surfa
 
 ## Tests
 
-Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) runs 100 tests on the `bare` cell and again on `bare+smp4`, a four-CPU machine (`make test KERNEL=Threading`):
+Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Threading/Kernel.cs) runs 102 tests on the `bare` cell and again on `bare+smp4`, a four-CPU machine (`make test KERNEL=Threading`):
 
 - thread lifecycle and concurrency (`Thread_Start_ExecutesDelegate`, `Thread_Multiple_CanRunConcurrently`), and thread ids handed out from two creating threads at once (`Thread_Ids_UniqueAcrossConcurrentStarts`),
 - exception dispatch on several threads at once (`Thread_Throw_TwoThreadsUnhandled_BothJoin`, `Thread_Throw_ConcurrentCatchRethrow_OwnExceptions`),
@@ -400,11 +408,13 @@ Two kernel test suites cover this article. [`Cosmos.Kernel.Tests.Threading`](htt
 - stack sizing and the #433 floor (`Thread_MaxStackSize_IsHonored`, `Thread_MaxStackSize_TinyRequestIsFloored`, `Thread_EnsureSufficientExecutionStack_Passes`),
 - thread statics (`Thread_ThreadStatics`),
 - mutex contention, hand-off, and idle accounting (`Mutex_ThreeContenders_AllAcquire`, `Mutex_ReleaseHandsOffToParkedWaiter`, `Mutex_IdleThreadContention_KeepsTicketAccounting`),
+- the CPU the idle thread gives to a thread it joins (`ConditionVariable_IdleThreadJoin_LendsTheCpu`),
+- a queued thread that runs during at least 15 of 20 `Thread.Yield` calls of the main thread (`Thread_Yield_RunsAReadyThreadAtOnce`),
 - spinlocks, monitors and the `lock` statement (`SpinLock_*`, `Monitor_*`, `Lock_Statement_*`),
 - interrupt events (`InterruptEvent_TwoWaiters_BothWake`),
 - the BCL surface above it all: delegates, `Task`, `async`/`await`, `ThreadPool`.
 
-[`Cosmos.Kernel.Tests.Timer`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Timer/Kernel.cs) runs 24 tests on x64 and 18 on ARM64 (`make test KERNEL=Timer`), covering both deferred-work tiers (`TimerManager_Schedule_*`, `AlarmSystem_*`), the BCL `System.Threading.Timer` on top of them, `Stopwatch`, `DateTime`, and the per-architecture timer hardware (PIT and LAPIC on x64).
+[`Cosmos.Kernel.Tests.Timer`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.Timer/Kernel.cs) runs 27 tests on x64 and 21 on ARM64 (`make test KERNEL=Timer`), covering both deferred-work tiers (`TimerManager_Schedule_*`, `AlarmSystem_*`), the BCL `System.Threading.Timer` on top of them, `Stopwatch`, `DateTime`, and the per-architecture timer hardware (PIT and LAPIC on x64).
 
 ---
 

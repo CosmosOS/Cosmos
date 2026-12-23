@@ -14,9 +14,47 @@
          which drivers the build registered. A project that sets the property
          itself keeps its value. -->
     <EmitCompilerGeneratedFiles Condition="'$(EmitCompilerGeneratedFiles)' == ''">true</EmitCompilerGeneratedFiles>
+    <!-- A Visual Basic kernel: late binding finds members through reflection at
+         run time, which a NativeAOT kernel cannot count on, so Option Strict
+         makes it a build error. Set here, before the Visual Basic props default
+         it to Off; C# ignores it. -->
+    <OptionStrict Condition="'$(OptionStrict)' == ''">On</OptionStrict>
 
     <!-- We require Microsoft.NET.Sdk for building propertly -->
     <_ImportMicrosoftNETSdkFromCosmosSdk Condition=" '$(UsingMicrosoftNETSdk)' == '' ">true</_ImportMicrosoftNETSdkFromCosmosSdk>
+  </PropertyGroup>
+
+  <!-- Derive CosmosArch from RuntimeIdentifier here, in the Sdk itself.
+       The same derivation exists in Cosmos.ArchitecturePicker.props, but that file
+       ships inside the Cosmos.Build.Common NuGet package, and NuGet restore excludes
+       package-provided props/targets from evaluation (ExcludeRestorePackageImports).
+       Without this copy, CosmosArch is empty during restore, the conditional
+       PackageReferences below drop out of the restore graph, and the build later
+       fails at link time with undefined _native_*/Rhp* symbols because
+       Cosmos.Kernel.Native.<arch> was never restored (issue #382). -->
+  <PropertyGroup>
+    <CosmosArch Condition="'$(RuntimeIdentifier)' != '' AND '$(CosmosArch)' == ''">$([System.String]::Copy('$(RuntimeIdentifier)').Split('-')[1])</CosmosArch>
+    <CosmosArch Condition="'$(CosmosArch)' == ''">x64</CosmosArch>
+    <CosmosArch Condition="'$(CosmosArch)' == 'x86_64'">x64</CosmosArch>
+    <CosmosArch Condition="'$(CosmosArch)' == 'aarch64'">arm64</CosmosArch>
+  </PropertyGroup>
+
+  <!-- A kernel is built for linux-<arch>, whatever the host. The runtime
+       identifier names the CoreLib ILC compiles into the kernel, not the
+       machine the build runs on: the ILCompiler of the host is picked by
+       HostRuntimeIdentifier below. `cosmos build` and the test engine pass
+       it. A build that names none (`dotnet build`, the Build command of
+       Visual Studio) was given the host's by the .NET SDK, because a kernel is
+       self-contained: win-x64 on Windows. That kernel was compiled against
+       the Windows CoreLib. It built without an error, its ISO went to
+       bin/<configuration>/net10.0/win-x64/cosmos/ and it did not boot
+       (issue #3438).
+       Set here, ahead of the import below: the props of the kernel packages,
+       which that import brings in, pick the assemblies of an architecture by
+       this property. A command line or a project that names a runtime
+       identifier keeps it. -->
+  <PropertyGroup>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">linux-$(CosmosArch)</RuntimeIdentifier>
   </PropertyGroup>
 
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" Condition=" '$(_ImportMicrosoftNETSdkFromCosmosSdk)' == 'true' " />
@@ -36,6 +74,7 @@
   <PropertyGroup>
     <CosmosEnableInterrupts Condition="'$(CosmosEnableInterrupts)' == ''">true</CosmosEnableInterrupts>
     <CosmosEnableUART Condition="'$(CosmosEnableUART)' == ''">true</CosmosEnableUART>
+    <CosmosEnableBootConsole Condition="'$(CosmosEnableBootConsole)' == ''">true</CosmosEnableBootConsole> 
     <CosmosEnablePCI Condition="'$(CosmosEnablePCI)' == ''">true</CosmosEnablePCI>
     <CosmosEnableTimer Condition="'$(CosmosEnableTimer)' == ''">true</CosmosEnableTimer>
     <CosmosEnableKeyboard Condition="'$(CosmosEnableKeyboard)' == ''">true</CosmosEnableKeyboard>
@@ -73,6 +112,7 @@
     <!-- Cosmos Feature Switches -->
     <RuntimeHostConfigurationOption Include="Cosmos.Kernel.HAL.Interrupts.Enabled" Value="$(CosmosEnableInterrupts)" Trim="true"/>
     <RuntimeHostConfigurationOption Include="Cosmos.Kernel.HAL.UART.Enabled" Value="$(CosmosEnableUART)" Trim="true"/>
+    <RuntimeHostConfigurationOption Include="Cosmos.Kernel.Core.BootConsole.Enabled" Value="$(CosmosEnableBootConsole)" Trim="true"/>
     <RuntimeHostConfigurationOption Include="Cosmos.Kernel.HAL.PCI.Enabled" Value="$(CosmosEnablePCI)" Trim="true"/>
     <RuntimeHostConfigurationOption Include="Cosmos.Kernel.System.Timer.Enabled" Value="$(CosmosEnableTimer)" Trim="true"/>
     <RuntimeHostConfigurationOption Include="Cosmos.Kernel.System.Input.Keyboard.Enabled" Value="$(CosmosEnableKeyboard)" Trim="true"/>
@@ -100,25 +140,16 @@
 
   <!-- Determine host runtime identifier (where the build runs) -->
   <PropertyGroup>
-    <HostRuntimeIdentifier Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))">win-x64</HostRuntimeIdentifier>
-    <HostRuntimeIdentifier Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux))) AND '$(HostRuntimeIdentifier)' == ''">linux-x64</HostRuntimeIdentifier>
-    <HostRuntimeIdentifier Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX))) AND '$(HostRuntimeIdentifier)' == ''">osx-x64</HostRuntimeIdentifier>
-    <!-- Fallback for ARM64 hosts -->
-    <HostRuntimeIdentifier Condition="'$(HostRuntimeIdentifier)' == ''">$(RuntimeIdentifier)</HostRuntimeIdentifier>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))">win</HostRuntimeOs>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))">linux</HostRuntimeOs>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))">osx</HostRuntimeOs>
+    <HostRuntimeArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</HostRuntimeArch>
+    <HostRuntimeIdentifier Condition="'$(HostRuntimeIdentifier)' == '' and '$(HostRuntimeOs)' != ''">$(HostRuntimeOs)-$(HostRuntimeArch)</HostRuntimeIdentifier>
   </PropertyGroup>
-
-  <!-- Ensure AOT Reference and ILCompiler are present in nuget cache -->
-  <ItemGroup>
-    <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.$(RuntimeIdentifier)"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
-                     Condition="'$(RuntimeIdentifier)' != ''" />
-    <!-- ILC tool must match the host (build machine) architecture, not the target architecture, for cross-compilation support -->
-    <PackageDownload Include="runtime.$(HostRuntimeIdentifier).Microsoft.DotNet.ILCompiler"
-                     Version="[$(BundledNETCoreAppPackageVersion)]"
-                     Condition="'$(HostRuntimeIdentifier)' != ''" />
-    <PackageDownload Include="Microsoft.NETCore.App.Ref"
-             Version="[$(BundledNETCoreAppPackageVersion)]" />
-  </ItemGroup>
+ 
+  <!-- The NativeAOT runtime pack, the ILCompiler and the reference pack are
+       downloaded by ResolveCosmosRuntimePackVersion (Sdk.targets), at the
+       version the installed SDK knows for the project's target framework. -->
 
   <!-- Library initializers, run by the ILC startup code before Main.
        SortAutoInitialedAssemblies (Cosmos.Build.Ilc) orders them in three stages:
@@ -158,21 +189,6 @@
     <PackageReference Include="Cosmos.Build.Patcher" />
     <PackageReference Include="Cosmos.Build.CC" />
   </ItemGroup>
-
-  <!-- Derive CosmosArch from RuntimeIdentifier here, in the Sdk itself.
-       The same derivation exists in Cosmos.ArchitecturePicker.props, but that file
-       ships inside the Cosmos.Build.Common NuGet package, and NuGet restore excludes
-       package-provided props/targets from evaluation (ExcludeRestorePackageImports).
-       Without this copy, CosmosArch is empty during restore, the conditional
-       PackageReferences below drop out of the restore graph, and the build later
-       fails at link time with undefined _native_*/Rhp* symbols because
-       Cosmos.Kernel.Native.<arch> was never restored (issue #382). -->
-  <PropertyGroup>
-    <CosmosArch Condition="'$(RuntimeIdentifier)' != '' AND '$(CosmosArch)' == ''">$([System.String]::Copy('$(RuntimeIdentifier)').Split('-')[1])</CosmosArch>
-    <CosmosArch Condition="'$(CosmosArch)' == ''">x64</CosmosArch>
-    <CosmosArch Condition="'$(CosmosArch)' == 'x86_64'">x64</CosmosArch>
-    <CosmosArch Condition="'$(CosmosArch)' == 'aarch64'">arm64</CosmosArch>
-  </PropertyGroup>
 
   <!-- Architecture-specific kernel packages -->
   <ItemGroup Condition="'$(ManagePackageVersionsCentrally)' != 'true'">
