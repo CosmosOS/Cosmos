@@ -1290,7 +1290,7 @@ To ship drivers on their own, put them in a class library. It references `Cosmos
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <CosmosDriverAssembly>true</CosmosDriverAssembly>
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>
@@ -1303,6 +1303,8 @@ To ship drivers on their own, put them in a class library. It references `Cosmos
 
 </Project>
 ```
+
+The library builds for .NET 10 and .NET 11, as the Cosmos packages do, so a kernel of either version can reference it and gets the build of its own. A library meant for one version names it alone in `<TargetFramework>`.
 
 The versions are left to central package management. Without a `Directory.Packages.props`, give each reference the version your kernel uses.
 

@@ -133,10 +133,6 @@ internal class Icmpv6Packet : IPv6Packet
                 HandleEchoRequest(packetData);
                 break;
             case TypeEchoReply:
-                Serial.WriteString("[ICMPv6] Received echo reply from ");
-                Serial.WriteString(packet.SourceIP.ToString());
-                Serial.WriteString("\n");
-
                 Icmpv6Client.GetClient(packet.SourceIP)?.ReceiveData(new Icmpv6EchoReply(packetData));
                 break;
             case TypeNeighborSolicitation when packet.PayloadLength >= NdpPacket.MinimumLength:
@@ -165,10 +161,6 @@ internal class Icmpv6Packet : IPv6Packet
         }
 
         Icmpv6EchoReply reply = new(request, nic.MacAddress);
-
-        Serial.WriteString("[ICMPv6] Sending echo reply to ");
-        Serial.WriteString(reply.DestinationIP.ToString());
-        Serial.WriteString("\n");
 
         nic.Send(reply.RawData, reply.RawData.Length);
 

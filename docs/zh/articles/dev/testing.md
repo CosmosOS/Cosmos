@@ -1,5 +1,5 @@
 ---
-source_hash: b9cbb8aeb98722a2ae3c92e34ff6ccc51a282da8
+source_hash: bc852f106b5d8ee2bc14d4a45fb2eef6cd3605c5
 ---
 <a id="testing"></a>
 
@@ -43,7 +43,8 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `LoadPlugs_ShouldIgnoreClassesWithoutPlugAttribute`
   - `LoadPlugs_ShouldHandleOptionalPlugs`
   - `FindPluggedAssemblies_ShouldReturnMatchingAssemblies`
-- **Cosmos.Tests.SourceGenerators**：在内存中的编译上运行 `CosmosEntryPointGenerator` 和 `DriverManifestGenerator`，并精确检查生成的入口点、驱动程序清单和 `COSMOSGEN` 诊断；`FeatureParityTests` 使 `DriverFeature`、`KernelFeatures` 和测试桩保持一致，`ReferencedDriverTests` 覆盖来自被引用程序集的驱动程序，包括公共驱动程序和通过 `InternalsVisibleTo` 授权访问的驱动程序，`CachingTests` 检查添加驱动程序后入口点仍保持缓存。
+  - `FindPluggedAssembliesWithPlugs_ListsThePlugAssembliesOfEachTarget`
+- **Cosmos.Tests.SourceGenerators**：在内存中的编译上运行 `CosmosEntryPointGenerator` 和 `DriverManifestGenerator`，并精确检查生成的入口点、驱动程序清单和 `COSMOSGEN` 诊断；`FeatureParityTests` 使 `DriverFeature`、`KernelFeatures` 和测试桩保持一致，`ReferencedDriverTests` 覆盖来自被引用程序集的驱动程序，包括公共驱动程序和通过 `InternalsVisibleTo` 授权访问的驱动程序，`VisualBasicTests` 检查 Visual Basic 内核得到的 Visual Basic 文件，`CachingTests` 检查添加驱动程序后入口点仍保持缓存。
 - **Cosmos.Tests.Patcher**：确保 plug 被成功应用到目标方法和类型上。
   - `PatchAssembly_ShouldSkipWhenNoMatchingPlugs`
   - `PatchObjectWithAThis_ShouldPlugInstanceCorrectly`
@@ -52,7 +53,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
   - `PatchType_ShouldReplaceAllMethodsCorrectly`
   - `PatchType_ShouldPlugAssembly`
   - `AddMethod_BehaviorBeforeAndAfterPlug`
-- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），以及 `ToneAudioStream` 为 `Console.Beep` 生成的方波）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
+- **Cosmos.Kernel.Tests.System**：在主机进程中测试 `Cosmos.Kernel.System` 里不需要硬件的逻辑（`TcpConnection` 的接收缓冲区、`Address` 的标识与格式化、`WaveHeader` 的 WAV 读取、`MemoryAudioStream` 和 `WaveAudioStream`（后者基于内存中的 `IVfsFileHandle`），`ToneAudioStream` 为 `Console.Beep` 生成的方波，`ZLibInflater` 和它的 `Crc32` 对 DEFLATE、zlib 和 gzip 的解码，用主机自带的 zlib 对照检查，以及 `BrotliDecompressor` 的 Brotli 解码：主机 Brotli 库写出的流被完整解码回原始内容，截断或损坏后的版本与该库的解码器对照，静态字典则按 RFC 7932 给出的大小和 CRC-32 检查）。每个被测成员对应一个嵌套夹具（fixture），并持有该库授予的 `InternalsVisibleTo` 授权。
   - `AppendToData.WhenBothData_AndOtherAreEmpty_DataIsEmpty`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsEmpty_DataDoesNotChange`
   - `AppendToData.WhenDataIsNotEmpty_AndOtherIsNotEmpty_OtherIsAppendedToData`
@@ -92,11 +93,11 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 | 套件 | 测试数 | 说明 |
 |-------|-------|-------------|
 | **HelloWorld** | 3 | 基本算术、布尔逻辑、整数比较 |
-| **Memory** | 74 | 装箱/拆箱、结构体相等性、内存分配、集合、内存复制、地址转换 |
-| **Drivers** | 每个单元格（cell）63 个 | 合成总线上的驱动工具包：清单、仲裁、发布、中断、延迟工作、拆除、子节点、到达显示设备管理器的显示设备、到达存储管理器的块设备；在 x64 上，q35 默认网卡上的 PCI 主机和 E1000E 驱动程序；在 usb-kbd 单元格上，启动时插入的 usb-kbd 上的 xHCI 驱动程序和 USB 键盘驱动程序，该键盘先被套件自己的驱动程序拒绝，再通过 QMP 注入一个按键，然后被拔出并重新插入；在 usb-kbd-ehci、usb-kbd-ohci、usb-kbd-ehci-ohci 和 usb-kbd-ohci-hub 单元格上，同一键盘上的 EHCI 和 OHCI 驱动程序以及 USB 键盘驱动程序，键盘分别位于 usb-ehci 上、pci-ohci 上、把全速键盘交给其 pci-ohci 伴随控制器的 ICH9 EHCI 上，以及 pci-ohci 上的 usb-hub 之后；在 usb-mouse 单元格上，启动时插入的 usb-mouse 上的 USB 鼠标驱动程序，并通过 QMP 注入指针事件；在 x64 上，q35 内置控制器上的 8042 驱动程序以及 PS/2 键盘和鼠标驱动程序，并通过 QMP 注入一个按键和指针事件；在 virtio-blk-pci 和 virtio-blk-mmio 单元格上，单元格磁盘上的 virtio-blk 驱动程序；在 virtio-blk-pci 上，磁盘所在端口上的 PCI Express 根端口驱动程序，并将磁盘拔出后重新插入 |
+| **Memory** | 78 | 装箱/拆箱、结构体相等性、内存分配、集合、内存复制、地址转换、页分配器按种类统计的页数 |
+| **Drivers** | 每个单元格（cell）65 个 | 合成总线上的驱动工具包：清单、仲裁、发布、中断、延迟工作、拆除、子节点、到达显示设备管理器的显示设备、到达存储管理器并在被撤回时带走其挂载的块设备；在 x64 上，q35 默认网卡上的 PCI 主机和 E1000E 驱动程序；在 usb-kbd 单元格上，启动时插入的 usb-kbd 上的 xHCI 驱动程序和 USB 键盘驱动程序，该键盘先被套件自己的驱动程序拒绝，再通过 QMP 注入一个按键，然后被拔出并重新插入；在 usb-kbd-ehci、usb-kbd-ohci、usb-kbd-ehci-ohci 和 usb-kbd-ohci-hub 单元格上，同一键盘上的 EHCI 和 OHCI 驱动程序以及 USB 键盘驱动程序，键盘分别位于 usb-ehci 上、pci-ohci 上、把全速键盘交给其 pci-ohci 伴随控制器的 ICH9 EHCI 上，以及 pci-ohci 上的 usb-hub 之后；在 usb-mouse 单元格上，启动时插入的 usb-mouse 上的 USB 鼠标驱动程序，并通过 QMP 注入指针事件；在 x64 上，q35 内置控制器上的 8042 驱动程序以及 PS/2 键盘和鼠标驱动程序，并通过 QMP 注入一个按键和指针事件；在 virtio-blk-pci 和 virtio-blk-mmio 单元格上，单元格磁盘上的 virtio-blk 驱动程序；在 virtio-blk-pci 上，磁盘所在端口上的 PCI Express 根端口驱动程序，并将磁盘拔出后重新插入 |
 | **Pci** | 8 | 驱动工具包的 PCI 主机节点、其配置机制及其发布的功能节点，通过 `DriverDiagnostics`、主机的 `PciHostAccess` 和节点的 `PciAccess` 读取，并与对主机各总线的原始扫描结果比对 |
 | **Virtio** | 每个单元格 14 个 | 驱动工具包之上的 virtio 驱动程序，覆盖两种传输方式以及关闭 ACPI 的情况：已绑定的网络、输入和块节点，被消费的接口及其每个单元格的链路、MAC 地址和中断模式，已注册的磁盘，以及由其传输驱动程序绑定的 PCI 功能或 MMIO 插槽 |
-| **Graphic** | 25 | 每个单元格上的 2D 画布、字体和图像；每个单元格的显示设备管理器和主显示设备；virtio-gpu 单元格上的 virtio-gpu 显示驱动程序；vmware-svga 上通过能力接口（facet）访问的 VMware SVGA II 适配器及其 SVGA3D FIFO 指令流测试 |
+| **Graphic** | 30 | 每个单元格上的 2D 画布、字体和图像；十六种控制台颜色之外的控制台颜色；每个单元格的显示设备管理器和主显示设备；virtio-gpu 单元格上的 virtio-gpu 显示驱动程序；vmware-svga 上通过能力接口（facet）访问的 VMware SVGA II 适配器及其 SVGA3D FIFO 指令流测试 |
 | **Audio** | 每个单元格 22 个 | `bare` 和 `hda` 两个单元格上的音频栈：绑定到 QEMU `intel-hda` 的 Intel HD Audio 驱动程序、它发布的输出以及列出该输出的音频管理器、格式契约、排空环形缓冲区的流引擎及其在中断线已连接时的完成中断，以及播放器和后台播放：将一个流播放到结束、提前停止一个流、从内存播放一个 WAV 文件，还有 `Console.Beep` 通过该输出播放其音调、在输出繁忙时立即返回；在 bare 上，没有输出的管理器拒绝播放，`Console.Beep` 立即返回；在两者上，`Console.Beep` 都拒绝 Windows 所拒绝的参数 |
 | **Storage** | 每个单元格 84 个 | 存储管理器及其背后的块设备，涵盖七种配置方案（profile）`ahci`、`nvme`、`usb`、`usb-ehci`、`usb-ohci`、`virtio-blk-pci` 和 `virtio-blk-mmio`（arm64），每种在 x64 上与 `acpi-off` 修饰符组合（12 个单元格），在 arm64 上与 `gicv2`、`gicv3` 和 `acpi-off` 组合（42 个单元格）：由工具包的 `AhciDriver`、`NvmeDriver`、`UsbMassStorageDriver` 或 `VirtioBlkDriver` 发布的磁盘，接受相同的块 I/O、分区表、分区生命周期和重启断言；在 x64 上，工具包的 `AhciDriver` 在磁盘旁边发布的启动 CD；每个单元格上工具包在 `DriverDiagnostics` 中对该磁盘的视图；每个单元格的 NVMe 中断模式；usb 单元格上的 USB 热插拔和 virtio-blk-pci 单元格上的 PCI Express 热插拔 |
 | **Random** | 16 | 内核 CSPRNG：BLAKE2s 和 ChaCha20 已知答案测试、快速密钥擦除、RDSEED/RDRAND 和 RNDRRS/RNDR 检测、播种，以及构建于其上的 `RandomNumberGenerator`、`GetInt32` 和 `Guid.NewGuid`，测试跨越一次重新播种并从两个线程调用 |
@@ -191,8 +192,10 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 **显示设备（1 个测试）：**
 - `Publish_Display_ReachesDisplayManager`：库中的 `DisplayDriver` 发布一个 `DisplayState`，即一个处于固定 64x32 模式、没有帧缓冲区的显示设备；`DisplayManager.Count` 增加 1，可在 `DriverDiagnostics` 中通过节点路径找到该显示设备且 `IsConsumed` 成立，它报告驱动程序的模式，是主显示设备（驱动程序的显示设备优先于固件的显示设备），并以能力接口的形式提供该状态，但不提供 `IDisplayModes`；撤回之后，它已离开管理器和已发布列表，不再有能力接口，主显示设备重新变为固件显示设备，或者不存在主显示设备
 
-**块设备（1 个测试）：**
+**块设备（3 个测试）：**
 - `Publish_Block_ReachesStorageManager`：库中的 `BlockDriver` 发布一个 `BlockState`，即一个基于字节数组、名为 `synthetic-block` 的 64 块空白磁盘；`StorageManager.DeviceCount` 增加 1，`Devices` 包含该状态，`GetPartitions` 在其上找不到任何分区，在没有注册其他设备时它就是主设备，`DriverDiagnostics` 在其节点下把它列为已被消费、未被撤销、由驱动程序命名的块设备；撤回之后，计数、列表和主设备都恢复原状，已发布的条目消失，驱动程序记录了一次探测和一次分离。UART 输出 `[StorageManager] synthetic-block registered by BlockDriver (primary)` 和 `[StorageManager] synthetic-block unregistered (no primary)`，这些内容从日志中读取，不做断言
+- `Retract_Block_DetachesMountBeforeUnlisting`：该测试发布合成磁盘，把它格式化为一个不带分区表的 FAT 卷，让 `StorageManager.RescanPartitions` 找到覆盖整个磁盘的那个分区，并把该分区挂载到 `/synthetic`。随后它设置该状态的 `NameRead` 钩子并撤回节点。存储管理器为输出 `unregistered` 这一行而读取磁盘的名称，因此钩子在拆除过程中运行于工具包的工作线程上：每当它发现磁盘已不在 `StorageManager.Devices` 中，就把这次读取计数，并记录 `VfsManager.Mounts` 是否仍包含该挂载。该测试断言钩子至少有一次看到磁盘不在列表中，且从未同时看到挂载仍然存在，然后断言挂载和分区都已消失
+- `Retract_Block_RefusesMountInProgress`：一块以同样方式发布并格式化、但未挂载的磁盘。该状态的 `BlockRead` 钩子在第一次读取时撤回节点，并在拆除结束后返回；这次读取是 FAT 驱动程序在 `VfsManager.TryMount` 内部对引导扇区的读取，发生在 VFS 确认分区已注册之后、加入挂载之前。该测试断言这次读取确实发生、磁盘已离开 `Devices`、`TryMount` 返回了 `false`，并且 `/synthetic` 上没有挂载
 
 **撤回（3 个测试）：**
 - `Retract_DetachOrderAndAccounting`, `Retract_DriverThreadExited`, `Retract_SinkReportDiscarded`
@@ -218,7 +221,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 - `Usb_Keyboard_BoundAfterDecline`, `Usb_Keyboard_SetLedsRoundTrip`, `Usb_Keyboard_KeyInjected`
 - `Usb_Keyboard_Unplug_RetractsNode`, `Usb_Keyboard_Replug_PublishesAgain`, `Usb_Keyboard_Replug_SetLeds`
 
-它们在五个 usb-kbd 单元格上运行，无论键盘挂在哪个主机上；在没有控制器的单元格上以 `no USB host controller on this cell` 跳过，在 usb-mouse 上以 `no USB keyboard on this cell` 跳过。门控条件是一个 `Description` 以 `class 03.01.01`（HID 启动键盘接口）结尾、上方有主机功能节点的 `usb` 节点，它在 `BeforeRun` 中被查找，由于主机探测在驱动程序阶段扫描根端口，这一阶段能看到启动时存在的每个设备（在集线器单元格上，键盘要深一层分派，由集线器的探测发布，需要等待）：xHCI 上为 `usb:1-5:0`（QEMU 的 xHCI 把 USB 3 端口编号为 1 到 4，把 USB 2 端口编号为 5 到 8），单独的 EHCI 或 OHCI 上为 `usb:1-1:0`（它们的端口从 1 开始编号），伴随控制器单元格上为 `usb:2-1:0`（键盘属于 OHCI），集线器之后为 `usb:1-1.1:0`。主机的状态通过套件的 `UsbHostView` 读取，即从三种状态类型中持有该节点的那一种上读取同样的五个成员（`HotPlugRunning`、`HasInterrupt`、`IsPolling`、`Bus`、`PipesClosed`）。`Usb_Keyboard_BoundAfterDecline` 是“打开后拒绝”的证明：库中的 `UsbDeclineDriver` 以优先级 1 匹配同一个接口三元组，在探测中打开键盘的中断管道，然后以 `declined after opening a pipe` 拒绝，因此该节点的第一次分派（offer）被拒绝，`ReleasedResourceCount` 为 1，即工具包关闭的那个管道；第二次分派给了随附的 `UsbKeyboardDriver`，它完成绑定并发布一个设备，即被受支持层的管理器消费的键盘 `usb-keyboard`。`Usb_Keyboard_SetLedsRoundTrip` 在 `UsbKeyboardState` 上调用 `SetLeds`，并读回 `LastLedReport` 为 0x03、`LastLedStatus` 为 `Success`。`Usb_Keyboard_KeyInjected` 向引擎请求 `key-press a`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到套件的消费者收到来自 USB 键盘的两份报告，先是按下码 0x1E，然后是它的释放，同时驱动程序的 `KeyEvents` 增加 2：这是唯一一个在每种主机上都执行中断管道完成的测试，EHCI 的周期调度和 OHCI 的完成队列无法从其他单元格获得这种覆盖。`Usb_Keyboard_Unplug_RetractsNode` 向引擎请求 `usb-kbd-unplug`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到节点离开节点树、总线释放其设备：节点为 `Retracted`，其绑定为 `IsDetaching`，已发布的设备消失，节点数、设备数以及父节点（主机的节点，在集线器单元格上则是集线器的节点）的 `ChildCount` 各减少 1，套件消费者的 `WithdrawnCount` 增加 1，主机的 `PipesClosed` 至少为 1。`Usb_Keyboard_Replug_PublishesAgain` 请求 `usb-kbd-plug`，并等待一个新的、已绑定的键盘节点，它再次被 `UsbDeclineDriver` 拒绝，这次发布给了套件的消费者：在 xHCI 上，QEMU 选择下一个空闲端口，因此节点为 `usb:1-6:0`；而在 EHCI 和 OHCI 上，引擎固定键盘离开的那个端口，因此路径与原来相同；两种情况都会记录到日志（`[DriversTests] replugged keyboard at usb:1-6:0`），不做断言；`Usb_Keyboard_Replug_SetLeds` 通过新的状态写入一份 LED 报告。引擎的 `[Monitor] usb-kbd-unplug: done` 和 `[Monitor] usb-kbd-plug: done`，以及工具包的 `withdrew keyboard`、`retracted` 和 `usb 1-5: disconnected`（单独的 EHCI 或 OHCI 上为 `usb 1-1: disconnected`，伴随控制器单元格上为 `usb 2-1: disconnected`，集线器之后为 `usb 1-1.1: disconnected`）这些行从 UART 读取，不做断言；每个单元格的计数见下文的 PCI Express 根端口组。
+它们在五个 usb-kbd 单元格上运行，无论键盘挂在哪个主机上；在没有控制器的单元格上以 `no USB host controller on this cell` 跳过，在 usb-mouse 上以 `no USB keyboard on this cell` 跳过。门控条件是一个 `Description` 以 `class 03.01.01`（HID 启动键盘接口）结尾、上方有主机功能节点的 `usb` 节点，它在 `BeforeRun` 中被查找，由于主机探测在驱动程序阶段扫描根端口，这一阶段能看到启动时存在的每个设备（在集线器单元格上，键盘要深一层分派，由集线器的探测发布，需要等待）：xHCI 上为 `usb:1-5:0`（QEMU 的 xHCI 把 USB 3 端口编号为 1 到 4，把 USB 2 端口编号为 5 到 8），单独的 EHCI 或 OHCI 上为 `usb:1-1:0`（它们的端口从 1 开始编号），伴随控制器单元格上为 `usb:2-1:0`（键盘属于 OHCI），集线器之后为 `usb:1-1.1:0`。主机的状态通过套件的 `UsbHostView` 读取，即从三种状态类型中持有该节点的那一种上读取同样的五个成员（`HotPlugRunning`、`HasInterrupt`、`IsPolling`、`Bus`、`PipesClosed`）。`Usb_Keyboard_BoundAfterDecline` 是“打开后拒绝”的证明：库中的 `UsbDeclineDriver` 以优先级 1 匹配同一个接口三元组，在探测中打开键盘的中断管道，然后以 `declined after opening a pipe` 拒绝，因此该节点的第一次分派（offer）被拒绝，`ReleasedResourceCount` 为 1，即工具包关闭的那个管道；第二次分派给了随附的 `UsbKeyboardDriver`，它完成绑定并发布一个设备，即被受支持层的管理器消费的键盘 `usb-keyboard`。`Usb_Keyboard_SetLedsRoundTrip` 在 `UsbKeyboardState` 上调用 `SetLeds`，并读回 `LastLedReport` 为 0x03、`LastLedStatus` 为 `Success`。`Usb_Keyboard_KeyInjected` 向引擎请求 `key-press a`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到套件的消费者收到来自 USB 键盘的两份报告，先是按下码 0x1E，然后是它的释放，同时驱动程序的 `KeyEvents` 增加 2：这是唯一一个在每种主机上都执行中断管道完成的测试，EHCI 的周期调度和 OHCI 的完成队列无法从其他单元格获得这种覆盖。随后它请求 `key-press kp_divide`，并以同样的方式读到按下码 0x61 及其释放：驱动程序用这个代码报告小键盘的除号键，因为该键在第 1 套扫描码中的代码就是斜杠键的 0x35。`Usb_Keyboard_Unplug_RetractsNode` 向引擎请求 `usb-kbd-unplug`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到节点离开节点树、总线释放其设备：节点为 `Retracted`，其绑定为 `IsDetaching`，已发布的设备消失，节点数、设备数以及父节点（主机的节点，在集线器单元格上则是集线器的节点）的 `ChildCount` 各减少 1，套件消费者的 `WithdrawnCount` 增加 1，主机的 `PipesClosed` 至少为 1。`Usb_Keyboard_Replug_PublishesAgain` 请求 `usb-kbd-plug`，并等待一个新的、已绑定的键盘节点，它再次被 `UsbDeclineDriver` 拒绝，这次发布给了套件的消费者：在 xHCI 上，QEMU 选择下一个空闲端口，因此节点为 `usb:1-6:0`；而在 EHCI 和 OHCI 上，引擎固定键盘离开的那个端口，因此路径与原来相同；两种情况都会记录到日志（`[DriversTests] replugged keyboard at usb:1-6:0`），不做断言；`Usb_Keyboard_Replug_SetLeds` 通过新的状态写入一份 LED 报告。引擎的 `[Monitor] usb-kbd-unplug: done` 和 `[Monitor] usb-kbd-plug: done`，以及工具包的 `withdrew keyboard`、`retracted` 和 `usb 1-5: disconnected`（单独的 EHCI 或 OHCI 上为 `usb 1-1: disconnected`，伴随控制器单元格上为 `usb 2-1: disconnected`，集线器之后为 `usb 1-1.1: disconnected`）这些行从 UART 读取，不做断言；每个单元格的计数见下文的 PCI Express 根端口组。
 
 **USB 鼠标（4 个测试）：**
 - `Usb_Mouse_Bound`, `Usb_Mouse_MovementInjected`, `Usb_Mouse_ButtonInjected`, `Usb_Mouse_WheelInjected`
@@ -229,7 +232,7 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 - `Ps2_Controller_Bound`, `Ps2_Keyboard_Bound`, `Ps2_Keyboard_KeyInjected`, `Ps2_Keyboard_SetLedsRoundTrip`
 - `Ps2_Mouse_Bound`, `Ps2_Mouse_MovementInjected`, `Ps2_Mouse_ButtonInjected`
 
-它们在每个 x64 单元格上运行，在 arm64 上以 `no 8042 on this cell` 跳过；`Ps2_Keyboard_KeyInjected` 还会在每个 usb-kbd 单元格上以 `a usb-kbd on this cell takes the host's keys` 跳过，因为存在 USB 键盘时 QEMU 会把 `send-key` 交给它；`Ps2_Mouse_MovementInjected` 和 `Ps2_Mouse_ButtonInjected` 在 usb-mouse 上以 `a usb-mouse on this cell takes the host's pointer events` 跳过，因为 USB 鼠标一旦被轮询，QEMU 就会把指针事件交给它。门控条件是一个 `BusName` 为 `platform`、`Description` 包含 `pnp0303` 的 `DriverDiagnostics` 节点。`Ps2_Controller_Bound` 检查 `platform:i8042@60` 被 `I8042Driver` 绑定（`Bound`），有两项资源、两个中断、两个子节点和四项持有的资源，并通过 HAL 授权检查其 `I8042State` 为双通道且由中断驱动。`Ps2_Keyboard_Bound` 和 `Ps2_Mouse_Bound` 读取其下的 `ps2:kbd` 和 `ps2:aux` 节点，它们分别被 `Ps2KeyboardDriver` 和 `Ps2MouseDriver` 绑定，`ps2-keyboard` 和 `ps2-mouse` 已发布并被消费，分别是一个 MF2 键盘和一个滚轮鼠标。`Ps2_Keyboard_KeyInjected` 向引擎请求 `key-press a`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到套件的消费者收到两份报告：来自 PS/2 键盘的按下码 0x1E，然后是它的释放。`Ps2_Keyboard_SetLedsRoundTrip` 在 `Ps2KeyboardState` 上调用 `SetLeds`，读回随 0xED 命令发送的字节 0x06，且已被确认。`Ps2_Mouse_MovementInjected` 请求 `mouse-move 10 0`，在套件的指针消费者中读到一份来自 `ps2-mouse` 的 10 和 0 的相对报告；`Ps2_Mouse_ButtonInjected` 请求 `mouse-button left down` 和 `up`，在按键状态中读到左键，随后读到无按键。引擎的 `[Monitor] key-press a: done`、`[Monitor] mouse-move 10 0: done`、`[Monitor] mouse-button left down: done` 和 `[Monitor] mouse-button left up: done` 从其输出中读取，不做断言。
+它们在每个 x64 单元格上运行，在 arm64 上以 `no 8042 on this cell` 跳过；`Ps2_Keyboard_KeyInjected` 还会在每个 usb-kbd 单元格上以 `a usb-kbd on this cell takes the host's keys` 跳过，因为存在 USB 键盘时 QEMU 会把 `send-key` 交给它；`Ps2_Mouse_MovementInjected` 和 `Ps2_Mouse_ButtonInjected` 在 usb-mouse 上以 `a usb-mouse on this cell takes the host's pointer events` 跳过，因为 USB 鼠标一旦被轮询，QEMU 就会把指针事件交给它。门控条件是一个 `BusName` 为 `platform`、`Description` 包含 `pnp0303` 的 `DriverDiagnostics` 节点。`Ps2_Controller_Bound` 检查 `platform:i8042@60` 被 `I8042Driver` 绑定（`Bound`），有两项资源、两个中断、两个子节点和四项持有的资源，并通过 HAL 授权检查其 `I8042State` 为双通道且由中断驱动。`Ps2_Keyboard_Bound` 和 `Ps2_Mouse_Bound` 读取其下的 `ps2:kbd` 和 `ps2:aux` 节点，它们分别被 `Ps2KeyboardDriver` 和 `Ps2MouseDriver` 绑定，`ps2-keyboard` 和 `ps2-mouse` 已发布并被消费，分别是一个 MF2 键盘和一个滚轮鼠标。`Ps2_Keyboard_KeyInjected` 向引擎请求 `key-press a`，并以 50 毫秒为间隔轮询、最长等待 8 秒，直到套件的消费者收到两份报告：来自 PS/2 键盘的按下码 0x1E，然后是它的释放。随后它请求 `key-press kp_divide`，控制器把它作为带 0xE0 前缀的斜杠键代码 0x35 投递，测试读到按下码 0x61 及其释放，也就是驱动程序改用的代码。`Ps2_Keyboard_SetLedsRoundTrip` 在 `Ps2KeyboardState` 上调用 `SetLeds`，读回随 0xED 命令发送的字节 0x06，且已被确认。`Ps2_Mouse_MovementInjected` 请求 `mouse-move 10 0`，在套件的指针消费者中读到一份来自 `ps2-mouse` 的 10 和 0 的相对报告；`Ps2_Mouse_ButtonInjected` 请求 `mouse-button left down` 和 `up`，在按键状态中读到左键，随后读到无按键。引擎的 `[Monitor] key-press a: done`、`[Monitor] key-press kp_divide: done`、`[Monitor] mouse-move 10 0: done`、`[Monitor] mouse-button left down: done` 和 `[Monitor] mouse-button left up: done` 从其输出中读取，不做断言。
 
 **virtio-blk（6 个测试）：**
 - `VirtioBlk_Bound`, `VirtioBlk_TransportMatchesCell`, `VirtioBlk_CapacityMatchesImage`
@@ -260,9 +263,9 @@ dotnet test tests/Cosmos.Kernel.Tests.System      # the kernel library tests
 
 #### Graphic 测试
 
-`tests/Kernels/Cosmos.Kernel.Tests.Graphic` 在三个配置方案上运行：`bare`、`vmware-svga`（仅限 x64，适配器通过端口 I/O 编程）和 `virtio-gpu`（在机器默认适配器旁添加一个 virtio-gpu-pci，两种架构均可），并在每个单元格上注册同样的 25 个测试：特定于单元格的测试在其设备所在之处运行，在其他地方以 `no virtio-gpu device on this cell, needs the virtio-gpu profile` 或 `VMware SVGA II adapter not present, needs the vmware-svga profile` 跳过。单元格在 `BeforeRun` 中根据设备树判定，从不根据配置方案名称或绑定了哪个驱动程序来判定，因此显示驱动程序绑定失败会使套件失败，而不是让它跳过：`Description` 以 `15ad:0405` 开头的 `pci` 节点标志着 vmware-svga 单元格，以 `1af4:1050` 开头的 `pci` 节点或以 `type 16 ` 开头的 `virtio` 节点标志着 virtio-gpu 单元格，两者都没有则为 bare。套件通过 `DisplayManager.Primary` 的能力接口访问 `Cosmos.Kernel.Drivers` 中的驱动程序状态，不持有任何授权；项目为这些能力接口抑制了 `COSMOS0003`。
+`tests/Kernels/Cosmos.Kernel.Tests.Graphic` 在三个配置方案上运行：`bare`、`vmware-svga`（仅限 x64，适配器通过端口 I/O 编程）和 `virtio-gpu`（在机器默认适配器旁添加一个 virtio-gpu-pci，两种架构均可），并在每个单元格上注册同样的 30 个测试：特定于单元格的测试在其设备所在之处运行，在其他地方以 `no virtio-gpu device on this cell, needs the virtio-gpu profile` 或 `VMware SVGA II adapter not present, needs the vmware-svga profile` 跳过。单元格在 `BeforeRun` 中根据设备树判定，从不根据配置方案名称或绑定了哪个驱动程序来判定，因此显示驱动程序绑定失败会使套件失败，而不是让它跳过：`Description` 以 `15ad:0405` 开头的 `pci` 节点标志着 vmware-svga 单元格，以 `1af4:1050` 开头的 `pci` 节点或以 `type 16 ` 开头的 `virtio` 节点标志着 virtio-gpu 单元格，两者都没有则为 bare。套件通过 `DisplayManager.Primary` 的能力接口访问 `Cosmos.Kernel.Drivers` 中的驱动程序状态，不持有任何授权；项目为这些能力接口抑制了 `COSMOS0003`。
 
-2D 测试（9 个），每个单元格：`PCScreenFont_ChangeFont`、`Bitmap_Basic`、`Png_Decode`、`Ttf_Render`、`ColorClass_Basic`、`Canvas_Basic`、`VirtualCanvas_Basic`、`Canvas_CopyPixels_Overlap`、`Canvas_Compositing`（`DrawImage` 以及半透明 `DrawPoint` 在不透明像素上的精确混合值，`DrawArray` 原样复制，alpha 在透明图层上保留、在半透明图层上合成，`DrawCanvas` 和 `DrawImage` 带与不带不透明度，拉伸至 200% 和 150% 的 `DrawCanvas`，在左上角裁剪，并带有一个把每一重复行混合到其自身背景上的不透明度，以及 `DrawImage` 的区域和缩放重载）；`Bitmap_Basic` 还会把不带 alpha 的 32 位 BMP 作为不透明图像加载。显示测试（4 个），每个单元格：`Display_PrimaryPresent`（存在主显示设备，控制台的画布宽度与之相同，且 `Name` 以其 `DriverName` 开头）、`Display_PrimaryMatchesCell`（bare：主显示设备是固件显示设备，且是唯一的显示设备；virtio-gpu：`VirtioGpuDriver` 的显示设备为主显示设备，与固件显示设备并存；vmware-svga：`VmwareSvgaDriver` 的显示设备是唯一的显示设备，`DriverDiagnostics` 中没有不带节点路径的显示设备，因为固件显示设备已被停用）、`Display_ListedInDriverDiagnostics`（管理器的每个显示设备都是 `DriverDiagnostics` 中一个已被消费的 `Display` 设备，恰好只有固件显示设备的 `NodePath` 为 null）和 `Display_ModeRequest_FollowsFacet`（当主显示设备提供 `IDisplayModes` 时，`Canvas.GetFullScreen(new Mode(640, 480, ColorDepth.ColorDepth32))` 报告 640x480，否则报告实际尺寸；它在能力接口测试之后运行，其后只有 `Canvas3D_Discovery`，因为它会切换这些测试所测量的模式）。`VirtioGpu_DriverState`（1 个），在 virtio-gpu 单元格上：主显示设备提供一个 `VirtioGpuState`，它没有故障，有中断或使用轮询，至少有一个扫描输出（scanout），与主显示设备的尺寸一致，并已发送探测的四条命令；对控制台画布执行一次 `Display()` 会使 `FlushCount` 增加 1、`CommandsSent` 增加 2。SVGA 测试（9 个），在 vmware-svga 上：`Svga_AdapterFacet`（带有能力位的 `ISvgaAdapter`，`FifoMin` 小于 `FifoMax`，在 QEMU 上没有协商 3D，没有 `ICanvas3DFactory`，且扫描输出已启用，因为控制台已经设置了一种模式）、`Svga_DisplayModesFacet`（`IDisplayModes` 列出 1024x768x32，即控制台选择的默认模式）、`Svga_HardwareCursorFacet`（`IHardwareCursor`；`TryDefine` 在 QEMU 上返回 false，因为 QEMU 没有 alpha 光标；`Set(1, 1, false)` 不抛出异常），然后是 FIFO 指令流测试，每个测试都捕获 `NextCommand`，逐个双字读回其调用写入的命令，然后回退：`Canvas3D_SceneSetup_Fifo` 开启这一组测试，它重新设置显示设备自身的模式（使 FIFO 回到起点），通过能力接口关闭扫描输出（使主机不消费任何内容），并通过 `CreateCanvas3D` 创建后续测试共用的 SVGA3D 画布，然后固定场景设置（上下文、按画布尺寸设定的颜色和深度目标、两次渲染目标绑定、视口、深度范围、七个渲染状态、无纹理阶段）；随后是 `Canvas3D_MeshUpload_Fifo`（每个流一个缓冲区的 `SURFACE_DEFINE` 和一个来自帧缓冲区区域的 `SURFACE_DMA`，立方体使用表面 3、4 和 5）、`Canvas3D_MeshValidation`、`Canvas3D_DrawCube_Fifo`、`Canvas3D_CameraCaching_Fifo` 和 `Canvas3D_DisposedTexture_Rejected`（`CreateTexture` 定义并上传一个 A8R8G8B8 表面，`Dispose` 销毁它，映射到它的网格在未写入任何内容的情况下被拒绝），最后一个测试恢复扫描输出。`Camera3D_Defaults` 和 `Canvas3D_Discovery`（2 个），每个单元格：在任何 CI 单元格上，`Canvas.GetFullScreen()` 都不是 `Canvas3D`。x64 上各单元格的结果：bare 通过 15 个、跳过 10 个，vmware-svga 通过 24 个、跳过 1 个，virtio-gpu 通过 16 个、跳过 9 个；arm64 运行 bare 和 virtio-gpu。UART 日志按顺序包含每个单元格的启动过程，以及各自的 `[Display] primary` 行。
+2D 测试（9 个），每个单元格：`PCScreenFont_ChangeFont`、`Bitmap_Basic`、`Png_Decode`、`Ttf_Render`、`ColorClass_Basic`、`Canvas_Basic`、`VirtualCanvas_Basic`、`Canvas_CopyPixels_Overlap`、`Canvas_Compositing`（`DrawImage` 以及半透明 `DrawPoint` 在不透明像素上的精确混合值，`DrawArray` 原样复制，alpha 在透明图层上保留、在半透明图层上合成，`DrawCanvas` 和 `DrawImage` 带与不带不透明度，拉伸至 200% 和 150% 的 `DrawCanvas`，在左上角裁剪，并带有一个把每一重复行混合到其自身背景上的不透明度，以及 `DrawImage` 的区域和缩放重载）；`Bitmap_Basic` 还会把不带 alpha 的 32 位 BMP 作为不透明图像加载。控制台颜色测试（5 个），每个单元格：`ConsoleColor_CustomRoundTrip`（`Console.SetForegroundColor` 和 `SetBackgroundColor` 接受十六种控制台颜色之外的颜色，`GetForegroundColor` 和 `GetBackgroundColor` 按值返回它，具名颜色也是如此，`Console.ResetColor` 则恢复黑底白字）、`ConsoleColor_CustomPainted`（`Console.Clear` 用自定义背景色填充画布，之后写入的字符以自定义文字颜色绘制在该背景上，它所占的格子里没有其他颜色）、`ConsoleColor_CustomReadsNearest`（`Console.ForegroundColor` 和 `BackgroundColor` 读到最接近的控制台颜色，这里是 `DarkRed` 和 `Black`，调色板中的颜色读到的就是它本身，保存 `Console.ForegroundColor` 再恢复得到不透明的 `DarkRed`）、`ConsoleColor_UndefinedRejected`（`Console.ForegroundColor` 拒绝 16 和 -1，`Console.BackgroundColor` 拒绝 16，均抛出 `ArgumentException`，与 .NET 一致，并且两者都保持原有的颜色）和 `ConsoleColor_SessionHook`（一个派生自 `ConsoleSession` 的会话，其线程设置自定义文字颜色后只收到一次 `OnColorsChanged` 调用，调用期间 `ExplicitForeground` 为 `DarkRed`，`ExplicitForegroundColor` 为所设置的颜色，会话的屏幕也已经是该颜色，而主控制台仍保持白色文字；等待该线程的时间以 `Stopwatch` 上的 5 秒为上限）。显示测试（4 个），每个单元格：`Display_PrimaryPresent`（存在主显示设备，控制台的画布宽度与之相同，且 `Name` 以其 `DriverName` 开头）、`Display_PrimaryMatchesCell`（bare：主显示设备是固件显示设备，且是唯一的显示设备；virtio-gpu：`VirtioGpuDriver` 的显示设备为主显示设备，与固件显示设备并存；vmware-svga：`VmwareSvgaDriver` 的显示设备是唯一的显示设备，`DriverDiagnostics` 中没有不带节点路径的显示设备，因为固件显示设备已被停用）、`Display_ListedInDriverDiagnostics`（管理器的每个显示设备都是 `DriverDiagnostics` 中一个已被消费的 `Display` 设备，恰好只有固件显示设备的 `NodePath` 为 null）和 `Display_ModeRequest_FollowsFacet`（当主显示设备提供 `IDisplayModes` 时，`Canvas.GetFullScreen(new Mode(640, 480, ColorDepth.ColorDepth32))` 报告 640x480，否则报告实际尺寸；它在能力接口测试之后运行，其后只有 `Canvas3D_Discovery`，因为它会切换这些测试所测量的模式）。`VirtioGpu_DriverState`（1 个），在 virtio-gpu 单元格上：主显示设备提供一个 `VirtioGpuState`，它没有故障，有中断或使用轮询，至少有一个扫描输出（scanout），与主显示设备的尺寸一致，并已发送探测的四条命令；对控制台画布执行一次 `Display()` 会使 `FlushCount` 增加 1、`CommandsSent` 增加 2。SVGA 测试（9 个），在 vmware-svga 上：`Svga_AdapterFacet`（带有能力位的 `ISvgaAdapter`，`FifoMin` 小于 `FifoMax`，在 QEMU 上没有协商 3D，没有 `ICanvas3DFactory`，且扫描输出已启用，因为控制台已经设置了一种模式）、`Svga_DisplayModesFacet`（`IDisplayModes` 列出 1024x768x32，即控制台选择的默认模式）、`Svga_HardwareCursorFacet`（`IHardwareCursor`；`TryDefine` 在 QEMU 上返回 false，因为 QEMU 没有 alpha 光标；`Set(1, 1, false)` 不抛出异常），然后是 FIFO 指令流测试，每个测试都捕获 `NextCommand`，逐个双字读回其调用写入的命令，然后回退：`Canvas3D_SceneSetup_Fifo` 开启这一组测试，它重新设置显示设备自身的模式（使 FIFO 回到起点），通过能力接口关闭扫描输出（使主机不消费任何内容），并通过 `CreateCanvas3D` 创建后续测试共用的 SVGA3D 画布，然后固定场景设置（上下文、按画布尺寸设定的颜色和深度目标、两次渲染目标绑定、视口、深度范围、七个渲染状态、无纹理阶段）；随后是 `Canvas3D_MeshUpload_Fifo`（每个流一个缓冲区的 `SURFACE_DEFINE` 和一个来自帧缓冲区区域的 `SURFACE_DMA`，立方体使用表面 3、4 和 5）、`Canvas3D_MeshValidation`、`Canvas3D_DrawCube_Fifo`、`Canvas3D_CameraCaching_Fifo` 和 `Canvas3D_DisposedTexture_Rejected`（`CreateTexture` 定义并上传一个 A8R8G8B8 表面，`Dispose` 销毁它，映射到它的网格在未写入任何内容的情况下被拒绝），最后一个测试恢复扫描输出。`Camera3D_Defaults` 和 `Canvas3D_Discovery`（2 个），每个单元格：在任何 CI 单元格上，`Canvas.GetFullScreen()` 都不是 `Canvas3D`。x64 上各单元格的结果：bare 通过 20 个、跳过 10 个，vmware-svga 通过 29 个、跳过 1 个，virtio-gpu 通过 21 个、跳过 9 个；arm64 运行 bare 和 virtio-gpu。UART 日志按顺序包含每个单元格的启动过程，以及各自的 `[Display] primary` 行。
 
 <a id="audio-tests"></a>
 
@@ -340,6 +343,8 @@ dotnet run --project tests/Cosmos.TestRunner.Engine/Cosmos.TestRunner.Engine.csp
 3. 超时时间（秒）
 4. *（可选）* XML 输出路径（JUnit 格式）
 5. *（可选）* 模式：`ci` 或 `dev`
+
+**选项：** `--coverage` 为内核插入代码覆盖率检测。`--framework=net10.0` 为 .NET 10 编译内核：测试内核的目标为 `net11.0`，由 `tests/Kernels/Directory.Build.props` 设置，该选项以 `CosmosTestFramework` 的名义传入另一个目标框架，因为还原会忽略在命令行上给出的 `TargetFramework`。`make test KERNEL=Runtime FRAMEWORK=net10.0` 的效果相同。
 
 **推荐的超时时间：**
 
@@ -478,7 +483,7 @@ ALL TESTS PASSED
 
 ### 主机请求
 
-当测试需要在其运行期间更改机器，或需要主机执行某个操作时，会调用 `TR.RequestHost(request)`；帧一出现在 UART 上，引擎就会执行该请求：针对机器的请求通过 QEMU 的 QMP 监视器执行，`tcp-connect` 则通过引擎自己的 TCP 测试服务器执行：
+当测试需要在其运行期间更改机器，或需要主机执行某个操作时，会调用 `TR.RequestHost(request)`；帧一出现在 UART 上，引擎就会执行该请求：针对机器的请求通过 QEMU 的 QMP 监视器执行，`tcp-connect` 和 `tcp-halfclose` 则通过引擎自己的 TCP 测试服务器执行：
 
 | 请求 | 效果 |
 |---------|--------|
@@ -492,6 +497,7 @@ ALL TESTS PASSED
 | `mouse-move <dx> <dy>` | 以设备单位将指针移动 `dx`、`dy`，作为一个带两个相对事件的 `input-send-event` 发送 |
 | `mouse-button <left or middle or right> <down or up>` | 按下或释放一个指针按键 |
 | `tcp-connect` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，并执行 `TEST_FROM_HOST` 回显交换；Network 套件的 `TCP_ServerAccept` 在 `listener.Start()` 之后立即发送该请求，使 SYN 在监听器已启动时发出（端口 5558 是一个 `hostfwd`，slirp 在主机端立即接受连接，并按照自己的重传节奏交付给客户机，先隔 6 秒，再隔 12 秒：按时钟发起的连接会错过启动较晚的监听器，#3361） |
+| `tcp-halfclose` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，发送 `HALF_CLOSE_REQUEST`，关闭自己的发送方向，并读取应答直到内核关闭连接；Network 套件的 `TCP_ServerHalfClose` 在 `listener.Start()` 之后立即发送该请求，原因与 `tcp-connect` 相同 |
 
 没有任何回复。测试自行等待变化发生，并且必须在 10 秒内看到它：超过这个时间没有协议消息，引擎就会认为内核已卡死。键盘请求不带索引：一个配置方案最多有一个 `usb-kbd` 键盘；PCI 请求按索引指向配置方案中的可热插拔磁盘（`virtio-blk` 磁盘上的 `"hotplug": true`）。每个单元格都带监视器启动 QEMU；运行中无法执行的请求会被报告并丢弃（`[Monitor] usb-kbd-unplug failed: the profile attaches no USB keyboard`），客户机中的测试会因超时而失败。Storage 套件的 `UsbHotPlug_*` 和 `PciHotPlug_*` 测试，以及 Drivers 套件的 `Usb_Keyboard_*`、`Usb_Mouse_*`、`Ps2_*` 和 `Pci_HotPlug_*` 测试就是示例。
 
@@ -679,12 +685,12 @@ Assert.Fail("Custom error message");
 
 ## CI 集成
 
-CI 工作流（`.github/workflows/kernel-tests.yml`）在 x64 和 ARM64 上运行内核集成测试。
+CI 工作流（`.github/workflows/kernel-tests.yml`）为 .NET 11 和 .NET 10 运行内核集成测试，覆盖 x64 和 ARM64：每个套件把内核编译四次，在每种架构上分别面向 `net11.0` 和 `net10.0`。
 
 **作业：**
-- `helloworld-tests`：x64/arm64 的矩阵构建
+- `helloworld-tests`：net11.0/net10.0 与 x64/arm64 的矩阵构建
 - `helloworld-results`：将合并后的 PR 评论生成到 `pr-comment-helloworld` 产物中
-- `memory-tests`：x64/arm64 的矩阵构建
+- `memory-tests`：net11.0/net10.0 与 x64/arm64 的矩阵构建
 - `memory-results`：将合并后的 PR 评论生成到 `pr-comment-memory` 产物中
 - 每个套件都有这样一对作业，直到 `fat-tests`/`fat-results`、`file-tests`/`file-results` 和 `iso9660-tests`/`iso9660-results`
 - `test-summary`：最终状态汇总
@@ -694,12 +700,14 @@ CI 工作流（`.github/workflows/kernel-tests.yml`）在 x64 和 ARM64 上运�
 - 拉取请求（任意分支）
 - 手动触发，可选择架构
 
-**PR 评论**：每个测试套件对应一条评论，x64 和 arm64 各占一行，显示测试数量、耗时和产物链接。`*-results` 作业只负责生成评论：来自派生仓库（fork）的拉取请求所触发的 `pull_request` 运行只持有只读令牌，无法发布评论。`.github/workflows/kernel-test-comment.yml` 在 Kernel Tests 或 Kernel Coverage 完成后通过 `workflow_run` 运行，它在基础仓库中运行，无论拉取请求来自何处都具有写权限，会下载 `pr-comment-*` 产物，并发布或更新评论。只有当某个拉取请求的头部就是该次运行的头部提交时，它才信任产物中的 PR 编号；而且 GitHub 从默认分支运行它，因此对它的修改要在合并后才会生效。
+**PR 评论**：每个测试套件对应一条评论，每个目标框架和架构各占一列，显示测试数量和产物链接。`*-results` 作业只负责生成评论：来自派生仓库（fork）的拉取请求所触发的 `pull_request` 运行只持有只读令牌，无法发布评论。`.github/workflows/kernel-test-comment.yml` 在 Kernel Tests 或 Kernel Coverage 完成后通过 `workflow_run` 运行，它在基础仓库中运行，无论拉取请求来自何处都具有写权限，会下载 `pr-comment-*` 产物，并发布或更新评论。只有当某个拉取请求的头部就是该次运行的头部提交时，它才信任产物中的 PR 编号；而且 GitHub 从默认分支运行它，因此对它的修改要在合并后才会生效。
 
 **产物（保留 30 天）：**
-- `test-results-{suite}-{arch}.xml`：JUnit XML 结果
-- `uart-log-{suite}-{arch}`：完整的 UART 输出
-- `{Suite}-Test-ISO-{arch}`：可启动的内核 ISO + ELF
+- `test-results-{suite}-{framework}-{arch}.xml`：JUnit XML 结果
+- `uart-log-{suite}-{framework}-{arch}`：完整的 UART 输出
+- `{Suite}-Test-ISO-{framework}-{arch}`：可启动的内核 ISO + ELF
+
+`kernel-test-run.yml` 以 JSON 列表接收目标框架（`frameworks`，默认两者都有）。Kernel Coverage 传入 `["net11.0"]`：它的报告合并各套件命中的方法，而 Core 的两个构建中的方法并不相同。
 
 <a id="example-ci-step"></a>
 

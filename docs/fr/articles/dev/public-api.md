@@ -1,5 +1,5 @@
 ---
-source_hash: 0d3aeff06b8d65a8186f8e3a74eabfe356e9ab23
+source_hash: 70ca3614ad2ce2f79e2f6a8c170ad84cd28ef631
 ---
 <a id="public-api-tracking"></a>
 
@@ -202,7 +202,7 @@ En conséquence, toute modification de la surface publique, délibérée ou acci
 
 Trois catégories restent en dehors de ces fichiers, les deux premières grâce à des réglages de `.editorconfig` qui passent `RS0016`/`RS0017` à `none` sous leurs chemins :
 
-- Les répertoires de code tiers embarqué sous `Cosmos.Kernel.System/ThirdParty/` (`SharpZipLib`, le décodeur PNG BigGustave, le rastériseur TrueType LunarFonts). C'est cette exemption qui a permis de faire ce nettoyage sans remuer la surface déclarée ; les trois arborescences sont désormais entièrement `internal`, si bien qu'elle n'exempte actuellement rien et demeure comme règle permanente pour la prochaine arborescence tierce embarquée.
+- Les répertoires de code tiers embarqué sous `Cosmos.Kernel.System/ThirdParty/` (`SharpZipLib`, le décodeur PNG BigGustave, le rastériseur TrueType LunarFonts, les tables Brotli). C'est cette exemption qui a permis de faire ce nettoyage sans remuer la surface déclarée ; les quatre arborescences sont désormais entièrement `internal`, si bien qu'elle n'exempte actuellement rien et demeure comme règle permanente pour la prochaine arborescence tierce embarquée.
 - Le fichier généré `KernelVersion.g.cs` qui porte `Kernel.VersionString` : le format de l'API déclarée enregistre les valeurs des constantes, et celle-ci change à chaque estampille de version.
 - Les symboles `internal`, y compris tout ce qui est exposé aux noyaux de test via `InternalsVisibleTo`.
 
