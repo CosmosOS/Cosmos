@@ -27,6 +27,3 @@ A kernel created before Cosmos supported .NET 11 targets `net10.0` and builds as
 ## Quick Start
 
 Once installed, see [Kernel Startup](startup.md) to create your first kernel and learn the boot flow.
-
-> [!NOTE]
-> To write it in Visual Basic, see [Visual Basic kernels](visual-basic.md).

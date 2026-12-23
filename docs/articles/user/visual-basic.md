@@ -1,8 +1,11 @@
 # Visual Basic kernels
 
-In this article, we will discuss writing a Cosmos Gen3 kernel in Visual Basic: creating the project, the kernel class, the members that take a span, and the classes that are written in C#.
+In this article, we will discuss writing a Cosmos kernel in Visual Basic: creating the project, the kernel class, the members that take a span, and the classes that are written in C#.
 
-A Visual Basic kernel is built like a C# one. Its `.vbproj` uses the same `Cosmos.Sdk` and takes the same feature switches, `cosmos build` turns it into a bootable ISO for x64 or ARM64, and `cosmos run` boots that ISO in QEMU. What differs comes from the language: Visual Basic cannot declare a `Span(Of T)` or a `ReadOnlySpan(Of T)`. A Visual Basic kernel still calls the members that take one, but the few classes whose own members take one are written in C#.
+A Visual Basic kernel is built like a C# one. Its `.vbproj` uses the same `Cosmos.Sdk` and takes the same feature switches, `cosmos build` turns it into a bootable ISO for x64 or ARM64, and `cosmos run` boots that ISO in QEMU.
+
+> [!WARNING]
+> What differs comes from the language: Visual Basic cannot declare a `Span(Of T)` or a `ReadOnlySpan(Of T)`. A Visual Basic kernel still calls the members that take one, but the few classes whose own members take one are written in C#.
 
 | | C# | Visual Basic |
 |---|---|---|
@@ -14,8 +17,6 @@ A Visual Basic kernel is built like a C# one. Its `.vbproj` uses the same `Cosmo
 
 If you find bugs or something abnormal, please [submit an issue](https://github.com/CosmosOS/Cosmos/issues/new/choose) on our repository.
 
----
-
 ## Creating the kernel
 
 `cosmos new` creates a kernel project in a folder named after it. Its `-l` option picks the language, `csharp` (the default) or `vb`, and the commands that build and run the kernel are the same in both:
@@ -26,18 +27,6 @@ cd MyKernel
 cosmos build
 cosmos run
 ```
-
-The Cosmos extensions for VS Code, Visual Studio and Rider ([IDE Extensions](install-ide-extensions.md)) ask for the language when they create a kernel.
-
-The folder holds what a C# kernel's folder holds, with `MyKernel.vbproj` and `Kernel.vb` in place of `MyKernel.csproj` and `Kernel.cs`. A property that another article of this guide sets in the `.csproj`, a feature switch for instance, goes in the `.vbproj` and is written the same way. This one leaves the network stack out of the kernel:
-
-```xml
-<PropertyGroup>
-  <CosmosEnableNetwork>false</CosmosEnableNetwork>
-</PropertyGroup>
-```
-
----
 
 ## The kernel class
 
@@ -62,21 +51,14 @@ Public Class Kernel
 End Class
 ```
 
-The class is declared outside any `Namespace` block, and that is what lets the SDK find it. The SDK looks for the kernel class under the name `<RootNamespace>.Kernel`, and Visual Basic places a class declared outside any block in the project's root namespace, which is the project's name: here the class is `MyKernel.Kernel`. A `Namespace` block is nested under the root namespace, so a class declared inside `Namespace Boot` is `MyKernel.Boot.Kernel`, and the build stops on `BC30002: Type 'Global.MyKernel.Kernel' is not defined` until the `.vbproj` names the class:
+The class is declared outside any `Namespace` block, and that is what lets the SDK find it. The SDK looks for the kernel class under the name `<RootNamespace>.Kernel`, and Visual Basic places a class declared outside any block in the project's root namespace, which is the project's name: here the class is `MyKernel.Kernel`.
 
-```xml
-<PropertyGroup>
-  <CosmosKernelClass>MyKernel.Boot.Kernel</CosmosKernelClass>
-</PropertyGroup>
-```
-
-The SDK also turns `Option Strict` on. A late-bound call, one made on an `Object` whose member Visual Basic looks up when the kernel runs, goes through reflection, which a kernel compiled ahead of time cannot count on, so the compiler refuses it at build time (`BC30574`).
-
----
+> [!WARNING]
+> A `Namespace` block is nested under the root namespace, so a class declared inside `Namespace Boot` is `MyKernel.Boot.Kernel`, and the build stops on `BC30002: Type 'Global.MyKernel.Kernel' is not defined`.
 
 ## Members that take a span
 
-Some members of the Cosmos API, and of .NET, take a span: one overload of `VfsManager.TryMount` takes the mount source as a `ReadOnlySpan(Of Char)`, and `IBlockDevice.ReadBlock` fills a `Span(Of Byte)`. Call them with a `String` or an array and the compiler converts the argument, as in these two calls of the kernel at the end of this page, where `""` is the mount source and `sector` a `Byte` array:
+Some members of the Cosmos API, and of .NET, take a span: one overload of `VfsManager.TryMount` takes the filesystem mount source as a `ReadOnlySpan(Of Char)`, and `IBlockDevice.ReadBlock` fills a `Span(Of Byte)`. Call them with a `String` or an array and the compiler converts the argument, as in these two calls of the kernel at the end of this page, where `""` is the mount source and `sector` a `Byte` array:
 
 ```vb
 VfsManager.TryMount("ramfat", "", MountFlags.None, "/mnt", mount)
@@ -88,8 +70,6 @@ What Visual Basic cannot do is name the type. `Span(Of T)` and `ReadOnlySpan(Of 
 ```
 error BC30668: 'Span(Of Byte)' is obsolete: 'Types with embedded references are not supported in this version of your compiler.'.
 ```
-
----
 
 ## Classes written in C#
 
@@ -191,8 +171,6 @@ The kernel prints the content of the file it wrote, then the two bytes that end 
 Hello from Visual Basic
 Boot sector ends with 55 AA
 ```
-
----
 
 ## Summary
 

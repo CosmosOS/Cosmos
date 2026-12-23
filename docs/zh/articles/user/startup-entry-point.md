@@ -1,5 +1,5 @@
 ---
-source_hash: 815952dc4810a4e9db4c7f461b5da762c84073ed
+source_hash: 237c01681154c7f643281db310ef5d1506336ca7
 ---
 <a id="the-generated-entry-point"></a>
 
@@ -18,7 +18,7 @@ public static class CosmosEntryPoint
     public static void Main()
     {
         global::Cosmos.Kernel.System.Internal.DriverManifest.Register();
-        global::Cosmos.Kernel.System.Internal.KernelEntry.Start(new global::MyOS.Kernel());
+        global::Cosmos.Kernel.System.Internal.KernelEntry.Start(new global::MyKernel.Kernel());
     }
 }
 ```
@@ -27,7 +27,7 @@ public static class CosmosEntryPoint
 
 ```xml
 <PropertyGroup>
-  <CosmosKernelClass>MyOS.Boot.MyKernel</CosmosKernelClass>
+  <CosmosKernelClass>MyKernel.Boot.BootKernel</CosmosKernelClass>
 </PropertyGroup>
 ```
 
