@@ -745,21 +745,49 @@ public static class SchedulerManager
     }
 
     /// <summary>
-    /// Gives up the CPU at the next interrupt exit: sets the request
-    /// <see cref="BlockThread"/> makes, so that exit switches even when the
-    /// quantum has not run out. The switch re-queues the thread through
-    /// <see cref="IScheduler.OnThreadYield"/> after the policy picked another,
-    /// as a preemption does. Returns at once: nothing switches outside an
-    /// interrupt exit, and waiting for one would cost every call up to a
-    /// tick, while CoreLib's spin-then-block loops call Thread.Yield once per
-    /// spin (70 times before an idle thread pool worker parks on one CPU).
+    /// Gives the CPU to a thread the policy has queued on this CPU, if there
+    /// is one, as <c>SwitchToThread</c> does for <c>Thread.Yield</c> on
+    /// Windows. The switch goes through the reschedule interrupt, as
+    /// <see cref="Park"/>'s does: it picks the next thread first and re-queues
+    /// the caller through <see cref="IScheduler.OnThreadYield"/> afterwards,
+    /// as a preemption does. Unlike <see cref="Park"/>, nothing waits for it:
+    /// the interrupt lands a few instructions after the raise, usually before
+    /// this returns, and the caller resumes once the policy gives it the CPU
+    /// back. Nothing is asked when the policy reports an empty queue
+    /// (<see cref="IScheduler.GetRunQueueCount"/>), so CoreLib's
+    /// spin-then-block loops, which call <c>Thread.Yield</c> once per spin,
+    /// cost nothing more on a CPU with nothing else to run.
+    /// The idle thread calls it between two checks of a wait: it is never
+    /// parked (see <see cref="ConditionVariable"/>), so it stays on the run
+    /// queue while it waits, and every turn the policy gave it used to be
+    /// spent halting until the next tick, out of the time of the threads
+    /// that could run. The policy queues it behind the ready threads, so it
+    /// checks its wait again once they had their turn.
     /// </summary>
     /// <param name="cpuId">CPU ID of the calling thread.</param>
-    internal static void YieldThread(uint cpuId)
+    /// <returns>
+    /// True when the switch was asked for. False when the policy has no
+    /// thread queued on this CPU, interrupts are masked or the scheduler is
+    /// not set up; false too when the reschedule interrupt cannot be raised yet, and
+    /// the next interrupt exit switches instead.
+    /// </returns>
+    internal static bool YieldThread(uint cpuId)
     {
-        ThrowIfCpuStateNotInitialized();
+        PerCpuState[]? states = s_cpuStates;
+        IScheduler? scheduler = s_currentScheduler;
+        if (states is null || scheduler is null || cpuId >= s_cpuCount || !InternalCpu.InterruptsEnabled)
+        {
+            return false;
+        }
 
-        Volatile.Write(ref s_cpuStates[cpuId]._needReschedule, true);
+        PerCpuState state = states[cpuId];
+        if (scheduler.GetRunQueueCount(state) == 0)
+        {
+            return false;
+        }
+
+        Volatile.Write(ref state._needReschedule, true);
+        return InterruptManager.TryRaiseReschedule();
     }
 
     /// <summary>
@@ -787,14 +815,29 @@ public static class SchedulerManager
     /// time, out of the time of the threads that could run. Returns at once
     /// when a wake already landed. The idle thread, and any thread before the
     /// controller can raise the interrupt, halts instead. Thread context,
-    /// interrupts enabled.
+    /// interrupts enabled: a thread that parks with interrupts masked is
+    /// stopped with a panic naming the wait it came from, since the
+    /// reschedule interrupt and the tick both stay pending and nothing can
+    /// switch away from it or wake it.
     /// </summary>
     /// <param name="thread">The calling thread.</param>
-    internal static void Park(SchedulerThread thread)
+    /// <param name="waiter">The member that parks, for the panic. Filled in by the compiler.</param>
+    /// <param name="file">Its source file. Filled in by the compiler.</param>
+    /// <param name="line">Its line. Filled in by the compiler.</param>
+    internal static void Park(
+        SchedulerThread thread,
+        [CallerMemberName] string waiter = "",
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0)
     {
         if (!IsParked(thread))
         {
             return;
+        }
+
+        if (!InternalCpu.InterruptsEnabled)
+        {
+            PanicMaskedPark(thread, waiter, file, line);
         }
 
         PerCpuState[]? states = s_cpuStates;
@@ -819,6 +862,28 @@ public static class SchedulerManager
         {
             InternalCpu.Halt();
         }
+    }
+
+    /// <summary>
+    /// Stops the kernel for a thread that parked with interrupts masked, the
+    /// freeze of #3387: a wait under an interrupt mask, or under a spinlock
+    /// taken with <see cref="SpinLock.AcquireIrqSafe"/>, spun with the timer
+    /// masked until a watchdog killed the machine, and the log ended on the
+    /// wait without saying who waited. Allocation-free.
+    /// </summary>
+    [DoesNotReturn]
+    private static void PanicMaskedPark(SchedulerThread thread, string waiter, string file, int line)
+    {
+        Serial.WriteString("[SCHED] Thread ");
+        Serial.WriteNumber(thread.Id);
+        Serial.WriteString(" parked with interrupts masked\n");
+        Panic.Halt(
+            "A thread blocked with interrupts masked: the reschedule interrupt and the tick stay pending, "
+            + "so nothing can switch away from it or wake it. Leave the masked section (or the IRQ-safe "
+            + "spinlock) before waiting, or take a lock that blocks instead.",
+            waiter,
+            file,
+            line);
     }
 
     /// <summary>

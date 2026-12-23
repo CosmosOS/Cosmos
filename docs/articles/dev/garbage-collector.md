@@ -29,7 +29,7 @@ Four data shapes underpin everything else in this article: the type descriptor t
 
 ### MethodTable
 
-Every managed type compiled by ILC (the NativeAOT ahead-of-time compiler; see [Kernel Compilation Steps](build/kernel-compilation-steps.md)) has a `MethodTable`, a type descriptor that lives in the kernel's data sections, never on the GC heap. The GC reads a handful of its fields:
+Every managed type has a `MethodTable`, a type descriptor that is never on the GC heap. ILC (the NativeAOT ahead-of-time compiler; see [Kernel Compilation Steps](build/kernel-compilation-steps.md)) emits one for every type it compiles, into the kernel's data sections. The GC reads a handful of its fields:
 
 | Field | Purpose |
 |-------|---------|
@@ -38,7 +38,9 @@ Every managed type compiled by ILC (the NativeAOT ahead-of-time compiler; see [K
 | `HasComponentSize` | True for arrays and strings |
 | `ContainsGCPointers` | True if instances contain references the GC must trace |
 
-Because `MethodTable` pointers always live in kernel space, outside the heap, the GC uses that as a validity filter: a candidate object whose first word is null, points inside the GC heap, or sits below `AddressSpace.KernelSpaceStart` cannot be a real object.
+A few types get their `MethodTable` while the kernel runs. ILC compiles a generic virtual method once for all the reference types it can be called with, and the runtime's type loader builds the types that shared code names when the call is first made: the iterator behind LINQ's `Where(...).Select(...)` over reference types is the common case. The type loader takes that memory from the unmanaged heap, which is in the higher half on x64 and at its physical addresses on ARM64, so no address bound tells such a `MethodTable` from data.
+
+The GC uses those two places as a validity filter (`IsMethodTable`): the first word of a candidate object is a `MethodTable` when it points into the kernel image or into the unmanaged heap. A candidate whose first word is null, points inside the GC heap or has a clear low half cannot be a real object. The clear low half is how the [runtime object header](gc-concepts/object-header.md) of a neighbor reads when a walk lands on the slot that holds it (see [Sweep phase](#sweep-phase)): a thin lock's thread id there is that many times 4 GiB, which on ARM64 can be an address in the unmanaged heap.
 
 The one thing these fields do not describe is where the references inside an instance sit. That layout lives in the GCDesc stored just before the `MethodTable` (see [GCDesc](#gcdesc)).
 
@@ -369,9 +371,9 @@ flowchart TD
     POP -->|no| READ["PopMarkStack(),
     GetMethodTable() masks
     off the mark bit"]
-    READ --> MT{"Plausible MethodTable?
-    (not null, not inside the GC heap,
-    not below KernelSpaceStart)"}
+    READ --> MT{"IsMethodTable()?
+    (in the kernel image or
+    in the unmanaged heap)"}
     MT -->|no| POP
     MT -->|yes| MARKED{"IsMarked?"}
     MARKED -->|yes| POP
@@ -490,7 +492,7 @@ flowchart TD
 The sweep walks each segment linearly from `Start` to `Bump`, accumulating consecutive dead space into a free run. Three kinds of non-live words are folded into the run:
 
 - free blocks from earlier collections (first word equals the free marker `MethodTable`), advanced by their stored size;
-- filler words whose first word cannot be a `MethodTable` (null, below kernel space, or inside the GC heap). These come from zeroed TLAB gaps too small to stamp, from the runtime header written at `objRef - 4` next to a gap, or from stale data. They are skipped one pointer-sized word at a time;
+- filler words whose first word cannot be a `MethodTable` (null, a clear low half, or inside the GC heap). These come from zeroed TLAB gaps too small to stamp, from the runtime header written at `objRef - 4` next to a gap, or from stale data. They are skipped one pointer-sized word at a time;
 - unmarked objects, counted as freed.
 
 When a marked object is reached it is unmarked for the next cycle and the pending run is flushed as a `FreeBlock` (minus the 8-byte reserved tail, which is sanitized instead of recycled). Runs smaller than 32 bytes (the filing minimum from [Free lists](#free-lists)) are dropped and become filler for the next sweep. A run that reaches `Bump` is reclaimed by moving `Bump` back instead, which is what lets an emptied segment be returned to the page allocator.
@@ -555,7 +557,7 @@ Retiring the conservative path is the keystone: once every thread can be scanned
 
 ## Tests
 
-The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 96 tests (`make test KERNEL=GarbageCollector`). Highlights:
+The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 100 tests (`make test KERNEL=GarbageCollector`). Highlights:
 
 - exact collection accounting (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - weak and dependent handle behavior (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), and the handle store growing under two threads at once (`GC_HandleStore_ConcurrentSegmentGrowth`),
@@ -563,6 +565,7 @@ The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](
 - statics reachability through the handle spine (`GC_StaticOnlyReachability`),
 - precise stack scanning and funclet frames (`GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`),
 - the malloc heaps staying untouched (`GC_MallocHeapNotSwept`),
+- objects of a type the type loader builds while the kernel runs (`GC_RuntimeBuiltType_*`, in `RuntimeBuiltTypeTests.cs`): marked and kept with what they reference, found behind an interior pointer, kept on the pinned heap, and stepped over by the sweep by their size,
 - multithreaded allocation under repeated collections (`GC_MultithreadChurnUnderCollect`),
 - a collection run by a worker thread while the main thread, on the bootloader stack, is switched out (`GC_CollectFromWorkerThread`),
 - TLAB accounting and gap stamping (`GC_TLAB_*`),

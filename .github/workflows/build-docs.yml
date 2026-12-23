@@ -6,6 +6,10 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/build-docs.yml'
+      - '.github/scripts/docs-i18n.py'
+      - '.github/scripts/docs-audio.py'
+      # The check step also reports README translations that fell behind.
+      - 'README*.md'
   # Build on PRs too, without publishing. docfx.json names four projects by
   # path, and the articles link into src/; either can break without anything
   # failing until the merge lands on main.
@@ -13,6 +17,9 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/build-docs.yml'
+      - '.github/scripts/docs-i18n.py'
+      - '.github/scripts/docs-audio.py'
+      - 'README*.md'
 
 jobs:
   build:
@@ -33,13 +40,16 @@ jobs:
       with:
         dotnet-version: 8.0.x
 
+    # Pinned: the Chinese site's search worker (docs/templates/zh) speaks the
+    # theme's internal worker protocol, which a docfx release may change.
+    # Keep the version in step with release.yml and the Makefile.
     - name: Install DocFX
       run: |
-        dotnet tool update -g docfx
+        dotnet tool update -g docfx --version 2.81.0
         echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
     # Restore only what DocFX consumes (the src/Cosmos.Kernel.* projects).
-    # Restoring nativeaot-patcher.slnx pulls in examples/DevKernel, whose
+    # Restoring cosmos.slnx pulls in examples/DevKernel, whose
     # NuGet.Config requires the artifacts/package/release local source — that
     # folder doesn't exist on a fresh checkout, so the slnx restore fails with
     # NU1301. Cosmos.Kernel transitively project-references everything DocFX
@@ -47,10 +57,65 @@ jobs:
     - name: Restore docs projects
       run: dotnet restore src/Cosmos.Kernel/Cosmos.Kernel.csproj
 
+    # English first: its metadata pass writes the API pages the translated
+    # sites reuse. Each translation is a docfx project of its own under
+    # docs/<lang>/, built into docs/_site/<lang>.
     - name: Build Docs
       run: |
         cd docs
         docfx docfx.json
+        for config in */docfx.json; do
+          docfx "$config"
+        done
+
+    # Non-blocking: the translations that are missing, stale or misshapen
+    # become warning annotations, one per page, and a table in the step
+    # summary, so an English change never waits for translators.
+    - name: Check translations
+      continue-on-error: true
+      run: python3 .github/scripts/docs-i18n.py check
+
+    # The audio version of the narrated pages (.github/scripts/docs-audio.py,
+    # the English and French user guides). Its store is the audio/ folder
+    # already published on the Pages site, fetched alone: a file is named
+    # after a hash of the text it reads, so only the blocks that changed since
+    # the last deploy are synthesized, and the deploy adds their files to the
+    # folder. The first deploy synthesizes both guides, about half an hour.
+    - name: Resolve Pages target
+      id: pages
+      run: |
+        if [[ "$GITHUB_REPOSITORY" == "CosmosOS/Cosmos" ]]; then
+          echo "repository=CosmosOS/cosmosos.github.io" >> "$GITHUB_OUTPUT"
+          echo "branch=master" >> "$GITHUB_OUTPUT"
+        else
+          echo "repository=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "branch=gh-pages" >> "$GITHUB_OUTPUT"
+        fi
+
+    # A Pages branch that does not exist yet, or holds no audio/, is an empty
+    # store: everything is synthesized.
+    - name: Fetch the published audio
+      run: |
+        pages="$RUNNER_TEMP/pages"
+        if git clone --quiet --depth 1 --filter=blob:none --sparse \
+             --branch "${{ steps.pages.outputs.branch }}" \
+             "https://github.com/${{ steps.pages.outputs.repository }}.git" "$pages"; then
+          git -C "$pages" sparse-checkout set audio
+        fi
+        mkdir -p "$pages/audio"
+        echo "$(find "$pages/audio" -name '*.mp3' | wc -l) audio file(s) published"
+
+    # Not pinned: the service refuses an edge-tts a few months old.
+    - name: Install edge-tts
+      run: pipx install edge-tts
+
+    # Non-blocking, like the translation check: a block the service did not
+    # voice is left without audio, and the reader leaves it out. --strict
+    # marks the step failed when that happens, so that it shows on the run.
+    - name: Narrate the user guides
+      continue-on-error: true
+      timeout-minutes: 90
+      run: python3 .github/scripts/docs-audio.py build --strict --store "$RUNNER_TEMP/pages/audio"
 
     - name: Verify output
       run: find docs/_site -type f | head -50
@@ -59,7 +124,10 @@ jobs:
     # to the frozen per-release copies (v*/ subfolders, latest/, versions.json)
     # that release.yml publishes on tags. Without it every dev deploy would
     # wipe them. Tradeoff: files deleted from docs/ linger on the branch until
-    # overwritten; acceptable, they are unreachable from the rebuilt site.
+    # overwritten. The rebuilt site no longer links to them, but the language
+    # and version dropdowns find a page by probing its URL, so a translation
+    # deleted from docs/<lang>/ stays reachable through them until it is
+    # removed from the Pages repository by hand.
     - name: Publish to GitHub Pages
       if: github.event_name == 'push' && github.repository == 'valentinbreiz/nativeaot-patcher'
       uses: peaceiris/actions-gh-pages@v3

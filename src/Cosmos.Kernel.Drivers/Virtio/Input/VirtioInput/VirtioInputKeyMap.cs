@@ -113,6 +113,8 @@ internal static class VirtioInputKeyMap
             106 => 0x4D, // KEY_RIGHT -> Right
             108 => 0x50, // KEY_DOWN -> Down
 
+            98 => 0x61, // KEY_KPSLASH -> Numpad Divide
+
             _ => 0x00    // Unknown key
         };
     }

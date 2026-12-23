@@ -331,23 +331,18 @@ internal static unsafe partial class GarbageCollector
     /// <summary>
     /// Marks an object the mark phase reached and, when it has references, pushes it for
     /// <see cref="DrainMarkStack"/> to follow them. Validates that the pointer looks like a valid
-    /// GC object (MethodTable outside heap) first. An object is marked when it is pushed, as the
-    /// .NET collector does, so a reference to an object reached already is never pushed again, and
-    /// a rescan after an overflow only pushes what is still unmarked.
+    /// GC object (its header word is a MethodTable, <see cref="IsMethodTable"/>) first. An object
+    /// is marked when it is pushed, as the .NET collector does, so a reference to an object
+    /// reached already is never pushed again, and a rescan after an overflow only pushes what is
+    /// still unmarked.
     /// </summary>
     /// <param name="obj">The object reached.</param>
     private static void MarkAndPush(GCObject* obj)
     {
-        // Validate MethodTable - must point outside heap (to kernel code)
-        nuint mtPtr = (nuint)obj->MethodTable & ~(nuint)1;
-        if (mtPtr == 0 || IsInGCHeap((nint)mtPtr))
-        {
-            return;
-        }
-
-        // MethodTable must be in kernel address space (higher-half).
-        // Reject pointers in userspace range — they're garbage from conservative scanning.
-        if (mtPtr < AddressSpace.KernelSpaceStart)
+        // The same test as the sweep's: an object the mark phase does not take for one is
+        // freed while reachable.
+        MethodTable* mt = obj->GetMethodTable();
+        if (!IsMethodTable(mt))
         {
             return;
         }
@@ -359,7 +354,7 @@ internal static unsafe partial class GarbageCollector
 
         obj->Mark();
 
-        if (((MethodTable*)mtPtr)->ContainsGCPointers && !PushMarkStack((nint)obj))
+        if (mt->ContainsGCPointers && !PushMarkStack((nint)obj))
         {
             NoteMarkOverflow(obj);
         }

@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Runtime.InteropServices;
+using Cosmos.Kernel.Core.Runtime;
 
 namespace Internal.Runtime
 {
@@ -46,25 +47,32 @@ namespace Internal.Runtime
 
         public IntPtr GetModuleSection(ReadyToRunSectionType sectionId, out int length)
         {
-            ModuleInfoRow* moduleInfoRows, pCurrent;
-            IntPtr pResult = IntPtr.Zero;
             length = 0;
 
-            moduleInfoRows = (ModuleInfoRow*)(Header + 1);
-
+            // The rows follow the header, in the layout of the compiler that built the module.
+#if NET11_0_OR_GREATER
+            ModuleInfoRow* rows = (ModuleInfoRow*)(Header + 1);
             for (int i = 0; i < Header->NumberOfSections; i++)
             {
-                pCurrent = moduleInfoRows + i;
-
-                if (sectionId == pCurrent->SectionId)
+                if (rows[i].SectionId == sectionId)
                 {
-                    length = pCurrent->GetLength();
-                    pResult = pCurrent->Start;
-                    break;
+                    length = rows[i].Length;
+                    return rows[i].Start;
                 }
             }
+#else
+            ModuleInfoRowNet10* rows = (ModuleInfoRowNet10*)(Header + 1);
+            for (int i = 0; i < Header->NumberOfSections; i++)
+            {
+                if (rows[i].SectionId == sectionId)
+                {
+                    length = (int)(rows[i].End - rows[i].Start);
+                    return rows[i].Start;
+                }
+            }
+#endif
 
-            return pResult;
+            return IntPtr.Zero;
         }
 
         public void* GetClassLibFunction(ClassLibFunctionId functionId)
@@ -86,7 +94,7 @@ namespace Internal.Runtime
         FailFast = 1,
         ThreadEntryPoint = 2,
         AppendExceptionStackFrame = 3,
-        // unused = 4,
+        ResolveDispatch = 4,
         GetSystemArrayEEType = 5,
         OnFirstChance = 6,
         OnUnhandledException = 7,

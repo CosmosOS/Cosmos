@@ -37,6 +37,10 @@ internal sealed class Ps2KeyboardState : IKeyboard
     /// </summary>
     private const byte RightAltScanCode = 0x60;
 
+
+    /// <summary>The code the keyboard layouts expect for Numpad Divide, folded from the extended PS/2 code.</summary>
+    private const byte NumDivideScanCode = 0x61;
+
     /// <summary>Bit 7 of a set 1 code: the key was released.</summary>
     private const byte ReleaseBit = 0x80;
 
@@ -135,9 +139,10 @@ internal sealed class Ps2KeyboardState : IKeyboard
     /// <summary>
     /// Decodes one set 1 byte: 0x00 and 0xFF are ignored, the 0xE0 prefix is
     /// remembered for the code that follows, the release bit is folded out,
-    /// and the extended Alt becomes the right Alt's code; every other
-    /// extended key keeps its bare code, as the layouts list the Windows
-    /// keys and the navigation cluster that way. Handler context.
+    /// extended Alt becomes the right Alt's code and extended Numpad Divide
+    /// becomes its dedicated code; every other extended key keeps its bare
+    /// code, as the layouts list the Windows keys and navigation cluster that way.
+    /// Handler context.
     /// </summary>
     /// <param name="value">The byte.</param>
     private void Decode(byte value)
@@ -157,9 +162,14 @@ internal sealed class Ps2KeyboardState : IKeyboard
         _extendedPending = false;
         bool released = (value & ReleaseBit) != 0;
         byte scanCode = (byte)(value & ~ReleaseBit);
-        if (extended && scanCode == AltScanCode)
+        if (extended)
         {
-            scanCode = RightAltScanCode;
+            scanCode = scanCode switch
+            {
+                AltScanCode => RightAltScanCode,
+                0x35 => NumDivideScanCode,
+                _ => scanCode
+            };
         }
 
         _keyEvents++;
