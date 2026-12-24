@@ -1,5 +1,5 @@
 ---
-source_hash: c0bc8b929e65c91f5954e6750c06f64d258c4400
+source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
 ---
 <a id="kernel-startup"></a>
 
@@ -28,11 +28,27 @@ source_hash: c0bc8b929e65c91f5954e6750c06f64d258c4400
 
 ## 最小内核
 
+Cosmos 内核是一个 .NET 项目。你可以用 `dotnet` 命令创建它并构建成可启动 ISO，也可以用 Cosmos 的命令行程序 `cosmos`，它会替你运行同样的 `dotnet` 命令。两种方式都从[安装](install.md)时装好的 Cosmos 模板开始，并在以内核命名的文件夹中创建内核：
+
+| 使用 `dotnet` | 使用 `cosmos` |
+|---|---|
+| `dotnet new cosmos-kernel-csharp -n MyKernel` | `cosmos new MyKernel` |
+| `cd MyKernel` | `cd MyKernel` |
+| `dotnet publish -r linux-x64 -o output-x64` | `cosmos build -a x64` |
+| `dotnet publish -r linux-arm64 -o output-arm64` | `cosmos build -a arm64` |
+
+> [!NOTE]
+> 如果想用 Visual Basic 编写内核，请参阅 [Visual Basic 内核](visual-basic.md)。
+
+x64 的 ISO 是 `output-x64/MyKernel.iso`，ARM64 的是 `output-arm64/MyKernel.iso`。`cosmos run` 会在 QEMU 中启动它，启动 ARM64 的 ISO 时加上 `-a arm64`。不加 `-a` 时，`cosmos build` 会为你这台机器的架构构建。
+
+内核类位于 `Kernel.cs` 中。模板生成的版本能响应几条命令，而最小的内核只会回显你输入的内容：
+
 ```csharp
 using System;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -138,19 +154,6 @@ foreach (string arg in Environment.GetCommandLineArgs())
 ```
 
 以 `[Drivers]` 开头的日志来自[驱动工具包](drivers.md)，它是 Cosmos 中为机器的每个设备匹配驱动程序的部分。与某个设备有关的日志行以该设备的名称开头，例如 `pci:0000:00:03.0` 表示位于该地址的 PCI 设备，后面说明这个设备发生了什么：某个驱动程序绑定了它（`offer XhciDriver -> bound`），或者某个驱动程序发布了它在设备上找到的东西，例如磁盘或显示设备。
-
-例如，只有在连接了磁盘时（`cosmos run --disk disk.img`），才会出现那两行 `sata0` 日志：AHCI 驱动程序找到并发布了该磁盘，存储管理器注册了它。如果把磁盘作为 U 盘连接（`cosmos run --disk disk.img,usb`），记录同样步骤的就是 USB 驱动程序：xHCI 驱动程序找到 U 盘，然后大容量存储驱动程序绑定它，并发布它的磁盘 `usb0`：
-
-```
-[Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)
-[Drivers] pci:0000:00:03.0 XhciDriver: version 0x100, 64 slots, 8 ports, 32-byte contexts, 0 scratchpad buffers, events via message interrupt, 1 device(s)
-[Drivers] pci:0000:00:03.0 offer XhciDriver -> bound
-[Drivers] usb:1-1:0 UsbMassStorageDriver: usb0 (LUN 0): QEMU QEMU HARDDISK, 524288 blocks of 512 bytes
-[StorageManager] usb0 registered by UsbMassStorageDriver (primary)
-[Drivers] usb:1-1:0 UsbMassStorageDriver published block "usb0" (consumed)
-[Drivers] usb:1-1:0 UsbMassStorageDriver: 1 unit(s), max LUN 0
-[Drivers] usb:1-1:0 offer UsbMassStorageDriver -> bound
-```
 
 如需在串口日志之外进行交互式调试，请参阅[使用 VSCode 和 QEMU 调试](debugging.md)。
 

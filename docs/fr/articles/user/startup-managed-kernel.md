@@ -19,4 +19,5 @@ Chaque package a son propre petit code de démarrage, son *initialiseur de bibli
 
 Les lignes `[KERNEL]` du journal de démarrage, présentées dans [Observer un démarrage](startup.md#watching-a-boot), suivent ces étapes.
 
-L'essentiel de ce que démarrent les étapes 3 à 5 peut être retiré de votre noyau. Chaque partie a un commutateur de fonctionnalité, activé par défaut : un noyau qui n'a pas besoin du réseau, par exemple, définit `CosmosEnableNetwork` à `false` dans son `.csproj`. L'étape est alors sautée, et son code n'est pas compilé dans le noyau. La page [Trimming et commutateurs de fonctionnalité](driver-concepts/trimming.md) explique ce mécanisme.
+> [!NOTE]
+> L'essentiel de ce que démarrent les étapes 3 à 5 peut être retiré de votre noyau. Chaque partie a un commutateur de fonctionnalité, activé par défaut : un noyau qui n'a pas besoin du réseau, par exemple, définit `CosmosEnableNetwork` à `false` dans son `.csproj`. L'étape est alors sautée, et son code n'est pas compilé dans le noyau. La page [Trimming et commutateurs de fonctionnalité](driver-concepts/trimming.md) explique ce mécanisme.
