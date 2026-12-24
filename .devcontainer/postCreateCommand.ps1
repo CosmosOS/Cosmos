@@ -216,7 +216,7 @@ Remove-Item -Path "$env:USERPROFILE\.nuget\packages\cosmos.*" -Recurse -Force -E
 
 # Restore main solution
 Write-Host "Restoring main solution..." -ForegroundColor Cyan
-dotnet restore ./cosmos.slnx
+dotnet restore ./cosmos.slnx -p:Platform="Any CPU"
 
 # Install global tools
 Write-Host "Installing global tools..." -ForegroundColor Cyan

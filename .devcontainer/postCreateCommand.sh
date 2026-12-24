@@ -199,7 +199,7 @@ rm -rf ~/.nuget/packages/cosmos.* 2>/dev/null || true
 
 # Restore main solution
 echo "Restoring main solution..."
-dotnet restore ./cosmos.slnx
+dotnet restore ./cosmos.slnx -p:Platform="Any CPU"
 
 # Install global tools
 echo "Installing global tools..."
