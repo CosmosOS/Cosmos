@@ -14,4 +14,5 @@ Each package has a small piece of startup code, its *library initializer*, which
 
 The `[KERNEL]` lines of the boot log, shown in [Watching a boot](startup.md#watching-a-boot), follow these steps.
 
-Most of what steps 3 to 5 start can be left out of your kernel. Each part has a feature switch, on by default: a kernel that needs no network, for example, sets `CosmosEnableNetwork` to `false` in its `.csproj`. The step is then skipped and its code is not compiled into the kernel. [Trimming and feature switches](driver-concepts/trimming.md) explains how this works.
+> [!NOTE]
+> Most of what steps 3 to 5 start can be left out of your kernel. Each part has a feature switch, on by default: a kernel that needs no network, for example, sets `CosmosEnableNetwork` to `false` in its `.csproj`. The step is then skipped and its code is not compiled into the kernel. [Trimming and feature switches](driver-concepts/trimming.md) explains how this works.

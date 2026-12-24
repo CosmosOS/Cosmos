@@ -1,13 +1,16 @@
 ---
-source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
+source_hash: 5c7d8fc5457cd9bb9df5fc0632f6615efd68b755
 ---
 <a id="visual-basic-kernels"></a>
 
 # Noyaux en Visual Basic
 
-Dans cet article, nous verrons comment écrire un noyau Cosmos Gen3 en Visual Basic : créer le projet, la classe du noyau, les membres qui prennent un span, et les classes qui s'écrivent en C#.
+Dans cet article, nous verrons comment écrire un noyau Cosmos en Visual Basic : créer le projet, la classe du noyau, les membres qui prennent un span, et les classes qui s'écrivent en C#.
 
-Un noyau Visual Basic se construit comme un noyau C#. Son `.vbproj` utilise le même `Cosmos.Sdk` et accepte les mêmes commutateurs de fonctionnalité, `cosmos build` en fait une ISO amorçable pour x64 ou ARM64, et `cosmos run` démarre cette ISO dans QEMU. La différence vient du langage : Visual Basic ne peut pas déclarer un `Span(Of T)` ni un `ReadOnlySpan(Of T)`. Un noyau Visual Basic appelle quand même les membres qui en prennent un, mais les quelques classes qui doivent elles-mêmes en déclarer un s'écrivent en C#.
+Un noyau Visual Basic se construit comme un noyau C#. Son `.vbproj` utilise le même `Cosmos.Sdk` et accepte les mêmes commutateurs de fonctionnalité, `cosmos build` en fait une ISO amorçable pour x64 ou ARM64, et `cosmos run` démarre cette ISO dans QEMU.
+
+> [!WARNING]
+> La différence vient du langage : Visual Basic ne peut pas déclarer un `Span(Of T)` ni un `ReadOnlySpan(Of T)`. Un noyau Visual Basic appelle quand même les membres qui en prennent un, mais les quelques classes qui doivent elles-mêmes en déclarer un s'écrivent en C#.
 
 | | C# | Visual Basic |
 |---|---|---|
@@ -18,8 +21,6 @@ Un noyau Visual Basic se construit comme un noyau C#. Son `.vbproj` utilise le m
 | Déclare un membre qui prend ou renvoie un span | Oui | Non, erreur de build (`BC30668`) |
 
 Si vous trouvez des bugs ou quelque chose d'anormal, merci de [soumettre une issue](https://github.com/CosmosOS/Cosmos/issues/new/choose) sur notre dépôt.
-
----
 
 <a id="creating-the-kernel"></a>
 
@@ -33,18 +34,6 @@ cd MyKernel
 cosmos build
 cosmos run
 ```
-
-Les extensions Cosmos pour VS Code, Visual Studio et Rider ([Extensions pour IDE](install-ide-extensions.md)) demandent le langage quand elles créent un noyau.
-
-Le dossier contient ce que contient celui d'un noyau C#, avec `MyKernel.vbproj` et `Kernel.vb` à la place de `MyKernel.csproj` et `Kernel.cs`. Une propriété qu'un autre article de ce guide place dans le `.csproj`, un commutateur de fonctionnalité par exemple, va dans le `.vbproj` et s'écrit de la même façon. Celle-ci retire la pile réseau du noyau :
-
-```xml
-<PropertyGroup>
-  <CosmosEnableNetwork>false</CosmosEnableNetwork>
-</PropertyGroup>
-```
-
----
 
 <a id="the-kernel-class"></a>
 
@@ -71,23 +60,16 @@ Public Class Kernel
 End Class
 ```
 
-La classe est déclarée hors de tout bloc `Namespace`, et c'est ce qui permet au SDK de la trouver. Le SDK cherche la classe du noyau sous le nom `<RootNamespace>.Kernel`, et Visual Basic range une classe déclarée hors de tout bloc dans l'espace de noms racine du projet, qui est le nom du projet : ici, la classe s'appelle `MyKernel.Kernel`. Un bloc `Namespace` s'imbrique sous l'espace de noms racine : une classe déclarée dans `Namespace Boot` s'appelle donc `MyKernel.Boot.Kernel`, et le build s'arrête sur `BC30002: Type 'Global.MyKernel.Kernel' is not defined` tant que le `.vbproj` ne nomme pas la classe :
+La classe est déclarée hors de tout bloc `Namespace`, et c'est ce qui permet au SDK de la trouver. Le SDK cherche la classe du noyau sous le nom `<RootNamespace>.Kernel`, et Visual Basic range une classe déclarée hors de tout bloc dans l'espace de noms racine du projet, qui est le nom du projet : ici, la classe s'appelle `MyKernel.Kernel`.
 
-```xml
-<PropertyGroup>
-  <CosmosKernelClass>MyKernel.Boot.Kernel</CosmosKernelClass>
-</PropertyGroup>
-```
-
-Le SDK active aussi `Option Strict`. Un appel à liaison tardive, c'est-à-dire fait sur un `Object` dont Visual Basic ne cherche le membre qu'une fois le noyau lancé, passe par la réflexion, sur laquelle un noyau compilé à l'avance ne peut pas compter : le compilateur le refuse donc dès le build (`BC30574`).
-
----
+> [!WARNING]
+> Un bloc `Namespace` s'imbrique sous l'espace de noms racine : une classe déclarée dans `Namespace Boot` s'appelle donc `MyKernel.Boot.Kernel`, et le build s'arrête sur `BC30002: Type 'Global.MyKernel.Kernel' is not defined`.
 
 <a id="members-that-take-a-span"></a>
 
 ## Les membres qui prennent un span
 
-Certains membres de l'API de Cosmos, et de .NET, prennent un span : une surcharge de `VfsManager.TryMount` prend la source du montage sous forme de `ReadOnlySpan(Of Char)`, et `IBlockDevice.ReadBlock` remplit un `Span(Of Byte)`. Appelez-les avec une `String` ou un tableau et le compilateur convertit l'argument, comme dans ces deux appels du noyau présenté à la fin de cette page, où `""` est la source du montage et `sector` un tableau de `Byte` :
+Certains membres de l'API de Cosmos, et de .NET, prennent un span : une surcharge de `VfsManager.TryMount` prend la source de montage du système de fichiers sous forme de `ReadOnlySpan(Of Char)`, et `IBlockDevice.ReadBlock` remplit un `Span(Of Byte)`. Appelez-les avec une `String` ou un tableau et le compilateur convertit l'argument, comme dans ces deux appels du noyau présenté à la fin de cette page, où `""` est la source du montage et `sector` un tableau de `Byte` :
 
 ```vb
 VfsManager.TryMount("ramfat", "", MountFlags.None, "/mnt", mount)
@@ -100,8 +82,6 @@ Ce que Visual Basic ne sait pas faire, c'est nommer le type. `Span(Of T)` et `Re
 error BC30668: 'Span(Of Byte)' is obsolete: 'Types with embedded references are not supported in this version of your compiler.'.
 ```
 
----
-
 <a id="classes-written-in-c"></a>
 
 ## Les classes écrites en C#
@@ -110,7 +90,7 @@ Redéfinir ou implémenter un membre, c'est déclarer ses paramètres : une clas
 
 | À écrire | La classe déclare | Décrit dans |
 |---|---|---|
-| Un disque à vous, un disque RAM par exemple | `IBlockDevice.ReadBlock` et `IBlockDevice.WriteBlock` | [Essayer sur un disque RAM](filesystem.md#try-it-on-a-ram-disk) |
+| Un disque à vous, un disque RAM par exemple | `IBlockDevice.ReadBlock` et `IBlockDevice.WriteBlock` | [Essayer sur un disque RAM](filesystem-mount.md#try-it-on-a-ram-disk) |
 | Un son calculé au fur et à mesure de sa lecture | `AudioStream.Read` | [Générer du son](audio.md#generating-sound) |
 | Un pilote | `Driver.Matches` | [Écrire un pilote](drivers.md) |
 
@@ -126,7 +106,7 @@ dotnet add MyKernel reference MyKernel.Storage
 
 `<version>` est la version que `MyKernel.vbproj` indique dans son attribut `Sdk="Cosmos.Sdk/..."`, pour que la bibliothèque et le noyau soient compilés avec la même version de Cosmos. `Cosmos.Kernel.HAL` est le paquet qui contient `IBlockDevice` ; une classe dérivée de `AudioStream` a besoin de `Cosmos.Kernel.System` à la place, et une bibliothèque de pilotes se met en place comme le décrit [Une bibliothèque de pilotes](drivers.md#a-driver-library), avec la ligne `NoWarn` par laquelle le projet accepte le kit de pilotes expérimental (`COSMOS0003`). Une fois la bibliothèque posée à côté du noyau, lancez `cosmos update` depuis le dossier qui contient les deux : il y trouve la version de chaque projet et fait avancer les deux ensemble.
 
-Remplacez le `Class1.cs` que le modèle a créé par `MemoryBlockDevice.cs`. C'est la classe de la section [Essayer sur un disque RAM](filesystem.md#try-it-on-a-ram-disk), déclarée `public` pour que le noyau la voie :
+Remplacez le `Class1.cs` que le modèle a créé par `MemoryBlockDevice.cs`. C'est la classe de la section [Essayer sur un disque RAM](filesystem-mount.md#try-it-on-a-ram-disk), déclarée `public` pour que le noyau la voie :
 
 ```csharp
 using Cosmos.Kernel.HAL.Devices.Storage;
@@ -204,8 +184,6 @@ Le noyau affiche le contenu du fichier qu'il a écrit, puis les deux octets qui 
 Hello from Visual Basic
 Boot sector ends with 55 AA
 ```
-
----
 
 <a id="summary"></a>
 

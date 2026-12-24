@@ -36,7 +36,7 @@ A kernel installs its policy once it is up, for example from `BeforeRun`:
 using Cosmos.Kernel.Core.Scheduler;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {

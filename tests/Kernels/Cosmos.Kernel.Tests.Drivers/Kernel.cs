@@ -328,6 +328,12 @@ public class Kernel : Sys.Kernel
     /// <summary>Asks the engine to press and release a key (see TR.RequestHost): QEMU's qcode a, which reaches the active keyboard: the 8042's translation delivers it as set 1 make 0x1E and break 0x9E, and the USB keyboard driver maps HID usage 0x04 to the same codes.</summary>
     private const string KeyPressRequest = "key-press a";
 
+    /// <summary>Asks the engine to press and release the keypad divide: QEMU's qcode kp_divide, which the 8042's translation delivers as the slash key's set 1 codes behind the 0xE0 prefix, and the USB keyboard as HID usage 0x54.</summary>
+    private const string KeypadDividePressRequest = "key-press kp_divide";
+
+    /// <summary>The scan code every keyboard driver reports for the keypad divide, where the key's bare set 1 code is the slash key's 0x35.</summary>
+    private const byte KeypadDivideScanCode = 0x61;
+
     /// <summary>Asks the engine to move the mouse 10 units right and none down; QEMU hands it to the active mouse, the USB one when present.</summary>
     private const string MouseMoveRequest = "mouse-move 10 0";
 
@@ -1839,6 +1845,8 @@ public class Kernel : Sys.Kernel
         Assert.True(_keyboardConsumer.LastScanCode == TestScanCode && _keyboardConsumer.LastReleased, "the last report is the release");
         Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == UsbKeyboardName, "the key came from the USB keyboard");
         Assert.True(state.KeyEvents >= eventsBefore + 2, "the driver should have forwarded the press and the release");
+
+        AssertKeypadDivideInjected(UsbKeyboardName);
     }
 
     // The node leaves the tree on the kit worker, in the teardown's last
@@ -2157,6 +2165,8 @@ public class Kernel : Sys.Kernel
         Assert.True(_keyboardConsumer.LastScanCode == TestScanCode && _keyboardConsumer.LastReleased, "the last report is the release, 0x9E on the wire");
         Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == Ps2KeyboardName, "the key came from the PS/2 keyboard");
         Assert.True(state.KeyEvents >= eventsBefore + 2, "the driver should have decoded the make and the break");
+
+        AssertKeypadDivideInjected(Ps2KeyboardName);
     }
 
     // Runs on the boot thread after the driver stage returned, when no
@@ -3199,6 +3209,26 @@ public class Kernel : Sys.Kernel
     /// <param name="path">The node's path.</param>
     /// <returns>The state, or null when the node is not bound by a driver keeping that state.</returns>
     private static TState? FindDriverState<TState>(string path) where TState : class => FindNode(path)?.Binding?.DriverState as TState;
+
+    /// <summary>
+    /// Has the engine press the keypad divide and reads its make and its
+    /// break in the suite's consumer. Besides the right Alt it is the one key
+    /// a keyboard driver reports under a code of its own: its bare set 1 code
+    /// is the slash key's, so a driver that reported that one would have the
+    /// layouts type whatever they keep on the slash key.
+    /// </summary>
+    /// <param name="keyboardName">The name of the keyboard the key must come from.</param>
+    private void AssertKeypadDivideInjected(string keyboardName)
+    {
+        int keysBefore = _keyboardConsumer.KeyCount;
+
+        TR.RequestHost(KeypadDividePressRequest);
+
+        Assert.True(WaitUntil(() => _keyboardConsumer.KeyCount >= keysBefore + 2), "the make and the break of the keypad divide should reach the consumer");
+        Assert.Equal(KeypadDivideScanCode, _keyboardConsumer.LastPressedScanCode, "the driver reports the keypad divide as 0x61, not as the slash key's 0x35");
+        Assert.True(_keyboardConsumer.LastScanCode == KeypadDivideScanCode && _keyboardConsumer.LastReleased, "the last report is its release, under the same code");
+        Assert.True(_keyboardConsumer.LastKeyDevice is { Device: IKeyboard keyboard } && keyboard.Name == keyboardName, "the keypad divide came from the same keyboard");
+    }
 
     /// <summary>
     /// Waits for a hot-plug to show up, sleeping so the hot-plug thread and

@@ -1,4 +1,4 @@
-# source_hash: 04dcfb81f0af5825fa513c75f8078312a8ad242a
+# source_hash: 7ad9cb9d6ca9c9843a540d1730a63e827a4733d6
 - name: Guide d'installation
   items:
   - name: Introduction
@@ -13,6 +13,8 @@
   items:
   - name: Introduction
     href: startup.md
+  - name: Noyaux en Visual Basic
+    href: visual-basic.md
   - name: La chaîne de démarrage
     href: startup-boot-chain.md
   - name: Comment le noyau managé démarre
@@ -23,10 +25,22 @@
     href: startup-lifecycle.md
 - name: Arrêter la machine
   href: stopping.md
-- name: Noyaux en Visual Basic
-  href: visual-basic.md
 - name: Système de fichiers
-  href: filesystem.md
+  items:
+  - name: Introduction
+    href: filesystem.md
+  - name: Disques
+    href: filesystem-disks.md
+  - name: Monter un système de fichiers
+    href: filesystem-mount.md
+  - name: CD-ROM et images ISO
+    href: filesystem-iso.md
+  - name: Partitionner et formater
+    href: filesystem-partitions.md
+  - name: Manipuler des fichiers
+    href: filesystem-files.md
+  - name: Fichiers compressés
+    href: filesystem-compression.md
 - name: Réseau
   href: network.md
 - name: Minuteurs et alarmes

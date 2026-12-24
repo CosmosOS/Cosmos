@@ -38,6 +38,3 @@ source_hash: 74cad1f01503c26c2e96415a801b4ebac1ca8523
 ## 快速入门
 
 安装完成后，请参阅[内核启动](startup.md)，创建你的第一个内核并了解启动流程。
-
-> [!NOTE]
-> 如果想用 Visual Basic 编写内核，请参阅 [Visual Basic 内核](visual-basic.md)。
