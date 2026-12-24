@@ -1,13 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework Condition="$(TargetFramework) != ''">netstandard2.0</TargetFramework>
     <!--pack as nuget-->
     <IsPackable>true</IsPackable>
     <!--pack as nuget-->
-  </PropertyGroup>
-  <PropertyGroup>
-    <!-- Host-side tools must not inherit the kernel architecture. -->
-    <PlatformTarget>AnyCPU</PlatformTarget>
-    <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
 </Project>

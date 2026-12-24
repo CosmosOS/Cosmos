@@ -25,7 +25,7 @@
 
     <!-- Multi-arch staging directory (relative to repo root) -->
     <_RepoRoot>$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildProjectDirectory), 'Directory.Build.props'))/</_RepoRoot>
-    <MultiArchStagingBase>$(ArtifactsPath)/multiarch/$(MSBuildProjectName)/</MultiArchStagingBase>
+    <MultiArchStagingBase>$(_RepoRoot)artifacts/multiarch/$(MSBuildProjectName)/</MultiArchStagingBase>
     <!-- The target framework whose build writes the props below: the first one. -->
     <_MultiArchPropsTargetFramework>$(CosmosKernelTargetFrameworks.Split(';')[0])</_MultiArchPropsTargetFramework>
   </PropertyGroup>

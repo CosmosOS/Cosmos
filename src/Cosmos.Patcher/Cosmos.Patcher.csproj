@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Cosmos.Patcher</RootNamespace>
@@ -16,9 +16,4 @@
   <ItemGroup>
     <ProjectReference Include="..\Cosmos.Build.API\Cosmos.Build.API.csproj" />
   </ItemGroup>
-  <PropertyGroup>
-    <!-- Host-side tools must not inherit the kernel architecture. -->
-    <PlatformTarget>AnyCPU</PlatformTarget>
-    <Prefer32Bit>false</Prefer32Bit>
-  </PropertyGroup>
 </Project>

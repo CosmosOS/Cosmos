@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PlatformTarget;Prefer32Bit">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <GenerateDependencyFile>true</GenerateDependencyFile>
@@ -24,11 +24,6 @@
     <Content Include="build\*.targets" PackagePath="build\" />
     <Content Include="..\Cosmos.Build.Templates\Linker\*.ld" PackagePath="build\Linker\" />
     <!-- Limine bootloader files (cloned into artifacts/limine/ by postCreateCommand) -->
-    <Content Include="$(ArtifactsPath)/limine/*" PackagePath="tools\Limine\" />
+    <Content Include="..\..\artifacts\limine\*" PackagePath="tools\Limine\" />
   </ItemGroup>
-  <PropertyGroup>
-    <!-- Host-side tools must not inherit the kernel architecture. -->
-    <PlatformTarget>AnyCPU</PlatformTarget>
-    <Prefer32Bit>false</Prefer32Bit>
-  </PropertyGroup>
 </Project>
