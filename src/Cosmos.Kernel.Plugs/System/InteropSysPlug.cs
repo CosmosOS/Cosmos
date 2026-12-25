@@ -17,6 +17,8 @@ using PalError = global::Interop.Error;
 using PalSys = global::Interop.Sys;
 using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
+using Cosmos.Kernel.Core.Memory;
+
 
 
 #if ARCH_ARM64
@@ -99,7 +101,16 @@ public static class InteropSysPlug
             return FailMappingInt(PalError.EINVAL);
         }
 
-        PalError error = SyncMapping(mapping, length);
+        if (length == 0)
+        {
+            // Nothing to sync.
+            return 0;
+        }
+
+        // To avoid writing partial pages, we round up the length to the next page boundary.
+        ulong extra = Math.Min(mapping.Length - length, PageAllocator.PageSize - 1);
+        PalError error = SyncMapping(mapping, length + extra);
+
         return error == PalError.SUCCESS ? 0 : FailMappingInt(error);
     }
 
@@ -107,7 +118,7 @@ public static class InteropSysPlug
     internal static int MAdvise(IntPtr address, ulong length, PalSys.MemoryAdvice advice)
     {
         // Currently do nothing but validate that the mapping exists and that the range is valid.
-        // TODO: Implement actual behaviou once Virtual Memory support is added.
+        // TODO: Implement actual behavior once Virtual Memory support is added.
         MappingState? mapping = FindMapping(address);
         if (mapping is null || length > mapping.Length)
         {
