@@ -35,7 +35,7 @@ A Cosmos kernel is a .NET project. You create it and build it into a bootable IS
 
 The ISO is `output-x64/MyKernel.iso` for x64 and `output-arm64/MyKernel.iso` for ARM64. `cosmos run` boots it in QEMU, with `-a arm64` for the ARM64 one. Without `-a`, `cosmos build` builds for the architecture of your machine.
 
-The kernel class is in `Kernel.cs`. The template's version answers a few commands. The smallest kernel only echoes what you type:
+The kernel class is in `Kernel.cs`. The template's version answers a few commands. To start from empty methods instead, create the kernel with `cosmos new MyKernel -t blank`, or add `--blank` to the `dotnet new` command. The smallest kernel only echoes what you type:
 
 ```csharp
 using System;
