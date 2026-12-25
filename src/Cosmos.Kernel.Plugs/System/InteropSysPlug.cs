@@ -552,7 +552,8 @@ public static class InteropSysPlug
     {
         if (name == null)
         {
-            return (int)PalError.EFAULT;
+            Marshal.SetLastPInvokeError((int)PalError.EFAULT);
+            return -1;
         }
 
         byte[] bytes = Encoding.UTF8.GetBytes(DnsConfig.HostName);
