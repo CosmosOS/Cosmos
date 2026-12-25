@@ -8,6 +8,7 @@ namespace Cosmos.Kernel.Tests.File;
 using global::System;
 using global::System.IO;
 using global::System.IO.Compression;
+using global::System.IO.MemoryMappedFiles;
 using global::System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
@@ -22,13 +23,14 @@ using TR = Cosmos.TestRunner.Framework.TestRunner;
 /// top of the VFS: the BCL code runs unmodified and reaches the FAT driver
 /// through the Interop.Sys plugs in Cosmos.Kernel.Plugs. The compressed
 /// streams of System.IO.Compression run the same way, over the Interop.ZLib
-/// and Interop.Brotli plugs.
+/// and Interop.Brotli plugs, and the views of a MemoryMappedFile over the
+/// mapping members of Interop.Sys.
 /// </summary>
 public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 52;
+    private const ushort ExpectedTestCount = 54;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -49,6 +51,12 @@ public class Kernel : Sys.Kernel
     private const int GrownLength = 5000;
     private const int GrowProbeOffset = 4000;
     private const int ShrunkLength = 100;
+
+    /// <summary>The mapped-file cells: a file of four pages, and the offset of
+    /// the byte they write through a view and read back through the descriptor.</summary>
+    private const int MappedPageBytes = 4096;
+    private const int MappedFileBytes = 4 * MappedPageBytes;
+    private const int MappedByteOffset = 7;
 
     protected override void BeforeRun()
     {
@@ -679,6 +687,55 @@ public class Kernel : Sys.Kernel
             Assert.True(VfsManager.TryUnmount(Usr));
         });
 
+        // ---------- memory-mapped files ----------
+        // The BCL's MemoryMappedFile over the mapping members of the
+        // Interop.Sys plug. The shared views at one offset of a file have the
+        // same address there, and munmap and msync are given that address
+        // with a length: each cell makes two such views and reads the file
+        // back through the descriptor.
+
+        TR.Run("Test_MemoryMappedFile_ReadOnlyTwinDisposedFirst", () =>
+        {
+            // A read-write view, then a read-only view of the same range,
+            // which goes first: what the first one writes afterwards still
+            // has to reach the file.
+            const byte Written = 0x6B;
+            Directory.CreateDirectory("/mnt/mmf");
+            File.WriteAllBytes("/mnt/mmf/twin.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/twin.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            using (MemoryMappedViewAccessor writer = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite))
+            {
+                map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read).Dispose();
+                writer.Write(MappedByteOffset, Written);
+                writer.Flush();
+                Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "Flush writes the view to the file after its read-only twin went");
+            }
+
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "the view's byte is on the file once the view is disposed");
+        });
+
+        TR.Run("Test_MemoryMappedFile_PageViewBesideWholeFileReader", () =>
+        {
+            // A page file: a read-only view of the whole file, open for as
+            // long as the map, and a page written through a view of its own,
+            // flushed and disposed. Page 0 starts where the reader does.
+            File.WriteAllBytes("/mnt/mmf/pages.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/pages.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            using MemoryMappedViewAccessor reader = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            byte[] page = MakePattern(MappedPageBytes, 33);
+            using (MemoryMappedViewAccessor writer = map.CreateViewAccessor(0, MappedPageBytes, MemoryMappedFileAccess.Write))
+            {
+                writer.WriteArray(0, page, 0, page.Length);
+                writer.Flush();
+                Assert.Equal(page[MappedByteOffset], FileByteAt(stream, MappedByteOffset), "the page reaches the file at Flush");
+            }
+
+            Assert.Equal(page[MappedByteOffset], FileByteAt(stream, MappedByteOffset), "the page is on the file once its view is disposed");
+            Assert.Equal(page[MappedByteOffset], reader.ReadByte(MappedByteOffset), "the reader shows the page");
+        });
+
         TR.Finish();
 
         Log.WriteString("\n[Tests Complete - System Halting]\n");
@@ -733,6 +790,20 @@ public class Kernel : Sys.Kernel
         }
 
         return output.ToArray();
+    }
+
+    /// <summary>A map over the whole of an open file, which stays open.</summary>
+    private static MemoryMappedFile MapFile(FileStream stream)
+    {
+        return MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+    }
+
+    /// <summary>The byte a file holds at an offset, read through its descriptor
+    /// so that no view and no stream buffer stands in between; -1 past the end.</summary>
+    private static int FileByteAt(FileStream stream, long offset)
+    {
+        byte[] one = new byte[1];
+        return RandomAccess.Read(stream.SafeFileHandle, one, offset) == 1 ? one[0] : -1;
     }
 
     // Expected-exception probes live in their own methods with a single

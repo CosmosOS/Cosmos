@@ -168,8 +168,8 @@ internal static unsafe class MemoryMappingTable
     /// <param name="length">The length of the view to unmap.</param>
     internal static PalError Unmap(IntPtr address, ulong length)
     {
-        MappingState? mapping = FindMapping(address);
-        if (mapping is null || mapping.Length != length)
+        MappingState? mapping = FindMapping(address, length, exact: true);
+        if (mapping is null)
         {
             return PalError.EINVAL;
         }
@@ -193,8 +193,8 @@ internal static unsafe class MemoryMappingTable
     /// <param name="length">Number of bytes to write to the file.</param>
     internal static PalError Sync(IntPtr address, ulong length)
     {
-        MappingState? mapping = FindMapping(address);
-        if (mapping is null || length > mapping.Length)
+        MappingState? mapping = FindMapping(address, length, exact: false);
+        if (mapping is null)
         {
             return PalError.EINVAL;
         }
@@ -219,8 +219,8 @@ internal static unsafe class MemoryMappingTable
     internal static PalError Advise(IntPtr address, ulong length)
     {
         // TODO: Implement actual behavior once Virtual Memory support is added.
-        MappingState? mapping = FindMapping(address);
-        if (mapping is null || length > mapping.Length)
+        MappingState? mapping = FindMapping(address, length, exact: false);
+        if (mapping is null)
         {
             return PalError.EINVAL;
         }
@@ -453,20 +453,47 @@ internal static unsafe class MemoryMappingTable
     }
 
     /// <summary>
-    /// Finds a view by its currently recorded base address.
+    /// Finds the view a call names by its base address and a length. The shared
+    /// views at one offset of a backing all have the same address, so the
+    /// address alone does not say which one a call is about.
     /// </summary>
-    private static MappingState? FindMapping(IntPtr address)
+    /// <remarks>
+    /// The length tells most of them apart. Two views of the very same range,
+    /// one writable and one read-only, are left: <c>munmap</c> takes the
+    /// read-only entry first and <c>msync</c> the writable one, so the entry
+    /// that stays can write the range back for as long as a view of it may
+    /// write. A read-only view that outlives its writable twin is therefore
+    /// written back once more when it is unmapped.
+    /// </remarks>
+    /// <param name="address">The base address the call was given.</param>
+    /// <param name="length">The length the call was given.</param>
+    /// <param name="exact">
+    /// <see langword="true"/> for <c>munmap</c>, which is given the view's own length;
+    /// <see langword="false"/> for a call about a range the view only has to hold.
+    /// </param>
+    /// <returns>The view's record, or <see langword="null"/> when no view fits.</returns>
+    private static MappingState? FindMapping(IntPtr address, ulong length, bool exact)
     {
+        MappingState? found = null;
         for (int i = 0; i < s_mappings.Count; i++)
         {
             MappingState mapping = s_mappings[i];
-            if (mapping.Address == address)
+            bool fits = exact ? mapping.Length == length : mapping.Length >= length;
+            if (mapping.Address != address || !fits)
+            {
+                continue;
+            }
+
+            // munmap wants the read-only entry, msync the writable one.
+            if (mapping.Writable != exact)
             {
                 return mapping;
             }
+
+            found ??= mapping;
         }
 
-        return null;
+        return found;
     }
 
     /// <summary>
