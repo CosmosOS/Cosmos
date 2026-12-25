@@ -34,51 +34,6 @@ namespace Cosmos.Kernel.Plugs.System;
 [Plug("Interop/Sys")]
 public static class InteropSysPlug
 {
-    /// <summary>
-    /// Tracks the backing memory for a shared file mapping, along with its capacity and reference count.
-    /// </summary>
-    private sealed class SharedFileMapping
-    {
-        public SharedFileMapping(IntPtr backing, nuint capacity, int fd)
-        {
-            Backing = backing;
-            Capacity = capacity;
-            Fd = fd;
-            RefCount = 0;
-        }
-
-        public IntPtr Backing { get; set; }
-        public nuint Capacity { get; set; }
-        public int Fd { get; }
-        public int RefCount { get; set; }
-    }
-
-    /// <summary>
-    /// Memory mapping state class.
-    /// </summary>
-    private sealed class MappingState
-    {
-        public MappingState(IntPtr address, ulong length, int fd, long offset, bool writable, SharedFileMapping? sharedFileMapping)
-        {
-            Address = address;
-            Length = length;
-            Fd = fd;
-            Offset = offset;
-            Writable = writable;
-            Shared = sharedFileMapping is not null;
-            SharedFileMapping = sharedFileMapping;
-        }
-
-        public IntPtr Address { get; set; }
-        public ulong Length { get; }
-        public int Fd { get; }
-        public long Offset { get; }
-        public bool Writable { get; }
-        [MemberNotNullWhen(true, nameof(SharedFileMapping))]
-        public bool Shared { get; }
-        public SharedFileMapping? SharedFileMapping { get; }
-    }
-
     private static readonly List<MappingState> s_mappings = [];
     private static readonly List<SharedFileMapping> s_sharedFileMappings = [];
 
