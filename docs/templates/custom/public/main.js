@@ -2,6 +2,7 @@ import { configureCsharpHighlight } from './csharp-highlight.js';
 import { initMermaidLoops } from './mermaid-loops.js';
 import { initReader } from './reader.js';
 import { initTocGroups } from './toc.js';
+import { initTocSections } from './toc-sections.js';
 
 // Swap the diagram SVGs with their baked dark variants when the site theme is
 // dark. The SVGs also carry a prefers-color-scheme media query for renderers
@@ -302,6 +303,7 @@ export default {
         initVersionSelector();
         resetSelectsOnRestore();
         initTocGroups();
+        initTocSections();
         initMermaidLoops();
         // The audio files of every language sit under audio/, at the outer
         // root of the site: the dev site and every frozen version share them.
