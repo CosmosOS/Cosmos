@@ -21,7 +21,7 @@ internal static unsafe partial class InterfaceDispatchNative
 
     /// <summary>The cache of resolved calls the stub looks up when the call is not
     /// the one the dispatch cell holds (<c>CachedInterfaceDispatch.Remember</c>
-    /// fills it); 0 where the stub has none (ARM64).</summary>
+    /// fills it); 0 where the stub has none.</summary>
     [LibraryImport("*", EntryPoint = "get_interface_dispatch_cache")]
     [SuppressGCTransition]
     public static partial nuint GetInterfaceDispatchCache();

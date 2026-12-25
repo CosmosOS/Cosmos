@@ -242,6 +242,14 @@ tcpClient.Close();
 
 `Read` waits for data as it does in .NET: it returns once bytes have arrived, and 0 only once the peer has closed the connection, so the `DataAvailable` loop is optional. Set `ReadTimeout` (the socket's `ReceiveTimeout`) to bound the wait, past which `Read` throws an `IOException`.
 
+The bytes the server sends wait in the connection's receive buffer until `Read` takes them. That buffer holds 32 KiB, the size `ReceiveBufferSize` reports, and the connection tells the server how much room is left in it, so a connection never holds more than 32 KiB of unread bytes however fast the server sends. Once the buffer is full the server waits, and it sends again as soon as `Read` frees room for a full segment, about 1.4 KiB. Nothing is lost while it waits.
+
+`Write` returns once the bytes are in the connection's send buffer, not once the server has them. The buffer holds 32 KiB: the connection sends from it as fast as the server says it can take the bytes, and sends again whatever the network loses. When the buffer is full, `Write` waits for the server to make room. A server that stops reading keeps it full for as long as it wants without the connection failing, so set `WriteTimeout` (the socket's `SendTimeout`) to bound the whole call, past which `Write` throws an `IOException`. The bytes it already queued still go out. `Close` keeps what the buffer still holds as well: the bytes go out before the end of the connection, and `Close` waits up to 5 seconds for the server to acknowledge them, then leaves the rest to the stack.
+
+`Connect` throws a `SocketException` when the server refuses the connection (`SocketError.ConnectionRefused`) or does not answer within 5 seconds (`SocketError.TimedOut`). A server that sends its answer and closes at once, as an HTTP server answering `Connection: close` does, is read the same way: `Read` returns what it sent, then 0. Close the client after that, since the connection ends only when your side closes too.
+
+Once connected, the connection fails when the server resets it, or stops acknowledging the bytes you wrote for about 100 seconds on a local network (longer over a slow link). From then on `Write` throws an `IOException`, and `Read` returns what had already arrived, then throws one too. A connection with nothing to send does not notice a server that went away, so set `ReadTimeout` to bound a `Read` that waits on one. A `DataAvailable` loop like the one above never ends on a failed connection, since nothing more arrives: call `Read` to hear of the failure.
+
 <!-- screenshot: console showing the TCP echo received back from the host -->
 ![TCP Client](images/network-tcp-client.png)
 
@@ -278,6 +286,10 @@ stream.Write(buffer, 0, bytesRead);
 client.Close();
 listener.Stop();
 ```
+
+Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`. An accepted client's stream waits and fails as a client's does ([TCP client](#tcp-client)), with the two ends' roles swapped.
+
+A listening port answers several clients at once. Each client's handshake opens a connection of its own, which waits for `AcceptTcpClient` to hand it out, in the order the clients came, and keeps what its client sent until then. `Start(backlog)` sets how many connections the port holds, handshakes in progress included, 64 at most (`Start()` asks for the most). A client that comes while the port holds that many gets no answer, and its stack tries again a second or more later. `Stop` resets the connections nobody accepted, and an `AcceptTcpClient` blocked on another thread throws a `SocketException`.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host.
 
@@ -549,8 +561,8 @@ The contract the packet types actually implement:
 - TLS is not part of the kernel, because the BCL's `SslStream` calls OpenSSL, which a kernel does not have. `https://` goes through the Cosmos.Network.Http package instead ([HTTP and HTTPS](#http-and-https)), which speaks HTTP/1.1 only, checks no certificate revocation, and reaches IPv4 only, as the standard socket classes it is built on do.
 - Several NICs are registered and configured, and outbound packets are routed by matching the source address against each interface's configuration, so `NetworkManager.Primary` decides only where the unrouted helpers (`NetworkManager.Send`, the no-handle `IPConfig.Enable`) go.
 - An interface the driver kit withdraws leaves the manager's table, but its IP configuration is not removed and `NetworkAdapter` handles stay positional, so a handle taken before the withdrawal may name the device that moved into its slot.
-- Half-close is not supported: `Close()` on an established TCP connection expects the peer to answer the FIN handshake within 5 seconds and throws if it keeps the connection open.
 - On the Cosmos `UdpClient` and `IcmpClient`, `Close()` and `Dispose()` are not the same door. `Close()` stops delivery to the client and an `IcmpClient` reopens with another `Connect()`; `Dispose()` (including the one a `using` block runs) retires the client for good, and every other member throws `ObjectDisposedException` afterwards.
+- TCP has no congestion control and no selective acknowledgment. A connection sends as much as the peer says it has room for, however slow the link between them. When a segment is lost on its way in, the connection keeps the ones that arrive after it, within its 32 KiB receive buffer, and acknowledges them all once the lost one arrives. It cannot tell the peer which ones it already holds, so a peer that lost several segments of one window finds them one round trip at a time.
 
 ## How it works
 

@@ -1,5 +1,5 @@
 ---
-source_hash: 7d4d4d0f3e70ba104eeee7d3e77aab6e570bc3d1
+source_hash: 75d95fc006606706bbb80b038f515fecc80ea008
 ---
 <a id="console-sessions-and-telnet"></a>
 
@@ -161,7 +161,6 @@ $ telnet localhost 2323
 
 - 没有登录机制：Telnet 客户端一连接就能获得 shell。
 - 目前还没有 SSH。Telnet 是基于同一套会话的第一种传输方式；SSH 需要密钥交换、加密算法和随机源，而内核目前还没有这些。
-- TCP 协议栈不会重传。在 QEMU 用户模式网络上不会丢包，但在真实网络上，丢失一个报文段就会让会话停滞。
 - 会话的屏幕位于显示设备的画布上，因此没有显示设备的内核就没有会话，远程会话也不例外。
 - Ctrl+C 只是作为一个按键送达会话；没有任何机制能中断正在运行的命令。
 

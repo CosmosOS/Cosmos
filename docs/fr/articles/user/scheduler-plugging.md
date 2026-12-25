@@ -1,5 +1,5 @@
 ---
-source_hash: 7c77e466c236c807555220009de7d3478b504dc4
+source_hash: b8d0ad0047e4c5b7845f16a00e44a627bef6adca
 ---
 <a id="writing-a-scheduler"></a>
 
@@ -45,7 +45,7 @@ Un noyau installe sa politique une fois qu'il a démarré, par exemple depuis `B
 using Cosmos.Kernel.Core.Scheduler;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -86,9 +86,10 @@ flowchart TD
     Requeue --> Queue
     Running -->|"timer interrupt"| Tick["OnTick(state, current, elapsedNs)<br/>charge the time, return true to preempt"]
     Tick -->|"true"| Pick
-    Running -->|"Thread.Yield, or another thread woken:<br/>next interrupt exit"| Pick
+    Running -->|"Thread.Yield with a thread queued:<br/>at once"| Pick
+    Running -->|"another thread woken:<br/>next interrupt exit"| Pick
     Running -->|"blocks or sleeps"| Blocked["OnThreadBlocked(state, thread)<br/>take it out, keep what survives the park"]
-    Blocked -->|"next interrupt exit"| Pick
+    Blocked -->|"at once"| Pick
     Blocked -.->|"woken"| Ready
     Running -->|"returns"| Gone["OnThreadExit(state, thread)<br/>take it out everywhere, drop the record"]
     Queue -.->|"killed while queued"| Gone
@@ -113,15 +114,15 @@ La plupart des hooks reçoivent le `PerCpuState` sur lequel ils opèrent, et s'e
 | `OnThreadMigrate(thread, fromState, toState)` | depuis le `Balance` de la politique elle-même | Déplacer la comptabilité du thread, et toute base de temps virtuel, d'un CPU à l'autre |
 | `Balance(state, allCpuStates)` | jamais pour l'instant | Rééquilibrer la charge entre les CPU ; respecter `Pinned` |
 | `SetPriority(state, thread, priority)` / `GetPriority(thread)` | `SchedulerManager.SetPriority` ; `SchedulerDiagnostics` lit `GetPriority` à chaque instantané de thread | La priorité est définie par la politique : Stride la lit comme un nombre de tickets, une politique temps réel la lirait comme un niveau de priorité. Aucun des deux n'est appelé avec les interruptions masquées |
-| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `SchedulerDiagnostics` lit la structure d'exécution | Introspection en lecture seule ; protégez-la vous-même (voir [contraintes du noyau](#kernel-constraints)) |
+| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `Thread.Yield`, ainsi que le thread de démarrage pendant qu'il attend (dans un `Thread.Sleep` ou un `Thread.Join`, par exemple), lisent le nombre de threads en file et ne demandent un réordonnancement que s'il ne vaut pas 0 ; `SchedulerDiagnostics` lit la structure d'exécution | Rendre compte de la structure d'exécution telle qu'elle est, sans la modifier ; protégez-la vous-même (voir [contraintes du noyau](#kernel-constraints)). Un nombre qui reste à 0 alors que des threads sont en file fait revenir chaque `Thread.Yield` sans changement de contexte, et laisse les threads en file attendre le tick pendant que le thread de démarrage attend |
 
 Quatre d'entre eux n'ont aucun appelant sur lequel une politique puisse compter. `SelectCpu` et `Balance` ne sont jamais appelés, parce que le noyau s'exécute sur un seul CPU ([affinité CPU et équilibrage de charge](../dev/sched-concepts/cpu-affinity.md)) ; `OnPickFailed` n'est jamais appelé, parce que le changement de contexte va toujours vers le thread que `PickNext` a renvoyé ; et `SetPriority` n'est atteint qu'au travers de `SchedulerManager.SetPriority`, que rien dans le noyau n'appelle. Implémentez les quatre, mais ne comptez pas sur leur exécution. `Name`, `SelectCpu` et `GetPriority` ne reçoivent aucun `PerCpuState`, et `InitializeCpu` et `ShutdownCpu` s'exécutent en contexte de thread, à l'intérieur de l'échange masqué.
 
 Un thread en cours d'exécution que `RequestKill` tue est seulement marqué `Dead` : il quitte le CPU au changement de contexte suivant sans passer par `OnThreadYield` et n'atteint jamais `OnThreadExit`, si bien que son enregistrement reste dans l'emplacement.
 
-`PickNext` s'exécute à chaque réordonnancement, pas seulement après que `OnTick` a renvoyé `true`. Un réveil, un blocage, un `Thread.Yield` ou un échange de politique demande un réordonnancement, et la sortie d'interruption matérielle suivante appelle `PickNext` pour y répondre : sans appeler `OnTick` du tout quand cette interruption n'est pas le tick, et quelle que soit la réponse de `OnTick` quand c'est le tick ([changement de contexte](../dev/sched-concepts/context-switch.md)). Le thread présent sur le CPU n'est normalement pas dans la structure d'exécution à ce moment-là ([états des threads et file d'exécution](../dev/sched-concepts/run-queue.md)) : il ne repasse par `OnThreadYield` qu'une fois que `PickNext` en a choisi un autre. L'exception est un thread qui s'est bloqué et a été réveillé avant que le changement de contexte ne le retire du CPU : il est `Ready` et déjà en file, et `PickNext` peut le rendre comme n'importe quel autre thread en file. Une politique qui classe les threads, et qui ne doit donc pas laisser chaque réveil déloger le thread courant, compare le meilleur thread en file avec `state.CurrentThread` et renvoie `state.CurrentThread` lui-même tant que le `State` de ce thread vaut encore `Running`, ce qui le garde sur le CPU. Ne renvoyez jamais un thread qui est `Blocked`, `Sleeping` ou `Dead` : le gestionnaire ne le vérifie pas. Renvoyer `null` exécute le thread inactif, qui est le propre thread de démarrage du noyau, si bien qu'un `OnTick` qui renvoie `true` alors que rien n'est en file lui donne le CPU.
+`PickNext` s'exécute à chaque réordonnancement, pas seulement après que `OnTick` a renvoyé `true`. Un réveil, un blocage, un `Thread.Yield` ou un échange de politique demande un réordonnancement, et la sortie d'interruption matérielle suivante appelle `PickNext` pour y répondre : sans appeler `OnTick` du tout quand cette interruption n'est pas le tick, et quelle que soit la réponse de `OnTick` quand c'est le tick ([changement de contexte](../dev/sched-concepts/context-switch.md)). Quand un thread se bloque, ou appelle `Thread.Yield` alors que `GetRunQueueCount` signale un thread en file, il déclenche lui-même cette interruption sur son propre CPU : `PickNext` s'exécute alors quelques instructions plus tard, sans attendre le tick ni un périphérique. Le thread présent sur le CPU n'est normalement pas dans la structure d'exécution à ce moment-là ([états des threads et file d'exécution](../dev/sched-concepts/run-queue.md)) : il ne repasse par `OnThreadYield` qu'une fois que `PickNext` en a choisi un autre. L'exception est un thread qui s'est bloqué et a été réveillé avant que le changement de contexte ne le retire du CPU : il est `Ready` et déjà en file, et `PickNext` peut le rendre comme n'importe quel autre thread en file. Une politique qui classe les threads, et qui ne doit donc pas laisser chaque réveil déloger le thread courant, compare le meilleur thread en file avec `state.CurrentThread` et renvoie `state.CurrentThread` lui-même tant que le `State` de ce thread vaut encore `Running`, ce qui le garde sur le CPU. Ne renvoyez jamais un thread qui est `Blocked`, `Sleeping` ou `Dead` : le gestionnaire ne le vérifie pas. Renvoyer `null` exécute le thread inactif, qui est le propre thread de démarrage du noyau, si bien qu'un `OnTick` qui renvoie `true` alors que rien n'est en file lui donne le CPU.
 
-**Garder le thread courant, c'est aussi le garder pendant son propre `Thread.Yield`.** `PickNext` ne sait pas pourquoi il s'exécute, et `Thread.Yield` demande le même réordonnancement qu'un réveil. `Thread.Start` s'appuie sur ce réordonnancement : il appelle `Thread.Yield` en boucle jusqu'à ce que le nouveau thread se soit exécuté pour la première fois, si bien qu'une politique qui garde le thread appelant face à un nouveau thread qui ne le surclasse pas ne laisse jamais ce dernier s'exécuter, et l'appel ne revient jamais. Une politique qui garde le thread courant donne donc à un thread en file encore `Created` sa première exécution au réordonnancement suivant. Toute autre boucle qui attend au moyen de `Thread.Yield` un thread que la politique classe plus bas tourne indéfiniment de la même façon.
+**Garder le thread courant, c'est aussi le garder pendant son propre `Thread.Yield`.** `PickNext` ne sait pas pourquoi il s'exécute, et `Thread.Yield` demande le même réordonnancement qu'un réveil. `Thread.Start` s'appuie sur ce réordonnancement : il appelle `Thread.Yield` en boucle jusqu'à ce que le nouveau thread se soit exécuté pour la première fois, si bien qu'une politique qui garde le thread appelant face à un nouveau thread qui ne le surclasse pas ne laisse jamais ce dernier s'exécuter, et l'appel ne revient jamais. Une politique qui garde le thread courant donne donc à un thread en file encore `Created` sa première exécution au réordonnancement suivant. `Thread.Yield` ne demande ce réordonnancement que si `GetRunQueueCount` compte le nouveau thread, qui est déjà en file à ce moment-là. Toute autre boucle qui attend au moyen de `Thread.Yield` un thread que la politique classe plus bas tourne indéfiniment de la même façon.
 
 ---
 

@@ -36,7 +36,7 @@ A kernel installs its policy once it is up, for example from `BeforeRun`:
 using Cosmos.Kernel.Core.Scheduler;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -75,9 +75,10 @@ flowchart TD
     Requeue --> Queue
     Running -->|"timer interrupt"| Tick["OnTick(state, current, elapsedNs)<br/>charge the time, return true to preempt"]
     Tick -->|"true"| Pick
-    Running -->|"Thread.Yield, or another thread woken:<br/>next interrupt exit"| Pick
+    Running -->|"Thread.Yield with a thread queued:<br/>at once"| Pick
+    Running -->|"another thread woken:<br/>next interrupt exit"| Pick
     Running -->|"blocks or sleeps"| Blocked["OnThreadBlocked(state, thread)<br/>take it out, keep what survives the park"]
-    Blocked -->|"next interrupt exit"| Pick
+    Blocked -->|"at once"| Pick
     Blocked -.->|"woken"| Ready
     Running -->|"returns"| Gone["OnThreadExit(state, thread)<br/>take it out everywhere, drop the record"]
     Queue -.->|"killed while queued"| Gone
@@ -102,15 +103,15 @@ Most hooks receive the `PerCpuState` they operate on, and run either with interr
 | `OnThreadMigrate(thread, fromState, toState)` | from the policy's own `Balance` | Move the thread's bookkeeping, and any virtual-time base, between CPUs |
 | `Balance(state, allCpuStates)` | never yet | Rebalance load across CPUs; honor `Pinned` |
 | `SetPriority(state, thread, priority)` / `GetPriority(thread)` | `SchedulerManager.SetPriority`; `SchedulerDiagnostics` reads `GetPriority` on every thread snapshot | Priority is policy-defined: Stride reads it as tickets, a real-time policy would read it as a priority level. Neither is called with interrupts masked |
-| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `SchedulerDiagnostics` reads the run structure | Read-only introspection; guard it yourself (see [kernel constraints](#kernel-constraints)) |
+| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `Thread.Yield`, and the boot thread while it waits (in a `Thread.Sleep` or a `Thread.Join`, for example), read the count and ask for a reschedule only when it is not 0; `SchedulerDiagnostics` reads the run structure | Report the run structure as it is, without changing it; guard it yourself (see [kernel constraints](#kernel-constraints)). A count that stays 0 while threads are queued makes every `Thread.Yield` return without a switch, and leaves the queued threads waiting for the tick while the boot thread waits |
 
 Four of these have no caller a policy can count on. `SelectCpu` and `Balance` are never called, because the kernel runs on one CPU ([CPU affinity and load balancing](../dev/sched-concepts/cpu-affinity.md)); `OnPickFailed` is never called, because the switch always goes to the thread `PickNext` returned; and `SetPriority` is reached only through `SchedulerManager.SetPriority`, which nothing in the kernel calls. Implement all four, but do not rely on them being exercised. `Name`, `SelectCpu` and `GetPriority` receive no `PerCpuState`, and `InitializeCpu` and `ShutdownCpu` run in thread context, inside the masked swap.
 
 A running thread that `RequestKill` kills is only marked `Dead`: it leaves the CPU at the next switch without `OnThreadYield` and never reaches `OnThreadExit`, so its record stays in the slot.
 
-`PickNext` runs on every reschedule, not only after `OnTick` returns `true`. A wake, a block, a `Thread.Yield` or a policy swap asks for a reschedule, and the next hardware interrupt exit calls `PickNext` for it: without calling `OnTick` at all when that interrupt is not the tick, and whatever `OnTick` answered when it is ([context switch](../dev/sched-concepts/context-switch.md)). The thread on the CPU is normally not in the run structure at that point ([thread states and the run queue](../dev/sched-concepts/run-queue.md)): it goes back through `OnThreadYield` only after `PickNext` has chosen another. The exception is a thread that blocked and was woken before the switch took it off the CPU: it is `Ready` and already queued, and `PickNext` may hand it back like any other queued thread. A policy that ranks threads, and so must not let every wake displace the current thread, compares the best queued thread with `state.CurrentThread` and returns `state.CurrentThread` itself while that thread's `State` is still `Running`, which keeps it on the CPU. Never return a thread that is `Blocked`, `Sleeping` or `Dead`: the manager does not check. Returning `null` runs the idle thread, which is the kernel's own boot thread, so an `OnTick` that returns `true` while nothing is queued hands the CPU to it.
+`PickNext` runs on every reschedule, not only after `OnTick` returns `true`. A wake, a block, a `Thread.Yield` or a policy swap asks for a reschedule, and the next hardware interrupt exit calls `PickNext` for it: without calling `OnTick` at all when that interrupt is not the tick, and whatever `OnTick` answered when it is ([context switch](../dev/sched-concepts/context-switch.md)). A block, and a `Thread.Yield` while `GetRunQueueCount` reports a queued thread, raise that interrupt themselves on their own CPU, so `PickNext` runs within a few instructions instead of waiting for the tick or a device. The thread on the CPU is normally not in the run structure at that point ([thread states and the run queue](../dev/sched-concepts/run-queue.md)): it goes back through `OnThreadYield` only after `PickNext` has chosen another. The exception is a thread that blocked and was woken before the switch took it off the CPU: it is `Ready` and already queued, and `PickNext` may hand it back like any other queued thread. A policy that ranks threads, and so must not let every wake displace the current thread, compares the best queued thread with `state.CurrentThread` and returns `state.CurrentThread` itself while that thread's `State` is still `Running`, which keeps it on the CPU. Never return a thread that is `Blocked`, `Sleeping` or `Dead`: the manager does not check. Returning `null` runs the idle thread, which is the kernel's own boot thread, so an `OnTick` that returns `true` while nothing is queued hands the CPU to it.
 
-**Keeping the current thread also keeps it through its own `Thread.Yield`.** `PickNext` is not told why it runs, and `Thread.Yield` asks for the same reschedule a wake does. `Thread.Start` relies on that reschedule: it calls `Thread.Yield` in a loop until the new thread has run for the first time, so a policy that keeps the starting thread over a new thread that does not outrank it never lets that thread run, and the call never returns. A policy that keeps the current thread therefore gives a queued thread that is still `Created` its first run at the next reschedule. Any other loop that waits through `Thread.Yield` for a thread the policy ranks lower spins the same way.
+**Keeping the current thread also keeps it through its own `Thread.Yield`.** `PickNext` is not told why it runs, and `Thread.Yield` asks for the same reschedule a wake does. `Thread.Start` relies on that reschedule: it calls `Thread.Yield` in a loop until the new thread has run for the first time, so a policy that keeps the starting thread over a new thread that does not outrank it never lets that thread run, and the call never returns. A policy that keeps the current thread therefore gives a queued thread that is still `Created` its first run at the next reschedule. The yield asks for that reschedule only when `GetRunQueueCount` counts the new thread, which is queued by then. Any other loop that waits through `Thread.Yield` for a thread the policy ranks lower spins the same way.
 
 ---
 

@@ -15,6 +15,44 @@
     width: auto;
 }
 
+/* The sections of the page that is open, listed under its entry in the table
+   of contents (toc-sections.js). The theme hides a list nested in an entry
+   until the entry is unfolded, which the entry of a page never is: this one
+   is always shown. Its links are smaller and greyer than the pages of the
+   table, along a line that sets them apart from the pages a group holds. */
+.toc li > ul.page-sections {
+    display: block;
+    margin: .5em 0 0;
+    font-size: 13px;
+}
+
+.toc ul.page-sections > li {
+    margin: 0;
+    padding-left: 0;
+}
+
+.toc ul.page-sections > li > a {
+    display: block;
+    padding: .2em 0 .2em .75em;
+    border-left: 2px solid var(--bs-border-color);
+    color: var(--bs-secondary-color);
+}
+
+/* The theme underlines a link of the table that has the focus. In Firefox a
+   link to a section keeps the focus once clicked, since the page stays, and
+   its underline would stay with it while the reader moves on to other
+   sections. The underline is kept for the focus the keyboard gives. */
+.toc ul.page-sections > li > a:focus:not(:focus-visible):not(:hover) {
+    text-decoration: none;
+}
+
+/* The section being read takes the colour of the page's own entry. Only
+   colours change: marking a section must not move the lines around it. */
+.toc ul.page-sections > li > a[aria-current] {
+    border-left-color: var(--bs-link-color);
+    color: var(--bs-link-color);
+}
+
 /* The audio reader (reader.js): the button under the page title, and the bar
    that stays at the bottom of the window while a page is read aloud. */
 :root {
@@ -120,4 +158,43 @@ article .reader-current {
         width: auto;
         min-width: 0;
     }
+}
+
+/* C# listings. The theme's highlight.js colours leave most of a listing in
+   the colour of the text: in the light theme a number has no colour and the
+   name a class declares is the red of a string, in the dark one the names a
+   declaration gives have none. csharp-highlight.js marks the types and the
+   methods a listing names; these are their colours, the ones Visual Studio
+   Code gives them. In the light theme the type and the number are darkened
+   from Visual Studio Code's (#267f99, #098658) to reach the 4.5:1 contrast
+   of WCAG AA on the listing's background; in the dark one the number keeps
+   the theme's colour. Only C# listings are concerned: the other languages
+   keep the theme's colours. */
+:root {
+    --csharp-type: #20758f;
+    --csharp-method: #795e26;
+    --csharp-number: #07754c;
+}
+
+[data-bs-theme="dark"] {
+    --csharp-type: #4ec9b0;
+    --csharp-method: #dcdcaa;
+    --csharp-number: #b8d7a3;
+}
+
+/* A type that is named, and the name a class, struct, enum or interface
+   declaration gives. */
+code.lang-csharp .hljs-type,
+code.lang-csharp .hljs-title {
+    color: var(--csharp-type);
+}
+
+/* A method that is called, and the name a method declaration gives. */
+code.lang-csharp .hljs-title.function_,
+code.lang-csharp .hljs-function > .hljs-title {
+    color: var(--csharp-method);
+}
+
+code.lang-csharp .hljs-number {
+    color: var(--csharp-number);
 }

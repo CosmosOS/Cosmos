@@ -1,7 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
-using Cosmos.Kernel.Core.IO;
 
 namespace Cosmos.Kernel.System.Network.Protocols.IPv4;
 
@@ -113,10 +112,6 @@ public class IcmpPacket : IPPacket
         switch (icmpPacket.IcmpType)
         {
             case 0: // Echo reply
-                Serial.WriteString("[ICMP] Received echo reply from ");
-                Serial.WriteString(icmpPacket.SourceIP.ToString());
-                Serial.WriteString("\n");
-
                 IcmpClient? receiver = IcmpClient.GetClient(icmpPacket.SourceIP);
                 // Deliver the typed reply so consumers see the identifier
                 // and sequence number, not just the base ICMP fields.
@@ -125,10 +120,6 @@ public class IcmpPacket : IPPacket
             case 8: // Echo request
                 IcmpEchoRequest request = new(packetData);
                 IcmpEchoReply reply = new(request);
-
-                Serial.WriteString("[ICMP] Sending echo reply to ");
-                Serial.WriteString(reply.DestinationIP.ToString());
-                Serial.WriteString("\n");
 
                 IPv4OutgoingBuffer.AddPacket(reply);
                 NetworkStack.Update();

@@ -1,5 +1,5 @@
 ---
-source_hash: 7c77e466c236c807555220009de7d3478b504dc4
+source_hash: b8d0ad0047e4c5b7845f16a00e44a627bef6adca
 ---
 <a id="writing-a-scheduler"></a>
 
@@ -45,7 +45,7 @@ source_hash: 7c77e466c236c807555220009de7d3478b504dc4
 using Cosmos.Kernel.Core.Scheduler;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -86,9 +86,10 @@ flowchart TD
     Requeue --> Queue
     Running -->|"timer interrupt"| Tick["OnTick(state, current, elapsedNs)<br/>charge the time, return true to preempt"]
     Tick -->|"true"| Pick
-    Running -->|"Thread.Yield, or another thread woken:<br/>next interrupt exit"| Pick
+    Running -->|"Thread.Yield with a thread queued:<br/>at once"| Pick
+    Running -->|"another thread woken:<br/>next interrupt exit"| Pick
     Running -->|"blocks or sleeps"| Blocked["OnThreadBlocked(state, thread)<br/>take it out, keep what survives the park"]
-    Blocked -->|"next interrupt exit"| Pick
+    Blocked -->|"at once"| Pick
     Blocked -.->|"woken"| Ready
     Running -->|"returns"| Gone["OnThreadExit(state, thread)<br/>take it out everywhere, drop the record"]
     Queue -.->|"killed while queued"| Gone
@@ -113,15 +114,15 @@ flowchart TD
 | `OnThreadMigrate(thread, fromState, toState)` | 由策略自身的 `Balance` 调用 | 在 CPU 之间迁移线程的簿记数据以及任何虚拟时间基准 |
 | `Balance(state, allCpuStates)` | 目前从未调用 | 在各 CPU 之间重新平衡负载；遵守 `Pinned` |
 | `SetPriority(state, thread, priority)` / `GetPriority(thread)` | `SchedulerManager.SetPriority`；`SchedulerDiagnostics` 在每次生成线程快照时读取 `GetPriority` | 优先级由策略定义：Stride 将其解读为票数，实时策略则会将其解读为优先级等级。两者都不在中断被屏蔽的情况下调用 |
-| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `SchedulerDiagnostics` 读取运行结构时 | 只读内省；需要你自己加以保护（参见[内核约束](#kernel-constraints)） |
+| `GetRunQueueCount(state)` / `GetRunQueueThread(state, index)` | `Thread.Yield` 以及处于等待中的启动线程（例如在 `Thread.Sleep` 或 `Thread.Join` 中）读取数量，只在它不为 0 时请求重新调度；`SchedulerDiagnostics` 读取运行结构时 | 如实报告运行结构，不要改动它；需要你自己加以保护（参见[内核约束](#kernel-constraints)）。如果线程已入队而数量始终为 0，每次 `Thread.Yield` 都会不经切换就返回，而在启动线程等待期间，已入队的线程只能等待节拍 |
 
 其中有四个成员没有策略可以依赖的调用者。`SelectCpu` 和 `Balance` 从不被调用，因为内核只在一个 CPU 上运行（[CPU 亲和性与负载均衡](../dev/sched-concepts/cpu-affinity.md)）；`OnPickFailed` 从不被调用，因为切换总是切换到 `PickNext` 返回的线程；而 `SetPriority` 只能通过 `SchedulerManager.SetPriority` 到达，内核中却没有任何代码调用它。这四个都要实现，但不要指望它们会被执行到。`Name`、`SelectCpu` 和 `GetPriority` 不会收到 `PerCpuState`，而 `InitializeCpu` 和 `ShutdownCpu` 在线程上下文中运行，处于屏蔽中断的替换过程之内。
 
 被 `RequestKill` 终止的正在运行的线程只会被标记为 `Dead`：它在下一次切换时离开 CPU，不经过 `OnThreadYield`，也永远不会到达 `OnThreadExit`，因此它的记录会留在槽中。
 
-`PickNext` 在每次重新调度时都会运行，而不只是在 `OnTick` 返回 `true` 之后。唤醒、阻塞、`Thread.Yield` 或策略替换都会请求重新调度，下一次硬件中断退出时就会为此调用 `PickNext`：如果那次中断不是节拍，就完全不调用 `OnTick`；如果是节拍，则无论 `OnTick` 返回什么都会调用（[上下文切换](../dev/sched-concepts/context-switch.md)）。此时，CPU 上的线程通常不在运行结构中（[线程状态与运行队列](../dev/sched-concepts/run-queue.md)）：只有在 `PickNext` 选中另一个线程之后，它才会经由 `OnThreadYield` 回到运行结构。例外是一个阻塞之后、在切换将其移出 CPU 之前就被唤醒的线程：它处于 `Ready` 状态且已入队，`PickNext` 可能像对待其他已入队线程一样把它交回。对线程进行排序的策略不能让每次唤醒都挤掉当前线程，因此它会将最优的已入队线程与 `state.CurrentThread` 比较，并在该线程的 `State` 仍为 `Running` 时返回 `state.CurrentThread` 本身，从而让它留在 CPU 上。永远不要返回处于 `Blocked`、`Sleeping` 或 `Dead` 状态的线程：管理器不会检查。返回 `null` 会运行空闲线程，也就是内核自己的启动线程，因此在没有任何线程入队时返回 `true` 的 `OnTick` 会把 CPU 交给它。
+`PickNext` 在每次重新调度时都会运行，而不只是在 `OnTick` 返回 `true` 之后。唤醒、阻塞、`Thread.Yield` 或策略替换都会请求重新调度，下一次硬件中断退出时就会为此调用 `PickNext`：如果那次中断不是节拍，就完全不调用 `OnTick`；如果是节拍，则无论 `OnTick` 返回什么都会调用（[上下文切换](../dev/sched-concepts/context-switch.md)）。阻塞，以及在 `GetRunQueueCount` 报告有已入队线程时调用的 `Thread.Yield`，会在自己的 CPU 上亲自触发这次中断，因此 `PickNext` 在几条指令之内就会运行，而不必等待节拍或某个设备。此时，CPU 上的线程通常不在运行结构中（[线程状态与运行队列](../dev/sched-concepts/run-queue.md)）：只有在 `PickNext` 选中另一个线程之后，它才会经由 `OnThreadYield` 回到运行结构。例外是一个阻塞之后、在切换将其移出 CPU 之前就被唤醒的线程：它处于 `Ready` 状态且已入队，`PickNext` 可能像对待其他已入队线程一样把它交回。对线程进行排序的策略不能让每次唤醒都挤掉当前线程，因此它会将最优的已入队线程与 `state.CurrentThread` 比较，并在该线程的 `State` 仍为 `Running` 时返回 `state.CurrentThread` 本身，从而让它留在 CPU 上。永远不要返回处于 `Blocked`、`Sleeping` 或 `Dead` 状态的线程：管理器不会检查。返回 `null` 会运行空闲线程，也就是内核自己的启动线程，因此在没有任何线程入队时返回 `true` 的 `OnTick` 会把 CPU 交给它。
 
-**保留当前线程，也意味着在它自己调用 `Thread.Yield` 时同样保留它。** `PickNext` 并不知道自己为何运行，而 `Thread.Yield` 请求的重新调度与唤醒请求的完全相同。`Thread.Start` 依赖这次重新调度：它会循环调用 `Thread.Yield`，直到新线程第一次运行，因此，如果新线程的排名不高于发起启动的线程，而策略总是保留后者，新线程就永远得不到运行，这个调用也永远不会返回。所以，保留当前线程的策略会在下一次重新调度时，让仍处于 `Created` 状态的已入队线程进行首次运行。任何其他通过 `Thread.Yield` 等待一个被策略排得更低的线程的循环，都会以同样的方式空转下去。
+**保留当前线程，也意味着在它自己调用 `Thread.Yield` 时同样保留它。** `PickNext` 并不知道自己为何运行，而 `Thread.Yield` 请求的重新调度与唤醒请求的完全相同。`Thread.Start` 依赖这次重新调度：它会循环调用 `Thread.Yield`，直到新线程第一次运行，因此，如果新线程的排名不高于发起启动的线程，而策略总是保留后者，新线程就永远得不到运行，这个调用也永远不会返回。所以，保留当前线程的策略会在下一次重新调度时，让仍处于 `Created` 状态的已入队线程进行首次运行。让出只在 `GetRunQueueCount` 把新线程计算在内时才请求这次重新调度，而到那时新线程已经入队。任何其他通过 `Thread.Yield` 等待一个被策略排得更低的线程的循环，都会以同样的方式空转下去。
 
 ---
 

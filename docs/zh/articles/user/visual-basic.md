@@ -1,13 +1,16 @@
 ---
-source_hash: 60c63bde2d1600c7403256a1d65687c868198be4
+source_hash: 5c7d8fc5457cd9bb9df5fc0632f6615efd68b755
 ---
 <a id="visual-basic-kernels"></a>
 
 # Visual Basic 内核
 
-本文将介绍如何用 Visual Basic 编写 Cosmos Gen3 内核：创建项目、内核类、接受 span 的成员，以及需要用 C# 编写的类。
+本文将介绍如何用 Visual Basic 编写 Cosmos 内核：创建项目、内核类、接受 span 的成员，以及需要用 C# 编写的类。
 
-Visual Basic 内核的构建方式与 C# 内核相同。它的 `.vbproj` 使用同一个 `Cosmos.Sdk`，支持同样的功能开关，`cosmos build` 把它构建成面向 x64 或 ARM64 的可启动 ISO，`cosmos run` 则在 QEMU 中启动这个 ISO。区别来自语言本身：Visual Basic 无法声明 `Span(Of T)` 或 `ReadOnlySpan(Of T)`。Visual Basic 内核仍然可以调用接受 span 的成员，但少数自身必须声明 span 的类需要用 C# 编写。
+Visual Basic 内核的构建方式与 C# 内核相同。它的 `.vbproj` 使用同一个 `Cosmos.Sdk`，支持同样的功能开关，`cosmos build` 把它构建成面向 x64 或 ARM64 的可启动 ISO，`cosmos run` 则在 QEMU 中启动这个 ISO。
+
+> [!WARNING]
+> 区别来自语言本身：Visual Basic 无法声明 `Span(Of T)` 或 `ReadOnlySpan(Of T)`。Visual Basic 内核仍然可以调用接受 span 的成员，但少数自身必须声明 span 的类需要用 C# 编写。
 
 | | C# | Visual Basic |
 |---|---|---|
@@ -18,8 +21,6 @@ Visual Basic 内核的构建方式与 C# 内核相同。它的 `.vbproj` 使用�
 | 声明接受或返回 span 的成员 | 可以 | 不可以，构建错误（`BC30668`） |
 
 如果你发现 bug 或任何异常，请在我们的仓库中[提交 issue](https://github.com/CosmosOS/Cosmos/issues/new/choose)。
-
----
 
 <a id="creating-the-kernel"></a>
 
@@ -33,18 +34,6 @@ cd MyKernel
 cosmos build
 cosmos run
 ```
-
-VS Code、Visual Studio 和 Rider 的 Cosmos 扩展（[IDE 扩展](install-ide-extensions.md)）在创建内核时会询问使用哪种语言。
-
-这个文件夹里的内容与 C# 内核的文件夹相同，只是 `MyKernel.csproj` 和 `Kernel.cs` 换成了 `MyKernel.vbproj` 和 `Kernel.vb`。本指南其他文章要求写进 `.csproj` 的属性（例如功能开关），在这里写进 `.vbproj`，写法不变。下面这个属性会把网络栈排除在内核之外：
-
-```xml
-<PropertyGroup>
-  <CosmosEnableNetwork>false</CosmosEnableNetwork>
-</PropertyGroup>
-```
-
----
 
 <a id="the-kernel-class"></a>
 
@@ -71,17 +60,10 @@ Public Class Kernel
 End Class
 ```
 
-这个类声明在所有 `Namespace` 块之外，SDK 正是因此才能找到它。SDK 按 `<RootNamespace>.Kernel` 这个名称查找内核类，而 Visual Basic 会把声明在所有块之外的类放进项目的根命名空间，也就是项目名：这里的类就是 `MyKernel.Kernel`。`Namespace` 块会嵌套在根命名空间之下，因此声明在 `Namespace Boot` 中的类是 `MyKernel.Boot.Kernel`，此时构建会停在 `BC30002: Type 'Global.MyKernel.Kernel' is not defined`，直到 `.vbproj` 指明这个类：
+这个类声明在所有 `Namespace` 块之外，SDK 正是因此才能找到它。SDK 按 `<RootNamespace>.Kernel` 这个名称查找内核类，而 Visual Basic 会把声明在所有块之外的类放进项目的根命名空间，也就是项目名：这里的类就是 `MyKernel.Kernel`。
 
-```xml
-<PropertyGroup>
-  <CosmosKernelClass>MyKernel.Boot.Kernel</CosmosKernelClass>
-</PropertyGroup>
-```
-
-SDK 还会打开 `Option Strict`。后期绑定调用是指在 `Object` 上发起、由 Visual Basic 等到内核运行时才查找成员的调用，它依赖反射，而预先编译的内核无法指望反射，因此编译器在构建时就拒绝它（`BC30574`）。
-
----
+> [!WARNING]
+> `Namespace` 块会嵌套在根命名空间之下，因此声明在 `Namespace Boot` 中的类是 `MyKernel.Boot.Kernel`，此时构建会停在 `BC30002: Type 'Global.MyKernel.Kernel' is not defined`。
 
 <a id="members-that-take-a-span"></a>
 
@@ -100,8 +82,6 @@ Visual Basic 做不到的是写出这个类型的名称。`Span(Of T)` 和 `Read
 error BC30668: 'Span(Of Byte)' is obsolete: 'Types with embedded references are not supported in this version of your compiler.'.
 ```
 
----
-
 <a id="classes-written-in-c"></a>
 
 ## 用 C# 编写的类
@@ -110,7 +90,7 @@ error BC30668: 'Span(Of Byte)' is obsolete: 'Types with embedded references are 
 
 | 要编写的内容 | 类需要声明 | 说明见 |
 |---|---|---|
-| 你自己的磁盘，例如 RAM 磁盘 | `IBlockDevice.ReadBlock` 和 `IBlockDevice.WriteBlock` | [在 RAM 磁盘上尝试](filesystem.md#try-it-on-a-ram-disk) |
+| 你自己的磁盘，例如 RAM 磁盘 | `IBlockDevice.ReadBlock` 和 `IBlockDevice.WriteBlock` | [在 RAM 磁盘上尝试](filesystem-mount.md#try-it-on-a-ram-disk) |
 | 在读取时即时计算的声音 | `AudioStream.Read` | [生成声音](audio.md#generating-sound) |
 | 驱动程序 | `Driver.Matches` | [编写驱动程序](drivers.md) |
 
@@ -126,7 +106,7 @@ dotnet add MyKernel reference MyKernel.Storage
 
 `<version>` 是 `MyKernel.vbproj` 在 `Sdk="Cosmos.Sdk/..."` 属性中写明的版本，这样类库和内核就是针对同一个 Cosmos 版本编译的。`Cosmos.Kernel.HAL` 是包含 `IBlockDevice` 的包；派生自 `AudioStream` 的类则需要改用 `Cosmos.Kernel.System`，而驱动程序库按[驱动程序库](drivers.md#a-driver-library)所述搭建，其中包括项目用来确认实验性驱动工具包（`COSMOS0003`）的 `NoWarn` 行。内核旁边有了类库之后，请在同时包含两者的文件夹中运行 `cosmos update`：它会在那里找到每个项目的版本，并把两者一起更新。
 
-把模板创建的 `Class1.cs` 换成 `MemoryBlockDevice.cs`。它就是[在 RAM 磁盘上尝试](filesystem.md#try-it-on-a-ram-disk)中的那个类，只是声明为 `public`，以便内核能看到它：
+把模板创建的 `Class1.cs` 换成 `MemoryBlockDevice.cs`。它就是[在 RAM 磁盘上尝试](filesystem-mount.md#try-it-on-a-ram-disk)中的那个类，只是声明为 `public`，以便内核能看到它：
 
 ```csharp
 using Cosmos.Kernel.HAL.Devices.Storage;
@@ -204,8 +184,6 @@ End Class
 Hello from Visual Basic
 Boot sector ends with 55 AA
 ```
-
----
 
 <a id="summary"></a>
 

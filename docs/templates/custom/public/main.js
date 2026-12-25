@@ -1,6 +1,8 @@
+import { configureCsharpHighlight } from './csharp-highlight.js';
 import { initMermaidLoops } from './mermaid-loops.js';
 import { initReader } from './reader.js';
 import { initTocGroups } from './toc.js';
+import { initTocSections } from './toc-sections.js';
 
 // Swap the diagram SVGs with their baked dark variants when the site theme is
 // dark. The SVGs also carry a prefers-color-scheme media query for renderers
@@ -288,6 +290,9 @@ export default {
     // lunr's stemmer and stop words for the page's language, on top of the
     // English ones the identifiers and the API reference need.
     lunrLanguages: currentLanguage.lang === 'fr' ? ['en', 'fr'] : ['en'],
+    // The theme hands over its highlight.js before it colours the page: the
+    // C# grammar learns to tell the types and the methods a listing names.
+    configureHljs: configureCsharpHighlight,
     start: () => {
         adoptEnglishHeadingIds();
         new MutationObserver(applyDiagramTheme)
@@ -298,6 +303,7 @@ export default {
         initVersionSelector();
         resetSelectsOnRestore();
         initTocGroups();
+        initTocSections();
         initMermaidLoops();
         // The audio files of every language sit under audio/, at the outer
         // root of the site: the dev site and every frozen version share them.

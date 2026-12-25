@@ -1,5 +1,5 @@
 ---
-source_hash: 7d4d4d0f3e70ba104eeee7d3e77aab6e570bc3d1
+source_hash: 75d95fc006606706bbb80b038f515fecc80ea008
 ---
 <a id="console-sessions-and-telnet"></a>
 
@@ -161,7 +161,6 @@ Avec QEMU lancé directement, la redirection est une option de la carte réseau 
 
 - Il n'y a pas d'authentification : un client Telnet obtient un shell dès qu'il se connecte.
 - Il n'y a pas encore de SSH. Telnet est un premier transport au-dessus des mêmes sessions ; SSH demande un échange de clés, un algorithme de chiffrement et une source d'aléa dont le noyau ne dispose pas.
-- La pile TCP ne retransmet pas. Sur le réseau utilisateur de QEMU rien ne se perd, mais sur un vrai réseau un segment perdu bloque la session.
 - L'écran d'une session vit sur le canvas de l'écran, si bien qu'un noyau sans écran n'a aucune session, distantes comprises.
 - Ctrl+C parvient à la session comme une simple touche ; rien n'interrompt une commande en cours.
 

@@ -47,11 +47,15 @@ RhpInitialDynamicInterfaceDispatch:
     mov     rax, [rdi]
 
     // The cache entry of this cell and type, at
-    // ((cell ^ type) * 0x9E3779B1) >> 52, times 32 (as Remember computes
-    // it). rax and r10 carry no argument: they are free until the target.
+    // ((cell ^ type) * 0x9E3779B97F4A7C15) >> 52, times 32 (as Remember
+    // computes it). The multiplier is loaded whole: an imul immediate is 32
+    // bits, sign-extended, and such a factor keeps the key's low bits out of
+    // the index. rax and r10 carry no argument: they are free until the
+    // target.
     mov     r10, rax
     xor     r10, r11
-    imul    r10, r10, -1640531535
+    movabs  rax, 0x9E3779B97F4A7C15
+    imul    r10, rax
     shr     r10, 52
     shl     r10, 5
     lea     rax, [rip + g_interfaceDispatchCache]

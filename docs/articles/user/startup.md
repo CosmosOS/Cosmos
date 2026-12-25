@@ -21,11 +21,27 @@ The steps from power-on to your kernel's main loop have pages of their own:
 
 ## A minimal kernel
 
+A Cosmos kernel is a .NET project. You create it and build it into a bootable ISO either with the `dotnet` commands or with `cosmos`, the Cosmos command-line program, which runs the same `dotnet` commands for you. Both start from the Cosmos template that the [installation](install.md) set up, and create the kernel in a folder named after it:
+
+| With `dotnet` | With `cosmos` |
+|---|---|
+| `dotnet new cosmos-kernel-csharp -n MyKernel` | `cosmos new MyKernel` |
+| `cd MyKernel` | `cd MyKernel` |
+| `dotnet publish -r linux-x64 -o output-x64` | `cosmos build -a x64` |
+| `dotnet publish -r linux-arm64 -o output-arm64` | `cosmos build -a arm64` |
+
+> [!NOTE]
+> To write it in Visual Basic, see [Visual Basic kernels](visual-basic.md).
+
+The ISO is `output-x64/MyKernel.iso` for x64 and `output-arm64/MyKernel.iso` for ARM64. `cosmos run` boots it in QEMU, with `-a arm64` for the ARM64 one. Without `-a`, `cosmos build` builds for the architecture of your machine.
+
+The kernel class is in `Kernel.cs`. The template's version answers a few commands. The smallest kernel only echoes what you type:
+
 ```csharp
 using System;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -125,19 +141,6 @@ Every phase of the [boot chain](startup-boot-chain.md) logs to the serial port (
 ```
 
 The lines that start with `[Drivers]` come from the [driver kit](drivers.md), the part of Cosmos that matches each device of the machine with a driver. A line about a device starts with the device's name, such as `pci:0000:00:03.0` for the PCI device at that address, then says what happened to it: a driver bound it (`offer XhciDriver -> bound`), or a driver published what it found there, such as a disk or a display.
-
-For example, the two `sata0` lines appear only when a disk is attached (`cosmos run --disk disk.img`): the AHCI driver found the disk and published it, and the storage manager registered it. With the disk attached as a USB stick instead (`cosmos run --disk disk.img,usb`), the USB drivers log the same steps: the xHCI driver finds the stick, then the mass storage driver binds it and publishes its disk, `usb0`:
-
-```
-[Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)
-[Drivers] pci:0000:00:03.0 XhciDriver: version 0x100, 64 slots, 8 ports, 32-byte contexts, 0 scratchpad buffers, events via message interrupt, 1 device(s)
-[Drivers] pci:0000:00:03.0 offer XhciDriver -> bound
-[Drivers] usb:1-1:0 UsbMassStorageDriver: usb0 (LUN 0): QEMU QEMU HARDDISK, 524288 blocks of 512 bytes
-[StorageManager] usb0 registered by UsbMassStorageDriver (primary)
-[Drivers] usb:1-1:0 UsbMassStorageDriver published block "usb0" (consumed)
-[Drivers] usb:1-1:0 UsbMassStorageDriver: 1 unit(s), max LUN 0
-[Drivers] usb:1-1:0 offer UsbMassStorageDriver -> bound
-```
 
 For interactive debugging on top of the serial log, see [Debugging with VSCode and QEMU](debugging.md).
 
