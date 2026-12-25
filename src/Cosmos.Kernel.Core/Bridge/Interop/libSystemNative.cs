@@ -191,6 +191,7 @@ internal static unsafe partial class libSystemNative
     private const int ErrorEfault = 0x10015;
     private const int ErrorEinval = 0x1001C;
     private const int ErrorEnotsup = 0x1003D;
+    private const int ErrorEsrch = 0x1004A;
 
     // Address families: the PAL's (System.Net.Sockets.AddressFamily) and Linux's.
     private const int PalAfUnspec = 0;
@@ -713,10 +714,21 @@ internal static unsafe partial class libSystemNative
         return (t / f) * 1_000_000_000UL + ((t % f) * 1_000_000_000UL) / f;
     }
 
-    // --------------- process and stream operations: none ---------------
+    // --------------- process and stream operations ---------------
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Kill")]
-    internal static int SystemNative_Kill(int pid, int signal) => -1;
+    internal static int SystemNative_Kill(int pid, int signal)
+    {
+        if(pid == 1 && signal == 0)
+        {
+            return 0;
+        }
+        else
+        {
+            s_lastError = ErrorEsrch;
+            return -1;
+        }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPid")]
     internal static int SystemNative_GetPid() => 1;
