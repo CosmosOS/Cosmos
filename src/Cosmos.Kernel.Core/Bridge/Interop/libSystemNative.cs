@@ -719,7 +719,7 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Kill")]
     internal static int SystemNative_Kill(int pid, int signal)
     {
-        if(pid == 1 && signal == 0)
+        if (pid == 1 && signal == 0)
         {
             return 0;
         }
