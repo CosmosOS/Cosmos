@@ -1006,6 +1006,8 @@ internal static class TgsiEmitter
                     return EmitMul(call);
                 case "dot":
                     return EmitDot(call);
+                case "cross":
+                    return EmitCross(call);
                 case "tex2D":
                     return EmitTex2D(call);
                 case "saturate":
@@ -1089,6 +1091,33 @@ internal static class TgsiEmitter
 
             Operand result = NewTemp(1);
             Emit2(opcode, result, Src(a), Src(b));
+            return result;
+        }
+
+        private Operand EmitCross(FunctionCallExpression call)
+        {
+            if (call.Arguments.Count != 2)
+            {
+                throw new CosmSlException("cross() takes two arguments.", 0);
+            }
+
+            Operand left = EmitExpression(call.Arguments[0]);
+            Operand right = EmitExpression(call.Arguments[1]);
+            if (left.Components != 3 || right.Components != 3)
+            {
+                throw new CosmSlException("cross() needs two vec3 arguments.", 0);
+            }
+
+            // cross(a, b) = a.yzx * b.zxy - a.zxy * b.yzx, one multiply per
+            // rotated term and a subtract to finish.
+            Operand first = NewTemp(3);
+            Emit2(OpcodeMul, first, Src(SwizzleOperand(left, "yzx")), Src(SwizzleOperand(right, "zxy")));
+
+            Operand second = NewTemp(3);
+            Emit2(OpcodeMul, second, Src(SwizzleOperand(left, "zxy")), Src(SwizzleOperand(right, "yzx")));
+
+            Operand result = NewTemp(3);
+            Emit2(OpcodeSub, result, Src(first), Src(second));
             return result;
         }
 

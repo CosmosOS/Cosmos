@@ -365,6 +365,19 @@ public static class CosmSlTests
         Assert.True(Has(vector, "POW"), "pow(vec4, vec4) should lower to POW");
     }
 
+    public static void TestCross_Lowering()
+    {
+        // cross is two multiplies over the rotated swizzles and a subtract.
+        string text = Emit(
+            FragmentSource("vec3 side = cross(input.color.rgb, vec3(0.0, 1.0, 0.0));"),
+            ShaderStage.Fragment);
+
+        Assert.Equal(2, Count(text, "MUL"), "cross should emit one MUL per rotated term");
+        Assert.True(Has(text, "SUB"), "cross should subtract the two terms");
+        Assert.True(text.Contains(".yzxx"), "the first term should read the yzx rotation");
+        Assert.True(text.Contains(".zxyy"), "the second term should read the zxy rotation");
+    }
+
     public static void TestStructUniform()
     {
         // A struct uniform lays its fields out as one constant register each,
@@ -505,6 +518,21 @@ public static class CosmSlTests
         }
 
         Assert.True(rejected, "array initializers must be rejected");
+    }
+
+    public static void TestCross_NonVec3_Rejected()
+    {
+        bool rejected = false;
+        try
+        {
+            Emit(FragmentSource("return vec4(cross(input.color.xy, input.color.zw), 0.0, 0.0, 1.0);"), ShaderStage.Fragment);
+        }
+        catch (CosmSlException)
+        {
+            rejected = true;
+        }
+
+        Assert.True(rejected, "cross on vec2 arguments must be rejected");
     }
 
     /// <summary>Counts lines whose instruction mnemonic equals the given one.</summary>
