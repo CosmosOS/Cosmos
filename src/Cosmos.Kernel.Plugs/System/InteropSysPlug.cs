@@ -81,24 +81,12 @@ public static class InteropSysPlug
 
     /// <summary>
     /// Milliseconds elapsed since the platform RTC captured its boot reference;
-    /// 0 when the timer feature is compiled out or the RTC is not initialized.
+    /// 0 before the RTC is initialized, independent of timer interrupts.
     /// </summary>
     [PlugMember]
     public static long GetLowResolutionTimestamp()
     {
-        if (KernelFeatures.Timer)
-        {
-            if (Rtc.Instance is null)
-            {
-                return 0;
-            }
-
-            return Rtc.Instance.GetElapsedTicks() / TimeSpan.TicksPerMillisecond;
-        }
-        else
-        {
-            return 0;
-        }
+        return (Rtc.Instance?.GetElapsedTicks() ?? 0) / TimeSpan.TicksPerMillisecond;
     }
 
     [PlugMember]

@@ -71,6 +71,12 @@ internal static class LibraryInitializer
             }
         }
 
+        else
+        {
+            // Wall-clock time does not need an interrupt controller or scheduler.
+            initializer.InitializeClock();
+        }
+
         // Record the framebuffer the bootloader handed over, for the driver
         // stage to publish as the firmware display. Outside the interrupts
         // block: the framebuffer is there whenever graphics are on, as the

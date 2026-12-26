@@ -1,5 +1,4 @@
 using Cosmos.Build.API.Attributes;
-using Cosmos.Kernel.System;
 #if ARCH_ARM64
 using Rtc = Cosmos.Kernel.HAL.ARM64.PL031Rtc;
 #else
@@ -22,19 +21,7 @@ public static partial class DateTimePlug
     /// </summary>
     private static long GetCurrentTicks()
     {
-        if (KernelFeatures.Timer)
-        {
-            if (Rtc.Instance is null)
-            {
-                return 0;
-            }
-
-            return Rtc.Instance.GetCurrentTicks();
-        }
-        else
-        {
-            return 0;
-        }
+        return Rtc.Instance?.GetCurrentTicks() ?? 0;
     }
 
     /// <summary>Gets the current UTC date and time.</summary>

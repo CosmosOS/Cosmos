@@ -117,8 +117,27 @@ internal class X64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[X64HAL] Initializing APIC...\n");
         ApicManager.Initialize();
 
+        InitializeClock();
+
+        Serial.WriteString("[X64HAL] Initializing PIT...\n");
+        _pit = new PIT();
+        _pit.Initialize();
+        _pit.RegisterIRQHandler();
+    }
+
+    /// <inheritdoc />
+    public void InitializeClock()
+    {
         Serial.WriteString("[X64HAL] Calibrating TSC frequency...\n");
-        X64CpuOps.CalibrateTsc();
+        if (InterruptManager.IsEnabled)
+        {
+            X64CpuOps.CalibrateTsc();
+        }
+        else
+        {
+            X64CpuOps.CalibrateTscWithoutInterrupts();
+        }
+
         Serial.WriteString("[X64HAL] TSC frequency: ");
         Serial.WriteNumber((ulong)X64CpuOps.TscFrequency);
         Serial.WriteString(" Hz\n");
@@ -126,11 +145,6 @@ internal class X64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[X64HAL] Initializing RTC...\n");
         _rtc = new CmosRtc();
         _rtc.Initialize();
-
-        Serial.WriteString("[X64HAL] Initializing PIT...\n");
-        _pit = new PIT();
-        _pit.Initialize();
-        _pit.RegisterIRQHandler();
     }
 
     /// <summary>

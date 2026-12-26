@@ -2,6 +2,7 @@
 
 using Cosmos.Kernel.Core;
 using Cosmos.Kernel.Core.ARM64.Cpu;
+using Cosmos.Kernel.Core.ARM64.Bridge;
 using Cosmos.Kernel.Core.Firmware;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
@@ -61,12 +62,9 @@ internal class PL031Rtc
 
         Instance = this;
 
-        // Capture GenericTimer reference point for elapsed time
-        if (GenericTimer.Instance is not null)
-        {
-            _bootCounter = GenericTimer.Instance.GetCurrentCounter();
-            _timerFrequency = GenericTimer.Instance.TimerFrequency;
-        }
+        // The architected counter runs independently of the IRQ timer driver.
+        _bootCounter = GenericTimerNative.GetCounter();
+        _timerFrequency = GenericTimerNative.GetFrequency();
 
         Serial.Write("[RTC] Timer frequency: ");
         Serial.WriteNumber(_timerFrequency);
@@ -147,7 +145,7 @@ internal class PL031Rtc
         }
 
         // Priority 3: PL031 MMIO RTC (QEMU virt only, skipped on real hardware)
-        if (GICv3.IsMmioAvailable)
+        if (GICv3.IsMmioAvailable || (HasPlatformRtc() && DeviceMapper.EnsureMapped(PL031_BASE_PHYS)))
         {
             ulong pl031Virt = PL031_BASE_PHYS + AddressSpace.HhdmOffset;
 
@@ -217,9 +215,9 @@ internal class PL031Rtc
     {
         ulong elapsed = 0;
 
-        if (_timerFrequency > 0 && GenericTimer.Instance is not null)
+        if (_timerFrequency > 0)
         {
-            ulong current = GenericTimer.Instance.GetCurrentCounter();
+            ulong current = GenericTimerNative.GetCounter();
             ulong counterElapsed = current - _bootCounter;
             // Convert counter ticks → 100-ns DateTime ticks
             // = counterElapsed * 10_000_000 / frequency
@@ -231,15 +229,15 @@ internal class PL031Rtc
 
     /// <summary>
     /// Gets the time elapsed since <see cref="Initialize"/> captured the Generic Timer
-    /// counter, in DateTime ticks (100-ns intervals); 0 when the Generic Timer was not up.
+    /// counter, in DateTime ticks (100-ns intervals); 0 when firmware did not provide a counter frequency.
     /// </summary>
     public long GetElapsedTicks()
     {
         ulong elapsed = 0;
 
-        if (_timerFrequency > 0 && GenericTimer.Instance is not null)
+        if (_timerFrequency > 0)
         {
-            ulong current = GenericTimer.Instance.GetCurrentCounter();
+            ulong current = GenericTimerNative.GetCounter();
             ulong counterElapsed = current - _bootCounter;
             // Convert counter ticks → 100-ns DateTime ticks
             // = counterElapsed * 10_000_000 / frequency
@@ -247,6 +245,35 @@ internal class PL031Rtc
         }
 
         return (long)elapsed;
+    }
+
+    /// <summary>
+    /// Check the device tree for the virt machine's RTC independently of GIC initialization.
+    /// Do not probe an arbitrary MMIO address on a machine without a described RTC.
+    /// </summary>
+    private static bool HasPlatformRtc()
+    {
+        DeviceTree? tree = BootFirmware.DeviceTree;
+        if (tree is null)
+        {
+            return false;
+        }
+
+        bool more = tree.Root.TryGetFirstChild(out DeviceTreeNode node);
+        while (more)
+        {
+            if (node.IsCompatible("arm,pl031") && !node.IsDisabled
+                && node.TryReadReg(0, out ulong address, out ulong size)
+                && address == PL031_BASE_PHYS && size >= 0x1000)
+            {
+                return true;
+            }
+
+            more = node.TryGetNextSibling(out DeviceTreeNode next);
+            node = next;
+        }
+
+        return false;
     }
 
     /// <summary>
