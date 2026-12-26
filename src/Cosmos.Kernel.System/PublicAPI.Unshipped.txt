@@ -139,6 +139,7 @@ Cosmos.Kernel.System.Diagnostics.KernelThreadState.Running = 2 -> Cosmos.Kernel.
 Cosmos.Kernel.System.Diagnostics.KernelThreadState.Sleeping = 4 -> Cosmos.Kernel.System.Diagnostics.KernelThreadState
 Cosmos.Kernel.System.Diagnostics.Log
 Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics
+Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics
 Cosmos.Kernel.System.Diagnostics.PublishedDeviceInfo
 Cosmos.Kernel.System.Diagnostics.PublishedDeviceInfo.DriverName.get -> string?
 Cosmos.Kernel.System.Diagnostics.PublishedDeviceInfo.IsConsumed.get -> bool
@@ -967,6 +968,12 @@ static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.RamSizeBytes.get -> ul
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalCollections.get -> int
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalObjectsFreed.get -> int
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalPages.get -> ulong
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64ElfProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64RootProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64SyscallProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64UserEntryCheck() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64UserElfProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.SetupX64UserEntry() -> string!
 static Cosmos.Kernel.System.Diagnostics.SchedulerDiagnostics.BusyCpuTimeNs.get -> ulong
 static Cosmos.Kernel.System.Diagnostics.SchedulerDiagnostics.CpuCount.get -> uint
 static Cosmos.Kernel.System.Diagnostics.SchedulerDiagnostics.GetRunQueueCount(uint cpuId) -> int

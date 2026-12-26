@@ -98,6 +98,7 @@
     <!-- Drivers: installs its keyboard and pointer consumers through DeviceRegistry.SetConsumer; its
          [Driver] classes live in Cosmos.Kernel.Tests.Drivers.Library, which holds no grant. -->
     <InternalsVisibleTo Include="Cosmos.Kernel.Tests.Drivers" />
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.System" />
   </ItemGroup>
 </Project>
 

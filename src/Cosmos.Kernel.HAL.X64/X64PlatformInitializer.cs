@@ -15,6 +15,7 @@ using Cosmos.Kernel.HAL.DriverKit.Buses.Platform;
 using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
 using Cosmos.Kernel.HAL.Timers;
+using Cosmos.Kernel.HAL.Processes;
 
 namespace Cosmos.Kernel.HAL.X64;
 
@@ -111,11 +112,21 @@ internal class X64PlatformInitializer : IPlatformInitializer
     /// <inheritdoc />
     public void InitializeHardware()
     {
+        DeviceMapper.InitializeKernelRoot();
+        PreparedUserProcess.RegisterX64KernelRootProvider(DeviceMapper.CaptureKernelRoot);
+
         Serial.WriteString("[X64HAL] Displaying ACPI MADT info...\n");
         AcpiMadt.DisplayMadtInfo();
 
         Serial.WriteString("[X64HAL] Initializing APIC...\n");
         ApicManager.Initialize();
+        X64ProcessRootProbe.RecordBootCpu();
+        ProcessRootDiagnostics.Register(X64ProcessRootProbe.Run);
+        ProcessRootDiagnostics.RegisterElf(X64ProcessRootProbe.SelectElfAddress, X64ProcessRootProbe.RunElf);
+        ProcessRootDiagnostics.RegisterUserElf(X64ProcessRootProbe.RunUserElf);
+        ProcessRootDiagnostics.RegisterSyscallElf(X64ProcessRootProbe.RunSyscallElf);
+        ProcessRootDiagnostics.RegisterUserEntryCheck(X64ProcessRootProbe.CheckUserEntry);
+        ProcessRootDiagnostics.RegisterUserEntrySetup(X64ProcessRootProbe.SetupUserEntry);
 
         Serial.WriteString("[X64HAL] Calibrating TSC frequency...\n");
         X64CpuOps.CalibrateTsc();
