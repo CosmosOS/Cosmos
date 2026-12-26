@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Memory;
+using Cosmos.Kernel.System.FileSystem;
 using PalError = global::Interop.Error;
 using PalSys = global::Interop.Sys;
 
@@ -55,12 +56,32 @@ internal static unsafe class MemoryMappingTable
 
         if (!anonymous && shared)
         {
-            SharedFileMapping? sharedMapping = FindSharedFileMapping(fd);
+            PalError statError = FileDescriptorTable.StatDescriptor(fd, out PalSys.FileStatus status);
+            if (statError != PalError.SUCCESS)
+            {
+                return statError;
+            }
+
+            UInt128 fileId = ((UInt128)unchecked((ulong)status.Dev) << 64) | unchecked((ulong)status.Ino);
+
+            SharedFileMapping? sharedMapping = FindSharedFileMapping(fileId);
             bool createdSharedMapping = sharedMapping is null;
             if (sharedMapping is null)
             {
                 nuint capacity = (nuint)(offset + (long)length);
-                sharedMapping = CreateSharedFileMapping(fd, capacity);
+                var openFile = FileDescriptorTable.GetOpenFile(fd);
+
+                if (openFile is null || !openFile.Readable)
+                {
+                    return PalError.EBADF;
+                }
+                
+                if(!openFile.TryAddRef())
+                {
+                    return PalError.EINVAL;
+                }
+
+                sharedMapping = CreateSharedFileMapping(fileId, openFile, capacity);
                 if (sharedMapping is null)
                 {
                     return PalError.ENOMEM;
@@ -89,7 +110,7 @@ internal static unsafe class MemoryMappingTable
 
             IntPtr mappingAddress = (IntPtr)((byte*)sharedMapping.Backing + (nuint)offset);
             bool writable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
-            if (!TryAddMapping(mappingAddress, length, fd, offset, writable, sharedMapping))
+            if (!TryAddMapping(mappingAddress, length, offset, writable, sharedMapping))
             {
                 if (createdSharedMapping)
                 {
@@ -151,7 +172,7 @@ internal static unsafe class MemoryMappingTable
         }
 
         bool mappingWritable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
-        if (!TryAddMapping((IntPtr)memory, length, anonymous ? -1 : fd, offset, mappingWritable, null))
+        if (!TryAddMapping((IntPtr)memory, length, offset, mappingWritable, null))
         {
             NativeMemory.Free(memory);
             return PalError.ENOMEM;
@@ -231,7 +252,7 @@ internal static unsafe class MemoryMappingTable
     /// <summary>
     /// Creates a new shared backing for a file descriptor.
     /// </summary>
-    private static SharedFileMapping? CreateSharedFileMapping(int fd, nuint capacity)
+    private static SharedFileMapping? CreateSharedFileMapping(UInt128 fileId, FileDescriptorTable.OpenFileState openFile, nuint capacity)
     {
         void* backing;
         try
@@ -254,7 +275,7 @@ internal static unsafe class MemoryMappingTable
         SharedFileMapping mapping;
         try
         {
-            mapping = new SharedFileMapping((IntPtr)backing, capacity, fd);
+            mapping = new SharedFileMapping(fileId, (IntPtr)backing, capacity, openFile);
             s_sharedFileMappings.Add(mapping);
         }
         catch (OutOfMemoryException)
@@ -276,11 +297,11 @@ internal static unsafe class MemoryMappingTable
     /// <param name="writable">Whether the view is writable.</param>
     /// <param name="sharedFileMapping">The shared backing for the view, or null if the view is private.</param>
     /// <returns>True if the mapping was added successfully; false if there was not enough memory.</returns>
-    private static bool TryAddMapping(IntPtr address, ulong length, int fd, long offset, bool writable, SharedFileMapping? sharedFileMapping)
+    private static bool TryAddMapping(IntPtr address, ulong length, long offset, bool writable, SharedFileMapping? sharedFileMapping)
     {
         try
         {
-            s_mappings.Add(new MappingState(address, length, fd, offset, writable, sharedFileMapping));
+            s_mappings.Add(new MappingState(address, length, offset, writable, sharedFileMapping));
             return true;
         }
         catch (OutOfMemoryException)
@@ -305,17 +326,30 @@ internal static unsafe class MemoryMappingTable
     /// <param name="offset">The offset in the backing to start reading into.</param>
     private static PalError ReadSharedFileMapping(SharedFileMapping mapping, nuint offset)
     {
+        if (offset > mapping.Capacity)
+        {
+            return PalError.EINVAL;
+        }
+
+        if (!mapping.OpenFile.Readable)
+        {
+            return PalError.EBADF;
+        }
+
+        var fileHandle = mapping.OpenFile.Handle;
+
+        long saved = fileHandle.Position;
+        if (!fileHandle.TrySeek((long)offset, SeekWhence.Set))
+        {
+            return PalError.EINVAL;
+        }
+
         ulong totalRead = offset;
         while (totalRead < mapping.Capacity)
         {
             int chunk = (int)Math.Min(mapping.Capacity - totalRead, int.MaxValue);
-
-            PalError error = FileDescriptorTable.PRead(mapping.Fd, (byte*)mapping.Backing + totalRead, chunk, (long)totalRead, out int bytesRead);
-
-            if (error != PalError.SUCCESS)
-            {
-                return error;
-            }
+            var buffer = new Span<byte>((byte*)mapping.Backing + totalRead, chunk);
+            long bytesRead = fileHandle.Read(buffer);
 
             if (bytesRead == 0)
             {
@@ -323,11 +357,9 @@ internal static unsafe class MemoryMappingTable
             }
 
             totalRead += (ulong)bytesRead;
-            if (bytesRead < chunk)
-            {
-                break;
-            }
         }
+
+        fileHandle.TrySeek(saved, SeekWhence.Set);
 
         return PalError.SUCCESS;
     }
@@ -394,14 +426,14 @@ internal static unsafe class MemoryMappingTable
     /// <summary>
     /// Finds the shared file mapping associated with a descriptor.
     /// </summary>
-    /// <param name="fd">The descriptor to look up.</param>
+    /// <param name="id">The identifier of the shared file mapping.</param>
     /// <returns>The mapping record, or null if none exists.</returns>
-    private static SharedFileMapping? FindSharedFileMapping(int fd)
+    private static SharedFileMapping? FindSharedFileMapping(UInt128 id)
     {
         for (int i = 0; i < s_sharedFileMappings.Count; i++)
         {
             SharedFileMapping mapping = s_sharedFileMappings[i];
-            if (mapping.Fd == fd)
+            if (mapping.Id == id)
             {
                 return mapping;
             }
@@ -426,29 +458,42 @@ internal static unsafe class MemoryMappingTable
     /// <param name="length">Amount of bytes to write back.</param>
     private static PalError SyncMapping(MappingState mapping, ulong length)
     {
-        if (!mapping.Shared || !mapping.Writable || mapping.Fd < 0 || length == 0)
+        if (!mapping.Shared || !mapping.Writable || length == 0)
         {
             return PalError.SUCCESS;
+        }
+
+        if (!mapping.SharedFileMapping.OpenFile.Writable)
+        {
+            return PalError.EBADF;
+        }
+
+        var fileHandle = mapping.SharedFileMapping.OpenFile.Handle;
+
+        long saved = fileHandle.Position;
+        if (!fileHandle.TrySeek(mapping.Offset, SeekWhence.Set))
+        {
+            return PalError.EINVAL;
         }
 
         ulong totalWritten = 0;
         while (totalWritten < length)
         {
             int chunk = (int)Math.Min(length - totalWritten, int.MaxValue);
-            PalError error = FileDescriptorTable.PWrite(mapping.Fd, (byte*)mapping.Address + totalWritten, chunk, mapping.Offset + (long)totalWritten, out int bytesWritten);
-            if (error != PalError.SUCCESS)
-            {
-                return error;
-            }
+            var buffer = new Span<byte>((byte*)mapping.Address + totalWritten, chunk);
+
+            long bytesWritten = fileHandle.Write(buffer);
 
             if (bytesWritten == 0)
             {
+                fileHandle.TrySeek(saved, SeekWhence.Set);
                 return PalError.EIO;
             }
 
             totalWritten += (ulong)bytesWritten;
         }
 
+        fileHandle.TrySeek(saved, SeekWhence.Set);
         return PalError.SUCCESS;
     }
 
@@ -515,6 +560,8 @@ internal static unsafe class MemoryMappingTable
         if (sharedMapping.RefCount == 0)
         {
             RemoveSharedFileMapping(sharedMapping);
+            // Release the file reference held by the shared mapping.
+            sharedMapping.OpenFile.Release();
             NativeMemory.Free((void*)sharedMapping.Backing);
         }
     }

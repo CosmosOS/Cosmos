@@ -9,11 +9,10 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 /// </summary>
 internal sealed class MappingState
 {
-    public MappingState(IntPtr address, ulong length, int fd, long offset, bool writable, SharedFileMapping? sharedFileMapping)
+    public MappingState(IntPtr address, ulong length, long offset, bool writable, SharedFileMapping? sharedFileMapping)
     {
         Address = address;
         Length = length;
-        Fd = fd;
         Offset = offset;
         Writable = writable;
         Shared = sharedFileMapping is not null;
@@ -22,7 +21,6 @@ internal sealed class MappingState
 
     public IntPtr Address { get; set; }
     public ulong Length { get; }
-    public int Fd { get; }
     public long Offset { get; }
     public bool Writable { get; }
     [MemberNotNullWhen(true, nameof(SharedFileMapping))]
