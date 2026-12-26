@@ -19,7 +19,7 @@ internal sealed class MappingState
         SharedFileMapping = sharedFileMapping;
     }
 
-    public IntPtr Address { get; set; }
+    public IntPtr Address { get; }
     public ulong Length { get; }
     public long Offset { get; }
     public bool Writable { get; }

@@ -17,8 +17,8 @@ internal sealed class SharedFileMapping
     }
 
     public UInt128 Id { get; }
-    public IntPtr Backing { get; set; }
-    public nuint Capacity { get; set; }
+    public IntPtr Backing { get; }
+    public nuint Capacity { get; }
     public FileDescriptorTable.OpenFileState OpenFile { get; }
     public int RefCount { get; set; }
 }

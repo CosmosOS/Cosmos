@@ -30,7 +30,7 @@ public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 54;
+    private const ushort ExpectedTestCount = 56;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -689,10 +689,9 @@ public class Kernel : Sys.Kernel
 
         // ---------- memory-mapped files ----------
         // The BCL's MemoryMappedFile over the mapping members of the
-        // Interop.Sys plug. The shared views at one offset of a file have the
-        // same address there, and munmap and msync are given that address
-        // with a length: each cell makes two such views and reads the file
-        // back through the descriptor.
+        // Interop.Sys plug. The shared views of a file look into one block of
+        // memory there, so views at one offset have the same address, and
+        // munmap and msync are given that address with a length.
 
         TR.Run("Test_MemoryMappedFile_ReadOnlyTwinDisposedFirst", () =>
         {
@@ -734,6 +733,44 @@ public class Kernel : Sys.Kernel
 
             Assert.Equal(page[MappedByteOffset], FileByteAt(stream, MappedByteOffset), "the page is on the file once its view is disposed");
             Assert.Equal(page[MappedByteOffset], reader.ReadByte(MappedByteOffset), "the reader shows the page");
+        });
+
+        TR.Run("Test_MemoryMappedFile_LargerViewAfterSmaller", () =>
+        {
+            // The BCL keeps the address mmap gave a view, so the block
+            // behind a file's views cannot move when a later view reaches
+            // further than the first one did.
+            const byte Written = 0xA5;
+            File.WriteAllBytes("/mnt/mmf/larger.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/larger.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            MemoryMappedViewAccessor small = map.CreateViewAccessor(0, MappedPageBytes);
+            MemoryMappedViewAccessor large = map.CreateViewAccessor(0, MappedFileBytes);
+            large.Write(MappedByteOffset, Written);
+            Assert.Equal(Written, small.ReadByte(MappedByteOffset), "the first view sees a write made through the larger one");
+            Assert.True(DoesNotThrow(large.Dispose), "the larger view is flushed and unmapped");
+            Assert.True(DoesNotThrow(small.Dispose), "the first view is flushed and unmapped");
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "the byte is on the file");
+        });
+
+        TR.Run("Test_MemoryMappedFile_GrownFile_ViewRefused", () =>
+        {
+            // Without virtual memory the block cannot grow under an open
+            // view. A view past it, of a file that grew meanwhile, is
+            // refused where .NET on Linux maps it, and the open view stays
+            // valid.
+            const byte Written = 0x2E;
+            File.WriteAllBytes("/mnt/mmf/grown.bin", new byte[MappedPageBytes]);
+            using FileStream stream = new("/mnt/mmf/grown.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            MemoryMappedViewAccessor view = map.CreateViewAccessor();
+            view.Write(MappedByteOffset, Written);
+            stream.SetLength(MappedFileBytes);
+            using MemoryMappedFile grown = MapFile(stream);
+            Assert.True(ViewRefusal(grown) is IOException, "a view past the block is refused with IOException");
+            Assert.Equal(Written, view.ReadByte(MappedByteOffset), "the open view still holds its byte");
+            Assert.True(DoesNotThrow(view.Dispose), "the open view is flushed and unmapped");
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "its byte is on the file");
         });
 
         TR.Finish();
@@ -1040,5 +1077,38 @@ public class Kernel : Sys.Kernel
         {
             return e is IOException && e is not FileNotFoundException && e is not DirectoryNotFoundException;
         }
+    }
+
+    private static bool DoesNotThrow(Action action)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The exception a view of the whole map is refused with, or
+    /// <see langword="null"/> when the view is made. Making the view is all
+    /// that is tried here: disposing one that should not exist can throw the
+    /// very exception the refusal would.</summary>
+    private static Exception? ViewRefusal(MemoryMappedFile map)
+    {
+        MemoryMappedViewAccessor view;
+        try
+        {
+            view = map.CreateViewAccessor();
+        }
+        catch (Exception e)
+        {
+            return e;
+        }
+
+        _ = DoesNotThrow(view.Dispose);
+        return null;
     }
 }

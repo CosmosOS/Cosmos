@@ -16,13 +16,16 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 /// <c>mmap</c> handed out and the memory behind them. Until the kernel has
 /// virtual memory to map a file with, a view is a block of the kernel heap.
 /// A private or anonymous view owns its block, loaded from the file for a
-/// private one. The shared views of one descriptor look into one block,
-/// which holds the file from its start.
+/// private one. The shared views of one file look into one block, which
+/// holds the whole file and never moves, since a view keeps the address it
+/// was given.
 /// </summary>
 /// <remarks>
 /// A writable shared view reaches the file when it is synced or unmapped,
 /// through <see cref="FileDescriptorTable"/>. Like that table, this one
-/// assumes single-threaded use and takes no locks.
+/// assumes single-threaded use and takes no locks. The block is sized to the
+/// file when its first view is made: a view past it, of a file that grew
+/// while views were open, is refused until the last of them is unmapped.
 /// </remarks>
 internal static unsafe class MemoryMappingTable
 {
@@ -63,12 +66,17 @@ internal static unsafe class MemoryMappingTable
             }
 
             UInt128 fileId = ((UInt128)unchecked((ulong)status.Dev) << 64) | unchecked((ulong)status.Ino);
+            nuint required = (nuint)(offset + (long)length);
 
             SharedFileMapping? sharedMapping = FindSharedFileMapping(fileId);
             bool createdSharedMapping = sharedMapping is null;
             if (sharedMapping is null)
             {
-                nuint capacity = (nuint)(offset + (long)length);
+                // The block is sized once, to the whole file: a view keeps the
+                // address it was given, so the block can never move. The BCL
+                // sets the file's length to a map's capacity before its first
+                // view and refuses a view past it, so the views of one map fit.
+                nuint capacity = Math.Max(required, (nuint)status.Size);
                 var openFile = FileDescriptorTable.GetOpenFile(fd);
 
                 if (openFile is null || !openFile.Readable)
@@ -95,17 +103,11 @@ internal static unsafe class MemoryMappingTable
                     return readError;
                 }
             }
-            else
+            else if (required > sharedMapping.Capacity)
             {
-                nuint required = (nuint)(offset + (long)length);
-                if (required > sharedMapping.Capacity)
-                {
-                    PalError growError = GrowSharedFileMapping(sharedMapping, required);
-                    if (growError != PalError.SUCCESS)
-                    {
-                        return growError;
-                    }
-                }
+                // The file grew while views of it were open. Moving the block
+                // would leave those views on freed memory.
+                return PalError.ENOMEM;
             }
 
             IntPtr mappingAddress = (IntPtr)((byte*)sharedMapping.Backing + (nuint)offset);
@@ -316,21 +318,6 @@ internal static unsafe class MemoryMappingTable
     /// <param name="mapping">The shared view to read into.</param>
     private static PalError ReadSharedFileMapping(SharedFileMapping mapping)
     {
-        return ReadSharedFileMapping(mapping, 0);
-    }
-
-    /// <summary>
-    /// Load file content at the specified offset of the shared view. Stops at EOF or backing capacity.
-    /// </summary>
-    /// <param name="mapping">The shared view to read into.</param>
-    /// <param name="offset">The offset in the backing to start reading into.</param>
-    private static PalError ReadSharedFileMapping(SharedFileMapping mapping, nuint offset)
-    {
-        if (offset > mapping.Capacity)
-        {
-            return PalError.EINVAL;
-        }
-
         if (!mapping.OpenFile.Readable)
         {
             return PalError.EBADF;
@@ -339,12 +326,12 @@ internal static unsafe class MemoryMappingTable
         var fileHandle = mapping.OpenFile.Handle;
 
         long saved = fileHandle.Position;
-        if (!fileHandle.TrySeek((long)offset, SeekWhence.Set))
+        if (!fileHandle.TrySeek(0, SeekWhence.Set))
         {
             return PalError.EINVAL;
         }
 
-        ulong totalRead = offset;
+        ulong totalRead = 0;
         while (totalRead < mapping.Capacity)
         {
             int chunk = (int)Math.Min(mapping.Capacity - totalRead, int.MaxValue);
@@ -360,65 +347,6 @@ internal static unsafe class MemoryMappingTable
         }
 
         fileHandle.TrySeek(saved, SeekWhence.Set);
-
-        return PalError.SUCCESS;
-    }
-
-    /// <summary>
-    /// Grows the backing memory of the shared view to the requested capacity, preserving existing content.
-    /// </summary>
-    /// <param name="mapping">The shared view to grow.</param>
-    /// <param name="required">The new required capacity.</param>
-    private static PalError GrowSharedFileMapping(SharedFileMapping mapping, nuint required)
-    {
-        //TODO: Consider changing to virtual memory allocation/commiting once it is implemented.
-        nuint oldCapacity = mapping.Capacity;
-        void* newBacking;
-        try
-        {
-            newBacking = NativeMemory.Alloc(required);
-        }
-        catch (OutOfMemoryException)
-        {
-            return PalError.ENOMEM;
-        }
-
-        if (newBacking == null)
-        {
-            return PalError.ENOMEM;
-        }
-
-        // Copy the existing content to the new backing.
-        NativeMemory.Copy((void*)mapping.Backing, newBacking, oldCapacity);
-        // Ensure there is no garbage in the newly allocated portion of the backing.
-        NativeMemory.Clear((byte*)newBacking + oldCapacity, required - oldCapacity);
-
-        IntPtr oldBacking = mapping.Backing;
-        mapping.Backing = (IntPtr)newBacking;
-        mapping.Capacity = required;
-
-        // Loads the rest of the file contents into the new backing, starting from the old capacity.
-        PalError readError = ReadSharedFileMapping(mapping, oldCapacity);
-        if (readError != PalError.SUCCESS)
-        {
-            mapping.Backing = oldBacking;
-            mapping.Capacity = oldCapacity;
-            NativeMemory.Free(newBacking);
-            return readError;
-        }
-
-        // Update the addresses of all mapping views that reference this shared backing.
-        for (int i = 0; i < s_mappings.Count; i++)
-        {
-            MappingState existing = s_mappings[i];
-            if (existing.SharedFileMapping == mapping)
-            {
-                existing.Address = (IntPtr)((byte*)newBacking + (nuint)existing.Offset);
-            }
-        }
-
-        // Free the old memory block.
-        NativeMemory.Free((void*)oldBacking);
 
         return PalError.SUCCESS;
     }
