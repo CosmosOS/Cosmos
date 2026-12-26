@@ -75,8 +75,8 @@ internal static unsafe class MemoryMappingTable
                 {
                     return PalError.EBADF;
                 }
-                
-                if(!openFile.TryAddRef())
+
+                if (!openFile.TryAddRef())
                 {
                     return PalError.EINVAL;
                 }

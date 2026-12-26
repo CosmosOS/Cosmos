@@ -7,7 +7,7 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 /// </summary>
 internal sealed class SharedFileMapping
 {
-    public SharedFileMapping(UInt128 id, IntPtr backing, nuint capacity,  FileDescriptorTable.OpenFileState openFile)
+    public SharedFileMapping(UInt128 id, IntPtr backing, nuint capacity, FileDescriptorTable.OpenFileState openFile)
     {
         Id = id;
         Backing = backing;
@@ -16,9 +16,9 @@ internal sealed class SharedFileMapping
         RefCount = 0;
     }
 
-    public UInt128 Id { get;}
+    public UInt128 Id { get; }
     public IntPtr Backing { get; set; }
     public nuint Capacity { get; set; }
-    public FileDescriptorTable.OpenFileState OpenFile { get;}
+    public FileDescriptorTable.OpenFileState OpenFile { get; }
     public int RefCount { get; set; }
 }
