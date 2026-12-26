@@ -16,6 +16,13 @@ internal static class X64ProcessRootProbe
 {
     private const byte RetirementVector = 0xF1; // outside dynamic 0x40..0xEE and reschedule 0xF0
     private const ulong PageSize = VirtualRegionMap.PageSize;
+    // Matches Gen3StaticElfImage.ArgsCodeWord and the native admission gate.
+    private const ulong LoopCodeWord = 0x0000002504FF4864;
+    private const ulong BudgetCodeWord = 0x900B0FFBEBC4FF49;
+    private const ulong ScriptCodeWord = 0x4353334700841F0F;
+    private const ulong FaultCodeWord = 0x753E801024748B48;
+    private const ulong ExitCodeWord = 0x31FF311024748B48;
+    private const ulong ArgsCodeWord = 0x0001BD4124248B4C;
     private static int s_busy;
     private static bool s_registered;
     private static int s_bootApicId = -1;
@@ -114,7 +121,8 @@ internal static class X64ProcessRootProbe
     private static string RunElfCore(UnpublishedUserProcess process, ulong expectedCode, ulong expectedArgc,
         bool execute, bool syscall = false)
     {
-        string label = syscall ? "vmsyscall" : execute ? "vmring3" : "vmelf";
+        string label = syscall ? (expectedCode == BudgetCodeWord ? "vmbudget" : expectedCode == ScriptCodeWord ? "vmscript" : expectedCode == FaultCodeWord ? "vmfault" : expectedCode == ExitCodeWord ? "vmexit" : expectedCode == ArgsCodeWord ? "vmargs" :
+            expectedArgc == 1 ? "vmprint" : "vmsyscall") : execute ? "vmring3" : "vmelf";
         if (Interlocked.CompareExchange(ref s_busy, 1, 0) != 0)
         {
             return "FAIL " + label + ": diagnostic already running.";
@@ -128,12 +136,13 @@ internal static class X64ProcessRootProbe
                 return "FAIL " + label + ": boot CPU, LAPIC and enabled interrupts required.";
             }
             X64KernelRootTemplate? template = DeviceMapper.CaptureKernelRoot();
-            if (template is null || !process.TryGetX64DiagnosticContext(out var table, out var context) ||
+            if (template is null || !process.TryGetX64DiagnosticContext(out var table, out var context, requireTwoStackPages: syscall) ||
                 table is null || !process.Lifetime.TryConfigureCpuTracking(1))
             {
                 return "FAIL " + label + ": sealed ELF context or shared kernel root unavailable.";
             }
-            Serial.WriteString(syscall ? "[vmsyscall] Running fixed write/unknown/exit SYSCALL ELF.\n" :
+            Serial.WriteString(syscall ? (expectedCode == BudgetCodeWord ? "[vmbudget] Running bounded instruction watchdog probe.\n" : expectedCode == ScriptCodeWord ? "[vmscript] Running finite native command.\n" : expectedCode == FaultCodeWord ? "[vmfault] Running bounded fault ELF.\n" : expectedCode == ExitCodeWord ? "[vmexit] Running bounded exit ELF.\n" : expectedCode == ArgsCodeWord ? "[vmargs] Running bounded argv ELF.\n" :
+                expectedArgc == 1 ? "[vmprint] Running bounded print ELF.\n" : "[vmsyscall] Running bounded bidirectional syscall ELF.\n") :
                 execute ? "[vmring3] Entering the fixed ELF probe through private CR3 and IRETQ.\n" :
                 "[vmelf] Verifying entry and initial argc through actual private CR3.\n");
             return RunAdmitted(table, template, process.Lifetime, (byte)bootId, context.EntryPoint,
@@ -146,7 +155,251 @@ internal static class X64ProcessRootProbe
         }
     }
 
-    // Explicit opt-in BSP-only installation. The old kernel selectors and
+    // One sealed root and one kernel-owned context for the foreground
+    // lifetime. The immutable TLS loop writes only its owned TLS counters;
+    // the native gate verifies integer, FP and extended state.
+    internal static unsafe string RunPersistentBudget(UnpublishedUserProcess process,
+        Func<bool> cancelled, Action wait)
+    {
+        const int sliceSteps = 255;
+        const int maxSlices = 300;
+        if (Interlocked.CompareExchange(ref s_busy, 1, 0) != 0)
+        {
+            return "FAIL vmloop: diagnostic already running.";
+        }
+        try
+        {
+            int bootId = Volatile.Read(ref s_bootApicId);
+            if (!LocalApic.IsInitialized || bootId < 0 || LocalApic.GetId() != bootId ||
+                !InternalCpu.InterruptsEnabled || !EnsureHandler())
+            {
+                return "FAIL vmloop: boot CPU, LAPIC and enabled interrupts required.";
+            }
+            X64KernelRootTemplate? template = DeviceMapper.CaptureKernelRoot();
+            if (template is null || !process.TryGetX64DiagnosticContext(out var table, out var entry,
+                    requireTwoStackPages: true) || table is null || !process.Lifetime.TryConfigureCpuTracking(1))
+            {
+                return "FAIL vmloop: sealed ELF context unavailable.";
+            }
+
+            // Layout is shared with CpuOps.s: 15 GPRs, RIP/CS/RFLAGS/RSP/SS,
+            // cumulative verified instruction count, private CR3, then
+            // six negotiated format words, scope mode, original XCR0,
+            // restoration marker, one reserved word, FS/GS bases, TLS counters,
+            // initial TLS-page zero-check marker, three reserved words, then
+            // 4096-byte standard XSAVE area, aligned to 64 bytes.
+            const int contextWords = 40 + 4096 / sizeof(ulong);
+            byte* storage = stackalloc byte[contextWords * sizeof(ulong) + 63];
+            ulong* saved = (ulong*)(((nuint)storage + (nuint)63) & ~(nuint)63);
+            new Span<ulong>(saved, contextWords).Clear();
+            Span<byte> output = stackalloc byte[1];
+            int completed = 0;
+            bool admitted = false;
+            bool quiescent = true;
+            bool retired = false;
+            string? failure = null;
+            ulong root = 0;
+            ulong lastR12 = 0, lastFsCount = 0, lastGsCount = 0, lastRip = 0;
+            try
+            {
+                while (completed < maxSlices && !cancelled())
+                {
+                    // Never migrate this diagnostic to another processor.
+                    if (LocalApic.GetId() != bootId || !InternalCpu.InterruptsEnabled ||
+                        !process.Lifetime.TryEnter(0, out ulong ticket))
+                    {
+                        failure = "local root admission failed";
+                        break;
+                    }
+                    admitted = true;
+                    quiescent = false;
+                    output[0] = 0;
+                    saved[30] = 0; // native publishes only after restore/readback
+                    string? refusal = DeviceMapper.ProbePrivateRoot(table, template, (byte)bootId,
+                        entry.EntryPoint, entry.StackPointer, LoopCodeWord, 2, true, output, saved);
+                    quiescent = process.Lifetime.TryConfirmExit(0, ticket);
+                    if (!quiescent || refusal is not null)
+                    {
+                        failure = refusal ?? "local root exit not recorded";
+                        break;
+                    }
+                    ulong steps = (ulong)(completed + 1) * sliceSteps;
+                    ulong tlsBase = (entry.EntryPoint & ~0xfffUL) + 4096;
+                    ulong ripOffset = (steps & 3) switch { 1 => 9UL, 2 => 18UL, 3 => 21UL, _ => 0UL };
+                    if (output[0] != sliceSteps || saved[20] != steps || saved[21] == 0 ||
+                        (root != 0 && root != saved[21]) ||
+                        saved[3] != (steps + 1) / 4 ||
+                        saved[15] != entry.EntryPoint + ripOffset ||
+                        saved[32] != tlsBase || saved[33] != tlsBase + 64 ||
+                        saved[34] != (steps + 3) / 4 || saved[35] != (steps + 2) / 4 ||
+                        saved[36] != 1 || saved[18] != entry.StackPointer)
+                    {
+                        failure = "captured context, TLS, root or instruction count differed";
+                        break;
+                    }
+                    // Compare the actual hardware capture against the known
+                    // initial fixture image, not the kernel's live registers.
+                    if (saved[30] != 1)
+                    {
+                        failure = "original processor configuration restoration not verified";
+                        break;
+                    }
+                    if (!HasExpectedLegacyFpContext(saved) || !HasExpectedExtendedContext(saved))
+                    {
+                        failure = "captured x87/SSE/extended register state differed";
+                        break;
+                    }
+                    root = saved[21];
+                    lastR12 = saved[3];
+                    lastRip = saved[15];
+                    lastFsCount = saved[34];
+                    lastGsCount = saved[35];
+                    completed++;
+                    if (completed <= 2)
+                    {
+                        Serial.WriteString("[vmloop] persistent slice " + completed +
+                            ": CR3=0x" + root.ToString("X") + " RIP=0x" + saved[15].ToString("X") +
+                            " R12=" + saved[3] + " RFLAGS=0x" + saved[17].ToString("X") +
+                            " steps=" + steps + " FX=verified " +
+                            (saved[22] == 0 ? "XSAVE=unavailable (CPU has no XSAVE; FXSAVE fallback)" :
+                                "XSAVE=verified mask=0x" + saved[22].ToString("X") + " size=" + saved[23] +
+                                (saved[28] == 2 ? " scoped XCR0 restored=0x" + saved[29].ToString("X") :
+                                    " platform-enabled")) + " CR4=restored TLS=verified FS=0x" + saved[32].ToString("X") +
+                            " GS=0x" + saved[33].ToString("X") + " FS-count=" + saved[34] +
+                            " GS-count=" + saved[35] + " kernel-FS/GS=restored" +
+                            (completed == 1 ? " fresh-TLS-page=verified" : "") + "\n");
+                    }
+                    // Kernel IRQ handling is active here, while the sealed
+                    // user root and its saved frame stay owned by the process.
+                    if (completed < maxSlices && !cancelled())
+                    {
+                        wait();
+                    }
+                }
+            }
+            finally
+            {
+                // Never free a root with an unconfirmed CPU membership.
+                if (quiescent)
+                {
+                    ulong generation = process.Lifetime.RequestRetirement();
+                    if (!admitted)
+                    {
+                        retired = process.TryRetire();
+                    }
+                    else
+                    {
+                        retired = CompleteRetirement(process.Lifetime, generation, (byte)bootId, process.TryRetire) is null;
+                    }
+                }
+                new Span<ulong>(saved, contextWords).Clear();
+            }
+            if (!retired)
+            {
+                Serial.WriteString("[vmloop] FAIL: persistent root retirement not verified.\n");
+                return "FAIL vmloop: persistent root retirement not verified.";
+            }
+            if (failure is not null)
+            {
+                string diagnosticFailure = "FAIL vmloop: slice " + (completed + 1) + ": " +
+                    failure + "; frames reclaimed.";
+                Serial.WriteString(diagnosticFailure + "\n");
+                return diagnosticFailure;
+            }
+            if (completed == 0)
+            {
+                const string noExecution = "CANCELLED vmloop: before first verified slice; private frames reclaimed.";
+                Serial.WriteString(noExecution + "\n");
+                return "cancelled\n" + noExecution;
+            }
+            bool exhausted = completed == maxSlices;
+            string diagnostic = "PASS vmloop: " + completed + " persistent slices, " +
+                (completed * sliceSteps) + " verified instructions; private frames reclaimed once.";
+            Serial.WriteString("[vmloop] final outcome=" + (exhausted ? "budget" : "cancelled") +
+                " slices=" + completed + " steps=" + (completed * sliceSteps) +
+                " CR3=0x" + root.ToString("X") + " RIP=0x" + lastRip.ToString("X") +
+                " R12=" + lastR12 + " FS-count=" + lastFsCount + " GS-count=" + lastGsCount +
+                " fresh-TLS-page=verified kernel-FS/GS=restored\n");
+            Serial.WriteString(diagnostic + "\n");
+            return (exhausted ? "budget\n" : "cancelled\n") + diagnostic;
+        }
+        finally
+        {
+            Volatile.Write(ref s_pending, null);
+            Interlocked.Exchange(ref s_busy, 0);
+        }
+    }
+
+    // FXSAVE writes hardware-defined fields; reserved bytes, FIP/FDP and
+    // the CPU-specific MXCSR mask are deliberately not compared.
+    private static unsafe bool HasExpectedLegacyFpContext(ulong* saved)
+    {
+        const int fx = 40;
+        if ((saved[fx] & 0xffffUL) != 0x077f ||
+            ((saved[fx] >> 32) & 0xffUL) != 1 ||
+            (saved[fx + 3] & 0xffffffffUL) != 0x3f80 ||
+            saved[fx + 4] != 0x8000000000000000UL ||
+            (saved[fx + 5] & 0xffffUL) != 0x3fff)
+        {
+            return false;
+        }
+        for (int lane = 0; lane < 32; lane++)
+        {
+            if (saved[fx + 20 + lane] != 0x4758334658500000UL + (ulong)lane)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static unsafe bool HasExpectedExtendedContext(ulong* saved)
+    {
+        const int image = 40;
+        ulong mask = saved[22];
+        ulong size = saved[23];
+        if (mask == 0)
+        {
+            return size == 512 && saved[28] == 0 && saved[29] == 0;
+        }
+        ulong mode = saved[28];
+        if ((mode != 1 && mode != 2) || (mode == 1 && saved[29] != 0) ||
+            (mode == 2 && ((saved[29] & 1) == 0 || (saved[29] & ~mask) != 0)) ||
+            (mask & ~0xe7UL) != 0 || (mask & 3) != 3 ||
+            size < 576 || size > 4096 ||
+            saved[image + 64] != mask || saved[image + 65] != 0)
+        {
+            return false;
+        }
+        for (int component = 0; component < 4; component++)
+        {
+            int bit = component == 0 ? 2 : component + 4;
+            ulong offset = saved[24 + component];
+            if ((mask & (1UL << bit)) == 0)
+            {
+                if (offset != 0)
+                {
+                    return false;
+                }
+                continue;
+            }
+            int words = component switch { 0 => 32, 1 => 8, 2 => 64, _ => 128 };
+            if (offset < 576 || (offset & 7) != 0 || offset > size || (ulong)(words * 8) > size - offset)
+            {
+                return false;
+            }
+            for (int word = 0; word < words; word++)
+            {
+                if (saved[image + (int)(offset / 8) + word] != 0x4758335853000000UL + (ulong)component)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Idempotent BSP-only installation. The old kernel selectors and
     // IDT remain in force. The native storage is permanent; do not allocate
     // or log while the IRQ-safe lock is held.
     internal static unsafe string SetupUserEntry()
@@ -313,7 +566,12 @@ internal static class X64ProcessRootProbe
         // entering or restored the original CR3 (non-global flush).
         // The native code halts rather than returning on restore failure.
         Serial.WriteString("[vmroot] Checking mappings and performing native round trip...\n");
-        Span<byte> output = stackalloc byte[15];
+        bool print = syscall && (expectedArgc == 1 || expectedCode == ArgsCodeWord);
+        bool exit = syscall && expectedCode == ExitCodeWord;
+        bool fault = syscall && expectedCode == FaultCodeWord;
+        bool script = syscall && expectedCode == ScriptCodeWord;
+        bool instructionBudget = syscall && expectedCode == BudgetCodeWord;
+        Span<byte> output = stackalloc byte[script ? 515 : exit || fault || instructionBudget ? 1 : print ? 512 : 15];
         string? refusal = DeviceMapper.ProbePrivateRoot(table, template, bootId, probeAddress,
             stackAddress, expectedCode, expectedArgc, execute, syscall ? output : Span<byte>.Empty);
         if (!lifetime.TryConfirmExit(0, ticket))
@@ -332,6 +590,110 @@ internal static class X64ProcessRootProbe
             return "FAIL " + label + ": CR3 probe refused: " + refusal + ".";
         }
 
+        string? retirementFailure = CompleteRetirement(lifetime, generation, bootId, retire);
+        if (retirementFailure is not null)
+        {
+            return "FAIL " + label + ": " + retirementFailure;
+        }
+        if (instructionBudget)
+        {
+            byte steps = output[0];
+            if (steps == 0)
+            {
+                return "FAIL vmbudget: missing captured step count; frames reclaimed.";
+            }
+            Serial.WriteString("[vmbudget] Hardware instruction budget exhausted after " + steps + " steps.\n");
+            return "PASS vmbudget: boot state restored and frames reclaimed.\n" + steps;
+        }
+        if (script)
+        {
+            int length = output[1] | (output[2] << 8);
+            if (length > 512)
+            {
+                return "FAIL vmscript: invalid capture length; frames reclaimed.";
+            }
+            Span<char> chars = stackalloc char[length];
+            for (int i = 0; i < length; i++)
+            {
+                byte b = output[i + 3];
+                if (b != 10 && (b < 32 || b > 126))
+                {
+                    return "FAIL vmscript: invalid captured output; frames reclaimed.";
+                }
+                chars[i] = (char)b;
+            }
+            string text = new string(chars);
+            Serial.WriteString("[vmscript] Actual exit code: " + output[0] + "\n");
+            return "PASS vmscript: boot state restored and frames reclaimed.\n" + output[0] + "\n" + text;
+        }
+        if (fault)
+        {
+            byte vector = output[0];
+            if (vector != 6 && vector != 13 && vector != 14)
+            {
+                return "FAIL vmfault: unexpected captured vector; frames reclaimed.";
+            }
+            Serial.WriteString("[vmfault] Contained hardware user exception vector " + vector + "\n");
+            return "PASS vmfault: boot state restored and frames reclaimed.\n" + vector;
+        }
+        if (exit)
+        {
+            string code = output[0].ToString();
+            Serial.WriteString("[vmexit] Captured native exit status: " + code + "\n");
+            return "PASS vmexit: boot state restored and frames reclaimed.\n" + code;
+        }
+        if (print)
+        {
+            int length = output.IndexOf((byte)0);
+            if (length < 0)
+            {
+                length = output.Length;
+            }
+            if (length == 0)
+            {
+                return "FAIL " + label + ": empty captured output; frames reclaimed.";
+            }
+            Span<char> printChars = stackalloc char[length];
+            for (int i = 0; i < length; i++)
+            {
+                printChars[i] = (char)output[i];
+            }
+            string capturedPrint = new string(printChars);
+            Serial.WriteString("[" + label + "] Captured actual user write: ");
+            Serial.WriteString(capturedPrint);
+            Serial.WriteString("\n[" + label + "] PASS: boot state restored and frames reclaimed.\n");
+            return "PASS " + label + ": boot state restored and frames reclaimed.\n" + capturedPrint;
+        }
+        if (syscall)
+        {
+            Span<char> chars = stackalloc char[15];
+            for (int i = 0; i < output.Length; i++)
+            {
+                chars[i] = (char)output[i];
+            }
+            string captured = new string(chars);
+            Serial.WriteString("[vmsyscall] Captured actual user write: ");
+            Serial.WriteString(captured);
+            if (captured != "Hello, Cosmos!\n")
+            {
+                Serial.WriteString("[vmsyscall] FAIL: captured split-write bytes differed.\n");
+                return "FAIL vmsyscall: captured split-write bytes differed; frames reclaimed.";
+            }
+            Serial.WriteString("[vmsyscall] PASS: RX write=7, read=2+6, EOF=0, cross-page RW stack write=8, EBADF=-9, EFAULT=-14, empty=0, ENOSPC=-28, ENOSYS=-38, exit(0); MSRs restored and frames reclaimed.\n");
+            return captured + "PASS vmsyscall: RX=7; read=2+6; EOF=0; stack-cross-page=8; badfd=-9; badptr=-14; empty=0; full=-28; unknown=-38; exit=0; boot state restored and frames reclaimed.";
+        }
+        if (execute)
+        {
+            Serial.WriteString("[vmring3] PASS: CPL3 frame and result 42 verified; boot state restored and private frames reclaimed.\n");
+            return "PASS vmring3: ELF executed at CPL3; argc + 40 = 42; TSS/INT return, boot CR3 and IDTR restored, IPI acknowledged and frames reclaimed.";
+        }
+        return stackAddress == 0 ? "PASS vmroot: private CR3 entered, boot CR3 restored, LAPIC IPI acknowledged, private frames reclaimed." :
+            "PASS vmelf: ELF entry bytes and initial argc verified through private CR3; boot CR3 restored, LAPIC IPI acknowledged, private frames reclaimed.";
+    }
+
+    private static string? CompleteRetirement(AddressSpaceLifetime lifetime, ulong generation, byte bootId,
+        Func<bool> retire)
+    {
         Serial.WriteString("[vmroot] Native root round trip verified; requesting LAPIC retirement IPI.\n");
         bool delivered = false;
         if (lifetime.TryGetInvalidationRequest(0, generation, out var request))
@@ -372,33 +734,14 @@ internal static class X64ProcessRootProbe
             // Do not report an IPI pass based on this fallback.
             lifetime.TryAcknowledgeInvalidation(0, generation);
             Serial.WriteString("[vmroot] LAPIC retirement IPI was not acknowledged.\n");
-            return "FAIL " + label + ": CR3 restored, but LAPIC retirement IPI was not acknowledged.";
+            return "CR3 restored, but LAPIC retirement IPI was not acknowledged.";
         }
         if (!retire())
         {
-            return "FAIL " + label + ": retirement gate did not permit reclamation.";
+            return "retirement gate did not permit reclamation.";
         }
         Serial.WriteString("[vmroot] PASS: IPI acknowledged and private frames reclaimed.\n");
-        if (syscall)
-        {
-            Span<char> chars = stackalloc char[15];
-            for (int i = 0; i < output.Length; i++)
-            {
-                chars[i] = (char)output[i];
-            }
-            string captured = new string(chars);
-            Serial.WriteString("[vmsyscall] Captured actual user write: ");
-            Serial.WriteString(captured);
-            Serial.WriteString("[vmsyscall] PASS: write returned 15, unsupported syscall returned -38, exit(0), MSRs restored and frames reclaimed.\n");
-            return captured + "PASS vmsyscall: write=15; unknown=-38; exit=0; boot state restored and frames reclaimed.";
-        }
-        if (execute)
-        {
-            Serial.WriteString("[vmring3] PASS: CPL3 frame and result 42 verified; boot state restored and private frames reclaimed.\n");
-            return "PASS vmring3: ELF executed at CPL3; argc + 40 = 42; TSS/INT return, boot CR3 and IDTR restored, IPI acknowledged and frames reclaimed.";
-        }
-        return stackAddress == 0 ? "PASS vmroot: private CR3 entered, boot CR3 restored, LAPIC IPI acknowledged, private frames reclaimed." :
-            "PASS vmelf: ELF entry bytes and initial argc verified through private CR3; boot CR3 restored, LAPIC IPI acknowledged, private frames reclaimed.";
+        return null;
     }
 
     private static bool EnsureHandler()

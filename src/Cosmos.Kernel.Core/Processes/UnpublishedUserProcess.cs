@@ -64,6 +64,11 @@ internal sealed class UnpublishedUserProcess : IDisposable
     internal bool TryProtect(ulong address, ulong bytes, UserPagePermissions permissions) =>
         Preparing && _memory.TryProtect(address, bytes, permissions);
 
+    internal bool TryCopyFromInactiveUser(ulong address, Span<byte> destination) =>
+        _memory.TryCopyFromInactiveUser(address, destination);
+    internal bool TryCopyToInactiveUser(ulong address, ReadOnlySpan<byte> source) =>
+        _memory.TryCopyToInactiveUser(address, source);
+
     internal bool TryReserveGuard(ulong address, ulong bytes)
     {
         if (!Preparing || _guard.HasValue || bytes != PageSize ||
@@ -113,7 +118,7 @@ internal sealed class UnpublishedUserProcess : IDisposable
     // No physical handles leave Core. Only the sealed x64 owner with a
     // mapped RX entry and RW initial stack in one PML4 slot is eligible.
     internal bool TryGetX64DiagnosticContext(out X64InactiveProcessPageTable? table,
-        out UserProcessContext context)
+        out UserProcessContext context, bool requireTwoStackPages = false)
     {
         table = null;
         context = default;
@@ -125,6 +130,24 @@ internal sealed class UnpublishedUserProcess : IDisposable
             codeTable is null || !ReferenceEquals(codeTable, stackTable))
         {
             return false;
+        }
+        if (requireTwoStackPages)
+        {
+            // The native syscall copy uses [stackPage-PageSize, stackPage+PageSize).
+            // Only the exact guarded two-page layout is admitted. Validate both
+            // physical leaves against our owned frames and finalized RW/NX policy.
+            ulong stackPage = staged.StackPointer & ~(PageSize - 1);
+            if (stackPage < 3 * PageSize ||
+                _guard is not ulong guard || guard != stackPage - 2 * PageSize ||
+                (guard >> 39) != (stackPage >> 39) ||
+                !_memory.TryQuery(guard, out var guardInfo) ||
+                guardInfo.Region.Kind != VirtualRegionKind.Guard || guardInfo.IsCommitted ||
+                codeTable.TryGetLeafEntry(guard, out _) ||
+                !_memory.TryGetX64DiagnosticWord(stackPage - PageSize, Writable, out var lowerTable) ||
+                !ReferenceEquals(codeTable, lowerTable))
+            {
+                return false;
+            }
         }
         table = codeTable;
         context = staged;

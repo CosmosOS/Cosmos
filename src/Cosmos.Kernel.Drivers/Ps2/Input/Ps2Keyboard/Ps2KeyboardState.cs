@@ -21,29 +21,6 @@ internal sealed class Ps2KeyboardState : IKeyboard
 {
     // --- Constants ---
 
-    /// <summary>The byte the keyboard sends before an extended key's own code.</summary>
-    private const byte ExtendedPrefix = 0xE0;
-
-    /// <summary>The make code of the left Alt, and of the right Alt after the prefix.</summary>
-    private const byte AltScanCode = 0x38;
-
-    /// <summary>
-    /// The code the ring's layouts expect for the right Alt, the value
-    /// <c>KeyboardLayout.RightAltScanCode</c> keeps and the USB and virtio key
-    /// maps carry as the same private constant; no seam member exists for
-    /// it. On the wire it is the extended form of the left Alt (E0 38),
-    /// which every keyboard driver folds to this value, one set 1 assigns to
-    /// no key.
-    /// </summary>
-    private const byte RightAltScanCode = 0x60;
-
-
-    /// <summary>The code the keyboard layouts expect for Numpad Divide, folded from the extended PS/2 code.</summary>
-    private const byte NumDivideScanCode = 0x61;
-
-    /// <summary>Bit 7 of a set 1 code: the key was released.</summary>
-    private const byte ReleaseBit = 0x80;
-
     /// <summary>Device command: set the indicators; the byte follows.</summary>
     private const byte SetIndicators = 0xED;
 
@@ -53,7 +30,7 @@ internal sealed class Ps2KeyboardState : IKeyboard
     // --- Private fields ---
 
     private readonly Ps2Access _access;
-    private bool _extendedPending;
+    private Ps2Set1Decoder _decoder;
     private volatile int _bytesReceived;
     private volatile int _keyEvents;
     private volatile int _ledWrites;
@@ -136,40 +113,12 @@ internal sealed class Ps2KeyboardState : IKeyboard
         }
     }
 
-    /// <summary>
-    /// Decodes one set 1 byte: 0x00 and 0xFF are ignored, the 0xE0 prefix is
-    /// remembered for the code that follows, the release bit is folded out,
-    /// extended Alt becomes the right Alt's code and extended Numpad Divide
-    /// becomes its dedicated code; every other extended key keeps its bare
-    /// code, as the layouts list the Windows keys and navigation cluster that way.
-    /// Handler context.
-    /// </summary>
-    /// <param name="value">The byte.</param>
+    /// <summary>Reports a decoded make or break, preserving dedicated navigation keys.</summary>
     private void Decode(byte value)
     {
-        if (value == 0x00 || value == 0xFF)
+        if (!_decoder.TryDecode(value, out byte scanCode, out bool released))
         {
             return;
-        }
-
-        if (value == ExtendedPrefix)
-        {
-            _extendedPending = true;
-            return;
-        }
-
-        bool extended = _extendedPending;
-        _extendedPending = false;
-        bool released = (value & ReleaseBit) != 0;
-        byte scanCode = (byte)(value & ~ReleaseBit);
-        if (extended)
-        {
-            scanCode = scanCode switch
-            {
-                AltScanCode => RightAltScanCode,
-                0x35 => NumDivideScanCode,
-                _ => scanCode
-            };
         }
 
         _keyEvents++;

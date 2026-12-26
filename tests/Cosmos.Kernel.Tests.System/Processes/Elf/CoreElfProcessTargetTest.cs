@@ -802,7 +802,7 @@ public class CoreElfProcessTargetTest
             out var prepared, out var metadata, execute: true, syscall: true), Is.EqualTo(ElfLoadStatus.Success));
         using var process = prepared!;
         Assert.That(metadata.HasValue, Is.True);
-        Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out var context), Is.True);
+        Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out var context, requireTwoStackPages: true), Is.True);
         Frame root = frames.Items[0];
         ulong codeEntry = HardwareLeaf(frames, root, context.EntryPoint);
         ulong stackEntry = HardwareLeaf(frames, root, context.StackPointer);
@@ -810,16 +810,129 @@ public class CoreElfProcessTargetTest
         Assert.That(stackEntry & ~PtePhysicalMask, Is.EqualTo((1UL << 63) | 7UL));
         Frame code = frames.ByPhysical(codeEntry & PtePhysicalMask);
         int offset = (int)(context.EntryPoint & 4095);
-        Assert.That(Elf64DiagnosticImage.SyscallProgram.Length, Is.EqualTo(83));
-        Assert.That(code.Data.AsSpan(offset, 83).ToArray(), Is.EqualTo(Elf64DiagnosticImage.SyscallProgram.ToArray()));
+        Assert.That(Elf64DiagnosticImage.SyscallProgram.Length, Is.EqualTo(528));
+        Assert.That(code.Data.AsSpan(offset, 528).ToArray(), Is.EqualTo(Elf64DiagnosticImage.SyscallProgram.ToArray()));
         Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(code.Data.AsSpan(offset, 8)), Is.EqualTo(Elf64DiagnosticImage.SyscallCodeWord));
-        Assert.That(code.Data.AsSpan(offset + 0x44, 15).ToArray(),
+        Assert.That(code.Data.AsSpan(offset + 0x201, 15).ToArray(),
             Is.EqualTo(new byte[] { 72, 101, 108, 108, 111, 44, 32, 67, 111, 115, 109, 111, 115, 33, 10 }));
-        foreach (int instructionOffset in new[] { 0x16, 0x23, 0x32, 0x40 })
+        foreach (int instructionOffset in new[] { 0x16, 0x31, 0x49, 0x5c, 0x78, 0xa0, 0xbe, 0xda, 0xf5, 0x110, 0x120, 0x130, 0x14c, 0x16d, 0x181, 0x195, 0x1ba, 0x1d3, 0x1e0, 0x1ef, 0x1fd })
         {
             Assert.That(code.Data[offset + instructionOffset], Is.EqualTo(0x0f));
             Assert.That(code.Data[offset + instructionOffset + 1], Is.EqualTo(0x05));
         }
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(2)]
+    public void SyscallStackAdmissionRefusesCorruptedLowerStackLeaf(int corruption)
+    {
+        var frames = new Frames();
+        var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, KernelEntries())!;
+        Assert.That(Elf64DiagnosticImage.Prepare(0x400000,
+            policy => PreparedUserProcess.CreateX64Inactive(policy, Elf64DiagnosticImage.TableLimit, frames, template),
+            out var prepared, out var metadata, execute: true, syscall: true), Is.EqualTo(ElfLoadStatus.Success));
+        using var process = prepared!;
+        Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out var context, requireTwoStackPages: true), Is.True);
+        ulong lower = (context.StackPointer & ~4095UL) - 4096;
+        Frame leaf = frames.Items[0];
+        for (int shift = 39; shift >= 21; shift -= 9)
+        {
+            int index = (int)((lower >> shift) & 511);
+            ulong branch = BinaryPrimitives.ReadUInt64LittleEndian(leaf.Data.AsSpan(index * 8, 8));
+            leaf = frames.ByPhysical(branch & PtePhysicalMask);
+        }
+        int offset = (int)((lower >> 12) & 511) * 8;
+        ulong original = BinaryPrimitives.ReadUInt64LittleEndian(leaf.Data.AsSpan(offset, 8));
+        ulong replacement = corruption switch
+        {
+            0 => 0UL,
+            1 => original & ~4UL,
+            _ => HardwareLeaf(frames, frames.Items[0], context.StackPointer)
+        };
+        try
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(leaf.Data.AsSpan(offset, 8), replacement);
+            Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out _, requireTwoStackPages: true), Is.False);
+        }
+        finally
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(leaf.Data.AsSpan(offset, 8), original);
+        }
+        Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out _, requireTwoStackPages: true), Is.True);
+    }
+
+    [Test]
+    public void ApprovedDiskSnapshotUsesActualFramesAndRetires()
+    {
+        const ulong address = 0x400000;
+        Assert.That(Elf64DiagnosticImage.TryCreate(address, out byte[] snapshot, out _, out _,
+            execute: true, syscall: true), Is.True);
+        var frames = new Frames();
+        Assert.That(Elf64DiagnosticImage.PrepareApprovedSyscallSnapshot(address, snapshot,
+            policy => PreparedUserProcess.CreateX64Inactive(policy, Elf64DiagnosticImage.TableLimit, frames),
+            out var process, out var metadata), Is.EqualTo(ElfLoadStatus.Success));
+        using var prepared = process!;
+        Assert.That(metadata.HasValue, Is.True);
+        var layout = metadata!.Value;
+        Assert.That(prepared.IsSealed, Is.True);
+        Assert.That(prepared.ResidentBytes, Is.EqualTo(Elf64DiagnosticImage.ResidentLimit));
+        byte[] bytes = new byte[Elf64DiagnosticImage.SyscallProgram.Length];
+        Assert.That(prepared.TryCopyFromInactiveUser(layout.EntryPoint, bytes), Is.True);
+        Assert.That(bytes, Is.EqualTo(Elf64DiagnosticImage.SyscallProgram.ToArray()));
+        Assert.That(prepared.CoreOwner.TryGetX64DiagnosticContext(out _, out _, requireTwoStackPages: true), Is.True);
+        prepared.Dispose();
+        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+    }
+
+    [TestCase(0)]
+    [TestCase(24)]
+    [TestCase(80)]
+    [TestCase(0x100)]
+    [TestCase(0x100 + 527)]
+    [TestCase(0x3ff)]
+    [TestCase(-1)]
+    [TestCase(-2)]
+    public void ChangedDiskSnapshotNeverAllocatesProcessFrames(int offset)
+    {
+        const ulong address = 0x400000;
+        Assert.That(Elf64DiagnosticImage.TryCreate(address, out byte[] snapshot, out _, out _,
+            execute: true, syscall: true), Is.True);
+        if (offset == -1)
+        {
+            snapshot = snapshot[..^1];
+        }
+        else if (offset == -2)
+        {
+            Array.Resize(ref snapshot, snapshot.Length + 1);
+        }
+        else
+        {
+            snapshot[offset] ^= 1;
+        }
+        var frames = new Frames();
+        int factoryCalls = 0;
+        Assert.That(Elf64DiagnosticImage.PrepareApprovedSyscallSnapshot(address, snapshot, policy =>
+        {
+            factoryCalls++;
+            return PreparedUserProcess.CreateX64Inactive(policy, Elf64DiagnosticImage.TableLimit, frames);
+        }, out var process, out var metadata), Is.EqualTo(ElfLoadStatus.InvalidExecutable));
+        Assert.That(factoryCalls, Is.Zero);
+        Assert.That(process, Is.Null);
+        Assert.That(metadata, Is.Null);
+        Assert.That(frames.Items, Is.Empty);
+    }
+
+    [Test]
+    public void ApprovedDiskSnapshotForDifferentAddressIsRejected()
+    {
+        Assert.That(Elf64DiagnosticImage.TryCreate(0x400000, out byte[] snapshot, out _, out _,
+            execute: true, syscall: true), Is.True);
+        Assert.That(Elf64DiagnosticImage.PrepareApprovedSyscallSnapshot(0x800000, snapshot,
+            _ => throw new InvalidOperationException("Must not allocate"), out var process, out var metadata),
+            Is.EqualTo(ElfLoadStatus.InvalidExecutable));
+        Assert.That(process, Is.Null);
+        Assert.That(metadata, Is.Null);
     }
 
     [Test]

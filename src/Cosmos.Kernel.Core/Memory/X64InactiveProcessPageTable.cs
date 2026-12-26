@@ -13,6 +13,7 @@ internal sealed class X64InactiveProcessPageTable : IUnpublishedProcessPageTable
     private const ulong Present = 1;
     private const ulong Writable = 2;
     private const ulong User = 4;
+    private const ulong Accessed = 1UL << 5;
     private const ulong NoExecute = 1UL << 63;
     private const ulong AddressMask = 0x000FFFFFFFFFF000UL;
     private const ulong BranchFlags = Present | Writable | User;
@@ -243,7 +244,10 @@ internal sealed class X64InactiveProcessPageTable : IUnpublishedProcessPageTable
             }
             else
             {
-                if ((entry & ~AddressMask) != BranchFlags ||
+                // A hardware walk sets Accessed on every present non-leaf.
+                // Ignore only that bit; all permissions, large-page and
+                // reserved bits still have to match the owned branch.
+                if ((entry & ~(AddressMask | Accessed)) != BranchFlags ||
                     !_tables.TryGetValue(entry & AddressMask, out ProcessPageAccount.Page? child))
                 {
                     return null;

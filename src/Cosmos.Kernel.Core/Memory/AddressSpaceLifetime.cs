@@ -57,6 +57,7 @@ internal sealed class AddressSpaceLifetime
     private ulong _generation;
     private int _active;
     private int _pending;
+    private bool _inactiveAccess;
 
     internal bool IsSealed
     {
@@ -125,7 +126,7 @@ internal sealed class AddressSpaceLifetime
         _lock.Acquire();
         try
         {
-            if (_state != State.Sealed || _cpus is null || (uint)cpu >= (uint)_cpus.Length ||
+            if (_state != State.Sealed || _inactiveAccess || _cpus is null || (uint)cpu >= (uint)_cpus.Length ||
                 _cpus[cpu].Ticket != 0 || _nextTicket == ulong.MaxValue)
             {
                 return false;
@@ -155,6 +156,40 @@ internal sealed class AddressSpaceLifetime
             _cpus[cpu].Ticket = 0;
             _active--;
             return true;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    // Exclusive thread-context access to the sealed inactive root. A copy
+    // must bracket its whole validation and transfer in try/finally; no CPU
+    // may enter and reclamation cannot start until the copy releases access.
+    internal bool TryBeginInactiveAccess()
+    {
+        _lock.Acquire();
+        try
+        {
+            if (_state != State.Sealed || _active != 0 || _inactiveAccess)
+            {
+                return false;
+            }
+            _inactiveAccess = true;
+            return true;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    internal void EndInactiveAccess()
+    {
+        _lock.Acquire();
+        try
+        {
+            _inactiveAccess = false;
         }
         finally
         {
@@ -313,7 +348,7 @@ internal sealed class AddressSpaceLifetime
         _lock.Acquire();
         try
         {
-            if (_state != State.Retiring || _active != 0 || _pending != 0)
+            if (_state != State.Retiring || _active != 0 || _pending != 0 || _inactiveAccess)
             {
                 return false;
             }

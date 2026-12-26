@@ -30,6 +30,11 @@ internal static partial class X64CpuNative
     internal static partial uint RunElfUserProbe(ulong kernelRoot, ulong processRoot,
         ulong codeAddress, ulong stackAddress, ulong expectedCode, ulong expectedArgc);
 
+    [LibraryImport("*", EntryPoint = "_native_cpu_resume_elf_budget")]
+    [SuppressGCTransition]
+    internal static unsafe partial uint ResumeElfBudget(ulong kernelRoot, ulong processRoot,
+        ulong codeAddress, ulong stackAddress, ulong expectedCode, ulong expectedArgc, ulong* context);
+
     [LibraryImport("*", EntryPoint = "_native_cpu_copy_syscall_output")]
     [SuppressGCTransition]
     internal static unsafe partial uint CopySyscallOutput(byte* destination, ulong length);

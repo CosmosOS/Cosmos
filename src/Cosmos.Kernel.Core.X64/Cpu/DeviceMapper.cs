@@ -288,7 +288,17 @@ public static unsafe class DeviceMapper
     // the root or its pages.
     internal static string? ProbePrivateRoot(X64InactiveProcessPageTable table,
         X64KernelRootTemplate template, byte bootApicId, ulong probeAddress,
-        ulong stackAddress = 0, ulong expectedCode = 0, ulong expectedArgc = 0, bool execute = false, Span<byte> syscallOutput = default)
+        ulong stackAddress = 0, ulong expectedCode = 0, ulong expectedArgc = 0,
+        bool execute = false, Span<byte> syscallOutput = default) =>
+        ProbePrivateRoot(table, template, bootApicId, probeAddress, stackAddress,
+            expectedCode, expectedArgc, execute, syscallOutput, null);
+
+    // Only the persistent native execution path needs an unsafe context.
+    // Preserve the original pointer-free overload for all existing callers.
+    internal static string? ProbePrivateRoot(X64InactiveProcessPageTable table,
+        X64KernelRootTemplate template, byte bootApicId, ulong probeAddress,
+        ulong stackAddress, ulong expectedCode, ulong expectedArgc, bool execute,
+        Span<byte> syscallOutput, ulong* budgetContext)
     {
         if (Limine.HHDM.Response == null || !LocalApic.IsInitialized)
         {
@@ -340,12 +350,30 @@ public static unsafe class DeviceMapper
             {
                 return "private PML4 validation failed";
             }
+            if (expectedCode == 0x0000002504FF4864UL)
+            {
+                ulong tls = (probeAddress & ~0xfffUL) + 4096;
+                const ulong tlsFlags = (1UL << 63) | 7UL; // NX, user, writable, present
+                if (budgetContext == null || !execute ||
+                    !table.TryGetLeafEntry(tls, out ulong tlsLeaf) ||
+                    (tlsLeaf & tlsFlags) != tlsFlags || (tlsLeaf & AddrMask) == 0 ||
+                    !table.TryGetLeafEntry(probeAddress & ~0xfffUL, out ulong codeLeaf) ||
+                    (tlsLeaf & AddrMask) == (codeLeaf & AddrMask) ||
+                    !table.TryGetLeafEntry(stackAddress & ~0xfffUL, out ulong stackLeaf) ||
+                    (tlsLeaf & AddrMask) == (stackLeaf & AddrMask) ||
+                    !table.TryGetLeafEntry((stackAddress & ~0xfffUL) - 4096, out ulong lowerStackLeaf) ||
+                    (tlsLeaf & AddrMask) == (lowerStackLeaf & AddrMask))
+                {
+                    return "persistent process TLS mapping is not a distinct RW/NX user page";
+                }
+            }
             if (!table.TryBorrowDiagnosticLower(lower, probeAddress & ~0xfffUL, supervisorOnly: execute))
             {
                 return "boot lower PML4 cannot be borrowed safely or probe slot is occupied";
             }
             // Every native return means either no switch or verified restore.
-            uint result = execute ?
+            uint result = budgetContext != null ?
+                X64CpuNative.ResumeElfBudget(root, processRoot, probeAddress, stackAddress, expectedCode, expectedArgc, budgetContext) : execute ?
                 X64CpuNative.RunElfUserProbe(root, processRoot, probeAddress, stackAddress, expectedCode, expectedArgc) :
                 stackAddress == 0 ? X64CpuNative.ProbeProcessRoot(root, processRoot) :
                 X64CpuNative.ProbeElfWords(root, processRoot, probeAddress, stackAddress, expectedCode, expectedArgc);
@@ -379,8 +407,15 @@ public static unsafe class DeviceMapper
                 15 => "Ring 3 exit frame or computed result differed",
                 16 => "user exception contained; boot CPU state restored",
                 17 => "SYSCALL unavailable or kernel selectors incompatible with STAR",
-                18 => "syscall sequence, argument or exit status differed; boot state restored",
+                18 => "syscall return frame, fixture result or exit status differed; boot state restored",
                 19 => "syscall output capture missing after return",
+                20 => "debug stepping refused: hardware breakpoints active",
+                21 => "persistent FP/SSE context refused: FPU disabled or buffer not aligned",
+                22 => "persistent XSAVE context refused: unsupported CPU feature policy, enabled state, image size or changed configuration",
+                23 => "persistent TLS admission refused: missing or invalid supervisor context",
+                24 => "persistent TLS entry refused: full immutable instruction sequence differed; boot state restored",
+                25 => "persistent TLS entry refused: initial or saved TLS memory state differed; boot state restored",
+                26 => "persistent TLS capture refused: FS/GS bases or hardware counters differed; boot state restored",
                 _ => "native check: unexpected status"
             };
         }

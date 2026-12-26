@@ -1,0 +1,3 @@
+write Hello from an independent native command!
+stderr Second console write from the same process.
+exit 7

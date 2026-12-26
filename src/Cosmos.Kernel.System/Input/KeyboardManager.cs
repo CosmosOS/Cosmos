@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 // Ported from Cosmos.System2/Keyboard/KeyboardManager.cs
 
+using Cosmos.Kernel.System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Cosmos.Kernel.Core;
 using Cosmos.Kernel.Core.CPU;
@@ -216,6 +217,10 @@ public static class KeyboardManager
     /// </summary>
     private static void Enqueue(KeyEvent keyEvent)
     {
+        if (ForegroundCommandCancellation.TryConsume(keyEvent))
+        {
+            return;
+        }
         if (KeyRouter is { } router)
         {
             router(keyEvent);

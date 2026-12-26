@@ -43,6 +43,30 @@ public class Elf64ProcessLoaderTest
         return image;
     }
 
+    [Test]
+    public void ApprovedDiskImageIsClosedAndIndependentOfBackingBytesBeforePreparation()
+    {
+        Assert.That(Elf64DiagnosticImage.TryCreate(ImageBase, out byte[] bytes, out _, out _,
+            execute: true, syscall: true), Is.True);
+        var handle = new TestFile(bytes) { MaxChunk = 23 };
+        Assert.That(ElfExecutableFile.Read("/hello.elf", 4096, _ => handle, out byte[]? snapshot),
+            Is.EqualTo(ElfLoadStatus.Success));
+        Assert.That(handle.DisposeCount, Is.EqualTo(1));
+        Assert.That(snapshot, Is.Not.Null);
+        bytes[0x100] ^= 1;
+        int calls = 0;
+        Assert.That(Elf64DiagnosticImage.PrepareApprovedSyscallSnapshot(ImageBase, snapshot!, _ =>
+        {
+            Assert.That(handle.DisposeCount, Is.EqualTo(1));
+            calls++;
+            return null; // Deliberately refuse allocation after successful admission.
+        }, out var process, out var metadata), Is.EqualTo(ElfLoadStatus.MappingFailed));
+        Assert.That(calls, Is.EqualTo(1));
+        Assert.That(process, Is.Null);
+        Assert.That(metadata, Is.Null);
+        Assert.That(snapshot![0x100], Is.Not.EqualTo(bytes[0x100]));
+    }
+
     [TestCase((ushort)62)]
     [TestCase((ushort)183)]
     public void PathToPreparedProcessUsesOneTransaction(ushort machine)

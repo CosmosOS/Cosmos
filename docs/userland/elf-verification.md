@@ -85,6 +85,10 @@ Development archives were checked for patch application against reconstructed ba
 | 0.0.43 | First controlled ELF CPL3 execution and validated hardware return (42) |
 | 0.0.44 | Real SYSCALL, bounded write, ENOSYS and exit, with state restoration |
 | 0.0.45 | Documentation-only milestone checkpoint |
+| 0.0.46–50 | Inactive user copies, strict syscall fixture admission, two-page stack and bounded read/write; 0.0.50 confirmed on Windows/QEMU by Dave |
+| 0.0.51 | Disk-backed approved executable and general inactive ELF file preparation; Windows/QEMU binary built, guest test blocked by absent hard drive |
+| 0.0.52 | Persistent separate FAT32 command disk, boot auto-mount, offline host deployment; Windows build passed, guest blocked by stale host Python launcher |
+| 0.0.53 | Windows PowerShell/.NET disk provisioning without Python; guest validation pending |
 
 These are local development package identifiers, not upstream Cosmos releases.
 
@@ -94,8 +98,8 @@ These are local development package identifiers, not upstream Cosmos releases.
 |---|---|
 | Platform-agnostic paging API | Internal preparation/ownership foundation implemented; production active mappings and ARM64 backend outstanding |
 | Native threads | Initial entry/stack context and controlled native transition; no general thread scheduler/preemption |
-| ELF loader | Static bounded parser, loader, stack, private memory and x64 execution verified with fixed in-memory probe; arbitrary filesystem launch outstanding |
-| Syscalls | Live x64 proof for write/ENOSYS/exit; general dispatch, user copy and FD semantics outstanding |
+| ELF loader | Static bounded parser, loader, stack, private memory and x64 execution verified with fixed in-memory probe; approved VFS path introduced in 0.0.51; arbitrary executable launch outstanding |
+| Syscalls | Live x64 proof for bounded read/write/ENOSYS/exit; general dispatch, user copy and FD semantics outstanding |
 | Independent shell/apps | Not implemented; depends on general process execution, console and filesystem services |
 
 The appropriate upstream review is a draft userland foundation PR, not closure of the entire feature issue.

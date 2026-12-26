@@ -73,8 +73,42 @@ internal static class MemoryCommands
             {
                 Name = "vmsyscall",
                 Usage = "vmsyscall",
-                Description = "Run ELF SYSCALL write, unknown syscall and exit probe",
+                Description = "Run ELF SYSCALL read, write, unknown syscall and exit probe",
                 Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64SyscallProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmelfinstall",
+                Usage = "vmelfinstall <path>",
+                Description = "Write a new approved diagnostic ELF to a mounted filesystem",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.InstallX64SyscallProbeFile(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmelfload",
+                Usage = "vmelfload <path>",
+                Description = "Prepare and retire a static x64 ELF from disk without executing it",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.PrepareX64ElfFile(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmsyscallfile",
+                Usage = "vmsyscallfile <path>",
+                Description = "Run the approved disk-backed syscall diagnostic (requires vmring3setup)",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64SyscallFileProbe(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmuaccess",
+                Usage = "vmuaccess",
+                Description = "Verify bounded user memory copies on an inactive ELF",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserCopyProbe()),
             },
             new ShellCommand
             {

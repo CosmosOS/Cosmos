@@ -115,6 +115,11 @@ internal sealed class PreparedUserProcess : IDisposable
         return _owner.TryProtect(address, bytes, mapped);
     }
 
+    internal bool TryCopyFromInactiveUser(ulong address, Span<byte> destination) =>
+        _owner.TryCopyFromInactiveUser(address, destination);
+    internal bool TryCopyToInactiveUser(ulong address, ReadOnlySpan<byte> source) =>
+        _owner.TryCopyToInactiveUser(address, source);
+
     internal bool TryReserveGuard(ulong address, ulong bytes) => _owner.TryReserveGuard(address, bytes);
     internal bool TryStageContext(ProcessMachine machine, ulong entry, ulong stackPointer) =>
         (machine is ProcessMachine.X64 or ProcessMachine.Arm64) &&

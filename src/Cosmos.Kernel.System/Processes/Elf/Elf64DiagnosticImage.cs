@@ -1,6 +1,5 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using System.Buffers.Binary;
 using Cosmos.Kernel.HAL.Processes;
 
 namespace Cosmos.Kernel.System.Processes.Elf;
@@ -10,78 +9,172 @@ namespace Cosmos.Kernel.System.Processes.Elf;
 // The separate opt-in execution variant has a fixed, bounded user program.
 internal static class Elf64DiagnosticImage
 {
-    internal const ulong CodeWord = 0x900B0F0000002AB8; // mov eax,42; ud2; nop
-    // mov eax,[rsp]; add eax,40; int 0xf2. The following UD2 is never
-    // expected to execute, but prevents fallthrough if a gate returns.
-    internal const ulong UserCodeWord = 0xF2CD28C08324048B;
-    internal const ulong SyscallCodeWord = 0x0001BF00000001B8;
-    // x64 Linux register/number convention: write(1,message,15), verify
-    // return 15; unknown syscall, verify -ENOSYS; exit(0) or exit(1).
-    internal static ReadOnlySpan<byte> SyscallProgram =>
-    [
-        0xb8, 0x01, 0x00, 0x00, 0x00, 0xbf, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8d,
-        0x35, 0x33, 0x00, 0x00, 0x00, 0xba, 0x0f, 0x00, 0x00, 0x00, 0x0f, 0x05,
-        0x48, 0x83, 0xf8, 0x0f, 0x75, 0x18, 0xb8, 0xff, 0xff, 0xff, 0x7f, 0x0f,
-        0x05, 0x48, 0x83, 0xf8, 0xda, 0x75, 0x0b, 0x31, 0xff, 0xb8, 0x3c, 0x00,
-        0x00, 0x00, 0x0f, 0x05, 0x0f, 0x0b, 0xbf, 0x01, 0x00, 0x00, 0x00, 0xb8,
-        0x3c, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x0f, 0x0b, 0x48, 0x65, 0x6c, 0x6c,
-        0x6f, 0x2c, 0x20, 0x43, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x21, 0x0a,
-    ];
+    internal const ulong CodeWord = Gen3StaticElfImage.CodeWord;
+    internal const ulong UserCodeWord = Gen3StaticElfImage.UserCodeWord;
+    internal const ulong SyscallCodeWord = Gen3StaticElfImage.SyscallCodeWord;
+    internal static ReadOnlySpan<byte> SyscallProgram => Gen3StaticElfImage.SyscallProgram;
     internal const ulong ArgumentCount = 2;
     internal const int StackBytes = 8192;
     internal const ulong ResidentLimit = 3 * 4096;
     internal const ulong TableLimit = 8;
-    private const ulong UserLimit = 0x0000800000000000;
-    private const ulong StackOffset = 0x200000;
-    private const int EntryOffset = 0x100;
 
     internal static bool TryCreate(ulong imageBase, out byte[] image,
         out ElfLoadPolicy policy, out ulong stackTop, bool execute = false, bool syscall = false)
     {
-        image = [];
         policy = default;
         stackTop = 0;
-        if ((syscall && !execute) || imageBase < 4096 || imageBase > UserLimit - StackOffset - 4096 ||
-            (imageBase & 4095) != 0 ||
-            (imageBase >> 39) != ((imageBase + StackOffset) >> 39))
+        if (!Gen3StaticElfImage.TryCreateDiagnostic(imageBase, out image, execute, syscall))
         {
             return false;
         }
-        stackTop = imageBase + StackOffset;
+
+        stackTop = imageBase + Gen3StaticElfImage.StackOffset;
         policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
-        image = new byte[0x200];
-        image[0] = 0x7f;
-        image[1] = (byte)'E';
-        image[2] = (byte)'L';
-        image[3] = (byte)'F';
-        image[4] = 2;
-        image[5] = 1;
-        image[6] = 1;
-        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(16), 2);
-        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(18), (ushort)ElfMachine.X64);
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(20), 1);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(24), imageBase + EntryOffset);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(32), 64);
-        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(52), 64);
-        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(54), 56);
-        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(56), 1);
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(64), 1);
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(68), 5);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(80), imageBase);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(96), (ulong)image.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(104), 0x800);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(112), 4096);
-        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(EntryOffset), execute ? UserCodeWord : CodeWord);
-        if (syscall)
-        {
-            SyscallProgram.CopyTo(image.AsSpan(EntryOffset));
-        }
-        else if (execute)
-        {
-            image[EntryOffset + 8] = 0x0f;
-            image[EntryOffset + 9] = 0x0b;
-        }
         return true;
+    }
+
+    // Disk admission follows Cosmospolitan's approved-image snapshot approach.
+    // Compare the entire immutable file before allocating any process frames.
+    // The same snapshot (not a regenerated or reopened image) is then mapped.
+    internal static ElfLoadStatus PrepareApprovedSyscallSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata)
+    {
+        process = null;
+        metadata = null;
+        if (!TryCreate(imageBase, out byte[] approved, out ElfLoadPolicy policy, out ulong stackTop,
+            execute: true, syscall: true))
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        if (!snapshot.SequenceEqual(approved))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            ["vmsyscall", "diagnostic"], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PreparePrintSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata, out string message)
+    {
+        process = null;
+        metadata = null;
+        if (!Gen3StaticElfImage.TryGetPrintMessage(imageBase, snapshot, out message))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            ["print"], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PrepareScriptSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        string path, Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata)
+    {
+        process = null;
+        metadata = null;
+        if (!Gen3StaticElfImage.IsScriptImage(imageBase, snapshot))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        if (path.Length > 256)
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            [path], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PrepareFaultSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        string path, ReadOnlySpan<string> arguments, Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata)
+    {
+        process = null;
+        metadata = null;
+        if (!Gen3StaticElfImage.IsFaultImage(imageBase, snapshot))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        if (path.Length > 256 || !Gen3StaticElfImage.TryGetExpectedFaultVector(arguments, out _))
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            [path, arguments[0]], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PrepareBudgetSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        string path, ReadOnlySpan<string> arguments, Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata)
+    {
+        process = null;
+        metadata = null;
+        bool loop = Gen3StaticElfImage.IsLoopImage(imageBase, snapshot);
+        if (!loop && !Gen3StaticElfImage.IsBudgetImage(imageBase, snapshot))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        if (path.Length > 256 || !Gen3StaticElfImage.TryGetInstructionBudget(arguments, out _))
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        ulong residentLimit = ResidentLimit + (loop ? 4096UL : 0UL);
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, residentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, residentLimit, stackTop, StackBytes,
+            [path, arguments[0]], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PrepareExitSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        string path, ReadOnlySpan<string> arguments, Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata)
+    {
+        process = null;
+        metadata = null;
+        if (!Gen3StaticElfImage.IsExitImage(imageBase, snapshot))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        if (path.Length > 256 || !Gen3StaticElfImage.TryGetExpectedExitCode(arguments, out _))
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            [path, arguments[0]], ["LANG=C"], new byte[16], factory, out process, out metadata);
+    }
+
+    internal static ElfLoadStatus PrepareArgsSnapshot(ulong imageBase, ReadOnlySpan<byte> snapshot,
+        string path, ReadOnlySpan<string> arguments, Func<ProcessPreparationPolicy, PreparedUserProcess?> factory,
+        out PreparedUserProcess? process, out Elf64PreparedProcess? metadata, out string message)
+    {
+        process = null;
+        metadata = null;
+        message = string.Empty;
+        if (!Gen3StaticElfImage.IsArgsImage(imageBase, snapshot))
+        {
+            return ElfLoadStatus.InvalidExecutable;
+        }
+        if (path.Length > 256 || !Gen3StaticElfImage.TryGetExpectedArguments(arguments, out message))
+        {
+            return ElfLoadStatus.InvalidPolicy;
+        }
+        string[] argv = new string[arguments.Length + 1];
+        argv[0] = path;
+        arguments.CopyTo(argv.AsSpan(1));
+        ulong stackTop = imageBase + Gen3StaticElfImage.StackOffset;
+        var policy = new ElfLoadPolicy(ElfMachine.X64, imageBase, stackTop + 4096, 4096, ResidentLimit);
+        return Elf64ProcessLoader.PrepareSnapshot(snapshot, policy, ResidentLimit, stackTop, StackBytes,
+            argv, ["LANG=C"], new byte[16], factory, out process, out metadata);
     }
 
     // Use the production ELF preparation transaction. The caller owns the

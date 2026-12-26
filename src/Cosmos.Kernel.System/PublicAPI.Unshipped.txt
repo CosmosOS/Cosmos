@@ -119,6 +119,19 @@ Cosmos.Kernel.System.Diagnostics.DriverInfo
 Cosmos.Kernel.System.Diagnostics.DriverInfo.DriverInfo() -> void
 Cosmos.Kernel.System.Diagnostics.DriverInfo.Name.get -> string!
 Cosmos.Kernel.System.Diagnostics.DriverInfo.Priority.get -> int
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.Diagnostic.get -> string!
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.ExitCode.get -> int?
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.FaultVector.get -> int?
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.InstructionSteps.get -> int?
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.Output.get -> string!
+Cosmos.Kernel.System.Diagnostics.ExternalCommandResult.Termination.get -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination.Cancelled = 4 -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination.Exited = 1 -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination.Failed = 0 -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination.Faulted = 2 -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
+Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination.InstructionBudgetExhausted = 3 -> Cosmos.Kernel.System.Diagnostics.ExternalCommandTermination
 Cosmos.Kernel.System.Diagnostics.KernelThreadInfo
 Cosmos.Kernel.System.Diagnostics.KernelThreadInfo.CpuId.get -> uint
 Cosmos.Kernel.System.Diagnostics.KernelThreadInfo.HasPriority.get -> bool
@@ -937,6 +950,7 @@ static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetBack
 static Cosmos.Kernel.System.ConsoleExtensions.extension(System.Console!).SetForegroundColor(System.Drawing.Color color) -> void
 static Cosmos.Kernel.System.ConsoleExtensions.GetBackgroundColor() -> System.Drawing.Color
 static Cosmos.Kernel.System.ConsoleExtensions.GetForegroundColor() -> System.Drawing.Color
+static Cosmos.Kernel.System.ConsoleExtensions.ReadCommandLine() -> string?
 static Cosmos.Kernel.System.ConsoleExtensions.SetBackgroundColor(System.Drawing.Color color) -> void
 static Cosmos.Kernel.System.ConsoleExtensions.SetForegroundColor(System.Drawing.Color color) -> void
 static Cosmos.Kernel.System.Diagnostics.DriverDiagnostics.DeviceCount.get -> int
@@ -968,9 +982,17 @@ static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.RamSizeBytes.get -> ul
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalCollections.get -> int
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalObjectsFreed.get -> int
 static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.TotalPages.get -> ulong
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.ExecuteX64ExternalCommand(string! path, string![]! arguments) -> Cosmos.Kernel.System.Diagnostics.ExternalCommandResult!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.InstallX64SyscallProbeFile(string! path) -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.PrepareX64ElfFile(string! path) -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64ElfProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64ExternalCommand(string! path) -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64ExternalCommand(string! path, string![]! arguments) -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64ExternalCommand(string! path, string![]! arguments, out int exitCode) -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64RootProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64SyscallFileProbe(string! path) -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64SyscallProbe() -> string!
+static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64UserCopyProbe() -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64UserEntryCheck() -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.RunX64UserElfProbe() -> string!
 static Cosmos.Kernel.System.Diagnostics.ProcessAddressSpaceDiagnostics.SetupX64UserEntry() -> string!

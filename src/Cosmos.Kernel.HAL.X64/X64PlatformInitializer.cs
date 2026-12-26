@@ -125,6 +125,7 @@ internal class X64PlatformInitializer : IPlatformInitializer
         ProcessRootDiagnostics.RegisterElf(X64ProcessRootProbe.SelectElfAddress, X64ProcessRootProbe.RunElf);
         ProcessRootDiagnostics.RegisterUserElf(X64ProcessRootProbe.RunUserElf);
         ProcessRootDiagnostics.RegisterSyscallElf(X64ProcessRootProbe.RunSyscallElf);
+        ProcessRootDiagnostics.RegisterPersistentBudget(X64ProcessRootProbe.RunPersistentBudget);
         ProcessRootDiagnostics.RegisterUserEntryCheck(X64ProcessRootProbe.CheckUserEntry);
         ProcessRootDiagnostics.RegisterUserEntrySetup(X64ProcessRootProbe.SetupUserEntry);
 

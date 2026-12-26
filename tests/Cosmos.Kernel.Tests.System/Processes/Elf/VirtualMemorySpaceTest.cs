@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Buffers.Binary;
 using Cosmos.Kernel.Core.Memory;
 using NUnit.Framework;
 
@@ -213,6 +214,76 @@ public class VirtualMemorySpaceTest
     }
 
     [Test]
+    public void PersistentRootCanBeReadmittedAfterHardwareAccessedBits()
+    {
+        const ulong bootRoot = 0x800000;
+        const ulong hhdm = 0xffff800000000000;
+        const ulong address = 0x400000;
+        const ulong mask = 0x000FFFFFFFFFF000UL;
+        const ulong accessed = 1UL << 5;
+        var allocator = new Allocator();
+        var upper = new ulong[256];
+        for (int i = 0; i < upper.Length; i++)
+        {
+            upper[i] = (0x1000000UL + (ulong)i * P) | 3UL;
+        }
+        var template = X64KernelRootTemplate.Create(bootRoot, hhdm, 48, upper)!;
+        X64InactiveProcessPageTable root = X64InactiveProcessPageTable.Create(allocator, 8, template)!;
+        using var space = VirtualMemorySpace.Create(address, address + 2 * P, P, P, allocator, () => root)!;
+        Assert.That(space.TryMap(address, P), Is.True);
+        Assert.That(space.TryProtect(address, P, RX), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.That(space.Lifetime.TryConfigureCpuTracking(1), Is.True);
+        Assert.That(space.Lifetime.TryEnter(0, out ulong first), Is.True);
+        Assert.That(root.TryGetDiagnosticRoot(template, bootRoot, upper, out ulong physical), Is.True);
+        var lower = new ulong[256];
+        lower[1] = 0x900003;
+        Assert.That(root.TryBorrowDiagnosticLower(lower, address, supervisorOnly: true), Is.True);
+
+        // Model exactly the hardware mutation on the three owned non-leaf
+        // entries and the RX leaf during the first real CPU page walk.
+        ulong current = physical;
+        for (int shift = 39; shift >= 12; shift -= 9)
+        {
+            int offset = (int)((address >> shift) & 511) * sizeof(ulong);
+            Span<byte> entry = allocator.Find(current).Data.AsSpan(offset, sizeof(ulong));
+            ulong value = BinaryPrimitives.ReadUInt64LittleEndian(entry);
+            BinaryPrimitives.WriteUInt64LittleEndian(entry, value | accessed);
+            current = value & mask;
+        }
+        root.DetachDiagnosticLower();
+        Assert.That(space.Lifetime.TryConfirmExit(0, first), Is.True);
+
+        Assert.That(space.Lifetime.TryEnter(0, out ulong second), Is.True);
+        Assert.That(second, Is.Not.EqualTo(first));
+        Assert.That(root.TryGetDiagnosticRoot(template, bootRoot, upper, out ulong resumed), Is.True);
+        Assert.That(resumed, Is.EqualTo(physical));
+        Assert.That(root.TryBorrowDiagnosticLower(lower, address, supervisorOnly: true), Is.True);
+        root.DetachDiagnosticLower();
+        Assert.That(space.Lifetime.TryConfirmExit(0, second), Is.True);
+        Assert.That(root.TryGetLeafEntry(address, out ulong leaf), Is.True);
+        Assert.That(leaf & accessed, Is.EqualTo(accessed));
+
+        // Accessed is not a blanket permission to ignore other branch bits.
+        Span<byte> branch = allocator.Find(physical).Data.AsSpan(0, sizeof(ulong));
+        ulong original = BinaryPrimitives.ReadUInt64LittleEndian(branch);
+        foreach (ulong changed in new ulong[] { 1, 2, 4, 1UL << 6, 1UL << 7, 1UL << 63 })
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(branch, original ^ changed);
+            Assert.That(root.TryGetLeafEntry(address, out _), Is.False);
+        }
+        BinaryPrimitives.WriteUInt64LittleEndian(branch, original);
+        Assert.That(root.TryGetLeafEntry(address, out _), Is.True);
+
+        ulong generation = space.Lifetime.RequestRetirement();
+        Assert.That(space.Lifetime.TryGetInvalidationRequest(0, generation, out var request), Is.True);
+        Assert.That(request.TryCompleteAfterFlush(0), Is.True);
+        Assert.That(space.Lifetime.TryDrainInvalidation(0, generation), Is.True);
+        Assert.That(space.TryRetire(), Is.True);
+        Assert.That(allocator.Frames.All(frame => frame.Disposed), Is.True);
+    }
+
+    [Test]
     public void RetirementRetainsRealDataAndPageTableFramesUntilCpuAcknowledgement()
     {
         var allocator = new Allocator();
@@ -260,6 +331,122 @@ public class VirtualMemorySpaceTest
         root.FailDestroy = false;
         Assert.That(space.TryRetire(), Is.True);
         Assert.That(allocator.Frames.All(f => f.Disposed), Is.True);
+    }
+
+    [Test]
+    public void InactiveUserCopyCrossesNonContiguousPhysicalFrames()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, 3 * P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, P), Is.True);
+        Assert.That(space.TryMap(0x8000, P), Is.True);
+        Assert.That(space.TryMap(0x5000, P), Is.True);
+        Assert.That(space.TryProtect(0x4000, 2 * P, RW), Is.True);
+        Assert.That(space.TryProtect(0x8000, P, RX), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.That(space.TryCopyToInactiveUser(0x4ffe, [1, 2, 3, 4]), Is.True);
+        byte[] output = new byte[4];
+        Assert.That(space.TryCopyFromInactiveUser(0x4ffe, output), Is.True);
+        Assert.That(output, Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
+        Assert.That(allocator.Frames[0].Data[^2..], Is.EqualTo(new byte[] { 1, 2 }));
+        Assert.That(allocator.Frames[2].Data[..2], Is.EqualTo(new byte[] { 3, 4 }));
+        Assert.That(allocator.Frames[1].Data, Is.All.EqualTo((byte)0));
+    }
+
+    [TestCase(0x5000UL, false)]
+    [TestCase(0x5000UL, true)]
+    [TestCase(0x6000UL, false)]
+    [TestCase(0UL, false)]
+    [TestCase(ulong.MaxValue, false)]
+    [TestCase(End - 1, false)]
+    public void InvalidUserCopyLeavesDestinationAndFramesUnchanged(ulong address, bool guard)
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, P), Is.True);
+        if (guard)
+        {
+            Assert.That(space.TryReserve(0x5000, P, VirtualRegionKind.Guard), Is.True);
+        }
+        Assert.That(space.TryProtect(0x4000, P, RW), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        byte[] output = [9, 9, 9, 9];
+        ulong start = address == 0x5000 ? address - 2 : address;
+        Assert.That(space.TryCopyFromInactiveUser(start, output), Is.False);
+        Assert.That(output, Is.All.EqualTo((byte)9));
+        Assert.That(space.TryCopyToInactiveUser(start, output), Is.False);
+        Assert.That(allocator.Frames[0].Data, Is.All.EqualTo((byte)0));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ReadableNonWritablePagesRejectWholeCrossPageWrite(bool executable)
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, 2 * P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, 2 * P), Is.True);
+        Assert.That(space.TryWrite(0x4ffe, [1, 2, 3, 4]), Is.True);
+        Assert.That(space.TryProtect(0x4000, P, RW), Is.True);
+        Assert.That(space.TryProtect(0x5000, P, executable ? RX : UserPagePermissions.Read), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        Assert.That(space.TryCopyToInactiveUser(0x4ffe, [9, 9, 9, 9]), Is.False);
+        byte[] output = new byte[4];
+        Assert.That(space.TryCopyFromInactiveUser(0x4ffe, output), Is.True);
+        Assert.That(output, Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
+    }
+
+    [Test]
+    public void UserCopyRequiresSealedInactiveRootAndHonoursSizeBound()
+    {
+        var allocator = new Allocator();
+        var root = new Root(allocator);
+        using var space = VirtualMemorySpace.Create(Start, End, P, 17 * P, allocator, () => root)!;
+        Assert.That(space.TryMap(0x4000, 17 * P), Is.True);
+        Assert.That(space.TryCopyToInactiveUser(0x4000, [1]), Is.False);
+        Assert.That(space.TryProtect(0x4000, 17 * P, RW), Is.True);
+        Assert.That(space.TrySeal(), Is.True);
+        byte[] max = new byte[VirtualMemorySpace.MaximumUserCopyBytes];
+        Array.Fill(max, (byte)7);
+        Assert.That(space.TryCopyToInactiveUser(0x4000, max), Is.True);
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, max), Is.True);
+        byte[] tooBig = new byte[max.Length + 1];
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, tooBig), Is.False);
+        Assert.That(tooBig, Is.All.EqualTo((byte)0));
+        Assert.That(space.TryCopyToInactiveUser(0x4000, tooBig), Is.False);
+        Assert.That(space.TryCopyToInactiveUser(ulong.MaxValue, []), Is.True);
+        Assert.That(space.Lifetime.TryConfigureCpuTracking(2), Is.True);
+        Assert.That(space.Lifetime.TryEnter(1, out ulong ticket), Is.True);
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, max), Is.False);
+        Assert.That(space.TryCopyToInactiveUser(0x4000, max), Is.False);
+        Assert.That(space.Lifetime.TryConfirmExit(1, ticket), Is.True);
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, max), Is.True);
+        Assert.That(space.TryRetire(), Is.False);
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, max), Is.False);
+        ulong generation = space.Lifetime.RequestRetirement();
+        Assert.That(space.Lifetime.TryAcknowledgeInvalidation(1, generation), Is.True);
+        Assert.That(space.TryRetire(), Is.True);
+        Assert.That(space.TryCopyFromInactiveUser(0x4000, max), Is.False);
+    }
+
+    [Test]
+    public void InactiveAccessBlocksCpuAdmissionAndRetirementUntilReleased()
+    {
+        var lifetime = new AddressSpaceLifetime();
+        Assert.That(lifetime.TryBeginInactiveAccess(), Is.False);
+        Assert.That(lifetime.TrySeal(), Is.True);
+        Assert.That(lifetime.TryConfigureCpuTracking(2), Is.True);
+        Assert.That(lifetime.TryBeginInactiveAccess(), Is.True);
+        Assert.That(lifetime.TryBeginInactiveAccess(), Is.False);
+        Assert.That(lifetime.TryEnter(1, out _), Is.False);
+        lifetime.RequestRetirement();
+        Assert.That(lifetime.TryClaimReclamation(), Is.False);
+        lifetime.EndInactiveAccess();
+        Assert.That(lifetime.TryBeginInactiveAccess(), Is.False);
+        Assert.That(lifetime.TryClaimReclamation(), Is.True);
+        Assert.That(lifetime.FinishReclamation(true), Is.True);
     }
 
     private sealed class Frame(ulong physical) : ProcessFrame

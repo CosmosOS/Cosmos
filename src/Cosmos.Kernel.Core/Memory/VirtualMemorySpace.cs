@@ -251,6 +251,92 @@ internal sealed class VirtualMemorySpace : IDisposable
         return true;
     }
 
+    // Initial user-copy service: only sealed, inactive roots, thread context.
+    // Never dereference a user VA in the kernel address space. Copy through
+    // owned supervisor frame aliases, after checking every page in the range.
+    // The lifetime access gate prevents CPU admission and reclamation.
+    internal const int MaximumUserCopyBytes = 64 * 1024;
+
+    private bool CanCopyUser(ulong address, int length, UserPagePermissions required)
+    {
+        if (length == 0)
+        {
+            return true; // zero bytes do not access or validate a pointer
+        }
+        if (length > MaximumUserCopyBytes || !_regions.ContainsRange(address, (ulong)length))
+        {
+            return false;
+        }
+        ulong end = address + (ulong)length;
+        for (ulong p = PageBase(address); p < end; p += PageSize)
+        {
+            if (!_pages.TryGetValue(p, out Mapping? mapping) || !mapping.Finalized ||
+                (mapping.Permissions & required) != required)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal bool TryCopyFromInactiveUser(ulong address, Span<byte> destination)
+    {
+        if (!_lifetime.TryBeginInactiveAccess())
+        {
+            return false;
+        }
+        try
+        {
+            if (!CanCopyUser(address, destination.Length, UserPagePermissions.Read))
+            {
+                return false;
+            }
+            while (!destination.IsEmpty)
+            {
+                ulong page = PageBase(address);
+                int offset = (int)(address - page);
+                int count = Math.Min(destination.Length, (int)PageSize - offset);
+                _pages[page].Page.Bytes.Slice(offset, count).CopyTo(destination[..count]);
+                address += (ulong)count;
+                destination = destination[count..];
+            }
+            return true;
+        }
+        finally
+        {
+            _lifetime.EndInactiveAccess();
+        }
+    }
+
+    internal bool TryCopyToInactiveUser(ulong address, ReadOnlySpan<byte> source)
+    {
+        if (!_lifetime.TryBeginInactiveAccess())
+        {
+            return false;
+        }
+        try
+        {
+            if (!CanCopyUser(address, source.Length, Writable))
+            {
+                return false;
+            }
+            while (!source.IsEmpty)
+            {
+                ulong page = PageBase(address);
+                int offset = (int)(address - page);
+                int count = Math.Min(source.Length, (int)PageSize - offset);
+                source[..count].CopyTo(_pages[page].Page.Bytes.Slice(offset, count));
+                address += (ulong)count;
+                source = source[count..];
+            }
+            return true;
+        }
+        finally
+        {
+            _lifetime.EndInactiveAccess();
+        }
+    }
+
     internal bool TryProtect(ulong address, ulong bytes, UserPagePermissions permissions)
     {
         if (!IsPreparing || !_regions.ContainsPageRange(address, bytes) ||
