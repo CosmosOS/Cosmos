@@ -378,6 +378,22 @@ public static class CosmSlTests
         Assert.True(text.Contains(".zxyy"), "the second term should read the zxy rotation");
     }
 
+    public static void TestNormalize_Lowering()
+    {
+        // normalize(v) = v * rsq(dot(v, v)): one dot, one RSQ, one MUL.
+        string vec4 = Emit(
+            FragmentSource("return normalize(input.color);"),
+            ShaderStage.Fragment);
+        Assert.True(Has(vec4, "DP4"), "normalize(vec4) should dot through DP4");
+        Assert.True(Has(vec4, "RSQ"), "the length inverse should come from RSQ");
+        Assert.True(Has(vec4, "MUL"), "the scaled vector should come from a MUL");
+
+        string vec3 = Emit(
+            FragmentSource("return vec4(normalize(input.color.rgb), input.color.a);"),
+            ShaderStage.Fragment);
+        Assert.True(Has(vec3, "DP3"), "normalize(vec3) should dot through DP3");
+    }
+
     public static void TestStructUniform()
     {
         // A struct uniform lays its fields out as one constant register each,
@@ -533,6 +549,21 @@ public static class CosmSlTests
         }
 
         Assert.True(rejected, "cross on vec2 arguments must be rejected");
+    }
+
+    public static void TestNormalize_Scalar_Rejected()
+    {
+        bool rejected = false;
+        try
+        {
+            Emit(FragmentSource("return vec4(normalize(input.color.a), 0.0, 0.0, 1.0);"), ShaderStage.Fragment);
+        }
+        catch (CosmSlException)
+        {
+            rejected = true;
+        }
+
+        Assert.True(rejected, "normalize on a scalar must be rejected");
     }
 
     /// <summary>Counts lines whose instruction mnemonic equals the given one.</summary>

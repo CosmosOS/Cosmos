@@ -1008,6 +1008,8 @@ internal static class TgsiEmitter
                     return EmitDot(call);
                 case "cross":
                     return EmitCross(call);
+                case "normalize":
+                    return EmitNormalize(call);
                 case "tex2D":
                     return EmitTex2D(call);
                 case "saturate":
@@ -1118,6 +1120,40 @@ internal static class TgsiEmitter
 
             Operand result = NewTemp(3);
             Emit2(OpcodeSub, result, Src(first), Src(second));
+            return result;
+        }
+
+        private Operand EmitNormalize(FunctionCallExpression call)
+        {
+            if (call.Arguments.Count != 1)
+            {
+                throw new CosmSlException("normalize() takes one argument.", 0);
+            }
+
+            Operand value = EmitExpression(call.Arguments[0]);
+            if (value.Components < 2 || value.Components > 4)
+            {
+                throw new CosmSlException("normalize() needs a vec2, vec3 or vec4.", 0);
+            }
+
+            // normalize(v) = v * rsq(dot(v, v)), the inverse length splatted
+            // across the vector.
+            uint dotOpcode = value.Components switch
+            {
+                2 => OpcodeDp2,
+                3 => OpcodeDp3,
+                _ => OpcodeDp4,
+            };
+
+            Operand lengthSquared = NewTemp(1);
+            Emit2(dotOpcode, lengthSquared, Src(value), Src(value));
+
+            Operand lengthInverse = NewTemp(1);
+            Emit1(OpcodeRsq, lengthInverse, Src(lengthSquared));
+
+            (Operand _, Operand scale) = AlignOperands(value, lengthInverse);
+            Operand result = NewTemp(value.Components);
+            Emit2(OpcodeMul, result, Src(value), Src(scale));
             return result;
         }
 
