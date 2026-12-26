@@ -394,6 +394,19 @@ public static class CosmSlTests
         Assert.True(Has(vec3, "DP3"), "normalize(vec3) should dot through DP3");
     }
 
+    public static void TestReflect_Lowering()
+    {
+        // reflect(i, n) = i - 2 * dot(n, i) * n folds into a MAD over the
+        // negated dot product.
+        string text = Emit(
+            FragmentSource("return vec4(reflect(input.color.rgb, vec3(0.0, 1.0, 0.0)), 1.0);"),
+            ShaderStage.Fragment);
+
+        Assert.True(Has(text, "DP3"), "reflect should start with the dot product");
+        Assert.True(Has(text, "MUL"), "the -2 multiply scales the dot product");
+        Assert.Equal(1, Count(text, "MAD"), "the MAD adds the incident vector back");
+    }
+
     public static void TestStructUniform()
     {
         // A struct uniform lays its fields out as one constant register each,
@@ -564,6 +577,21 @@ public static class CosmSlTests
         }
 
         Assert.True(rejected, "normalize on a scalar must be rejected");
+    }
+
+    public static void TestReflect_SizeMismatch_Rejected()
+    {
+        bool rejected = false;
+        try
+        {
+            Emit(FragmentSource("return vec4(reflect(input.color.rgb, input.color.xy), 0.0, 0.0, 1.0);"), ShaderStage.Fragment);
+        }
+        catch (CosmSlException)
+        {
+            rejected = true;
+        }
+
+        Assert.True(rejected, "reflect with mismatched vector sizes must be rejected");
     }
 
     /// <summary>Counts lines whose instruction mnemonic equals the given one.</summary>

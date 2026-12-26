@@ -1010,6 +1010,8 @@ internal static class TgsiEmitter
                     return EmitCross(call);
                 case "normalize":
                     return EmitNormalize(call);
+                case "reflect":
+                    return EmitReflect(call);
                 case "tex2D":
                     return EmitTex2D(call);
                 case "saturate":
@@ -1154,6 +1156,41 @@ internal static class TgsiEmitter
             (Operand _, Operand scale) = AlignOperands(value, lengthInverse);
             Operand result = NewTemp(value.Components);
             Emit2(OpcodeMul, result, Src(value), Src(scale));
+            return result;
+        }
+
+        private Operand EmitReflect(FunctionCallExpression call)
+        {
+            if (call.Arguments.Count != 2)
+            {
+                throw new CosmSlException("reflect() takes two arguments.", 0);
+            }
+
+            Operand incident = EmitExpression(call.Arguments[0]);
+            Operand normal = EmitExpression(call.Arguments[1]);
+            if (normal.Components != incident.Components || incident.Components < 2 || incident.Components > 4)
+            {
+                throw new CosmSlException("reflect() needs two vectors of two to four components.", 0);
+            }
+
+            // reflect(i, n) = i - 2 * dot(n, i) * n; negating the dot product
+            // folds the subtraction into the final MAD.
+            uint dotOpcode = incident.Components switch
+            {
+                2 => OpcodeDp2,
+                3 => OpcodeDp3,
+                _ => OpcodeDp4,
+            };
+
+            Operand dotProduct = NewTemp(1);
+            Emit2(dotOpcode, dotProduct, Src(normal), Src(incident));
+
+            Operand negated = NewTemp(1);
+            Emit2(OpcodeMul, negated, Src(dotProduct), Src(ImmediateOperand(-2f)));
+
+            (Operand _, Operand scale) = AlignOperands(normal, negated);
+            Operand result = NewTemp(incident.Components);
+            Emit3(OpcodeMad, result, Src(normal), Src(scale), Src(incident));
             return result;
         }
 
