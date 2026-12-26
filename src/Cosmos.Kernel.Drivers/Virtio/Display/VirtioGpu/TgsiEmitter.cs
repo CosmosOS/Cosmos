@@ -1026,6 +1026,8 @@ internal static class TgsiEmitter
                     return EmitUnary(call, OpcodeEx2);
                 case "log2":
                     return EmitUnary(call, OpcodeLg2);
+                case "pow":
+                    return EmitBinaryIntrinsic(call, OpcodePow);
                 case "sin":
                     return EmitUnary(call, OpcodeSin);
                 case "cos":
@@ -1736,6 +1738,7 @@ internal static class TgsiEmitter
                 OpcodeRound => "ROUND",
                 OpcodeEx2 => "EX2",
                 OpcodeLg2 => "LG2",
+                OpcodePow => "POW",
                 OpcodeAbs => "ABS",
                 OpcodeKill => "KILL",
                 OpcodeRet => "RET",

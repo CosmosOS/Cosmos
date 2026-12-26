@@ -351,6 +351,20 @@ public static class CosmSlTests
         Assert.Equal(1, Count(text, "ADD"), "+= emits one ADD");
     }
 
+    public static void TestPow_Lowering()
+    {
+        // pow lowers to the TGSI POW opcode, scalar and componentwise.
+        string scalar = Emit(
+            FragmentSource("float value = pow(input.color.a, 2.5);"),
+            ShaderStage.Fragment);
+        Assert.True(Has(scalar, "POW"), "pow(float, float) should lower to POW");
+
+        string vector = Emit(
+            FragmentSource("return pow(input.color, vec4(2.0));"),
+            ShaderStage.Fragment);
+        Assert.True(Has(vector, "POW"), "pow(vec4, vec4) should lower to POW");
+    }
+
     public static void TestStructUniform()
     {
         // A struct uniform lays its fields out as one constant register each,
