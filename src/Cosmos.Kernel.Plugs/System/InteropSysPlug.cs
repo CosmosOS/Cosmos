@@ -2,14 +2,16 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.Core.Security;
 using Cosmos.Kernel.System;
 using Cosmos.Kernel.System.Diagnostics;
+using Cosmos.Kernel.System.Network;
 using FutexTable = Cosmos.Kernel.Core.Scheduler.FutexTable;
 using Monitor = Cosmos.Kernel.Core.Scheduler.Monitor;
-using System.Runtime.InteropServices;
+using PalError = global::Interop.Error;
 #if ARCH_ARM64
 using Rtc = Cosmos.Kernel.HAL.ARM64.PL031Rtc;
 #else
@@ -27,6 +29,35 @@ public static class InteropSysPlug
 {
     // Simple LFSR-based pseudo-random number generator state
     private static ulong s_randomState = 0x853c49e6748fea9bUL;
+
+    /// <summary>
+    /// Supplies the raw <c>SystemNative_GetHostName</c> call used by CoreLib's
+    /// <c>Interop.Sys.GetHostName()</c>.
+    /// </summary>
+    [PlugMember]
+    public static unsafe int GetHostName(byte* name, int nameLength)
+    {
+        if (name == null)
+        {
+            Marshal.SetLastPInvokeError((int)PalError.EFAULT);
+            return -1;
+        }
+
+        byte[] bytes = Encoding.UTF8.GetBytes(DnsConfig.HostName);
+        if (nameLength <= bytes.Length)
+        {
+            Marshal.SetLastPInvokeError((int)PalError.ENAMETOOLONG);
+            return -1;
+        }
+
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            name[i] = bytes[i];
+        }
+
+        name[bytes.Length] = 0;
+        return 0;
+    }
 
     /// <summary>
     /// Provides non-cryptographic random bytes for Random.Shared seeding.
@@ -99,19 +130,6 @@ public static class InteropSysPlug
         {
             return 0;
         }
-    }
-
-    [PlugMember]
-    public static int GetErrNo()
-    {
-        // Always return 0 (no error) for now
-        return 0;
-    }
-
-    [PlugMember]
-    public static void SetErrNo(int value)
-    {
-        // No-op for now
     }
 
     /// <summary>

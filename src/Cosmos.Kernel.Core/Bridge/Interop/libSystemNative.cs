@@ -17,6 +17,18 @@ internal static unsafe partial class libSystemNative
         internal ulong _lastRecordedUserTime;
     }
 
+    [ThreadStatic]
+    private static int s_lastError;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetErrNo")]
+    internal static int SystemNative_GetErrNo() => s_lastError;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SetErrNo")]
+    internal static void SystemNative_SetErrNo(int error)
+    {
+        s_lastError = error;
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetCpuUtilization")]
     internal static unsafe double SystemNative_GetCpuUtilization(ProcessCpuInformation* previousCpuInfo)
     {
@@ -179,6 +191,7 @@ internal static unsafe partial class libSystemNative
     private const int ErrorEfault = 0x10015;
     private const int ErrorEinval = 0x1001C;
     private const int ErrorEnotsup = 0x1003D;
+    private const int ErrorEsrch = 0x1004A;
 
     // Address families: the PAL's (System.Net.Sockets.AddressFamily) and Linux's.
     private const int PalAfUnspec = 0;
@@ -608,31 +621,28 @@ internal static unsafe partial class libSystemNative
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ReadEvents")]
     internal static int SystemNative_ReadEvents(nint socket, void* onNetworkChange) => ErrorEnotsup;
 
-    // --------------- memory-mapped files and shared memory: none ---------------
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MMap")]
-    internal static nint SystemNative_MMap(nint address, ulong length, int protections, int flags, nint fd, long offset)
-    {
-        return -1; // MAP_FAILED
-    }
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MUnmap")]
-    internal static int SystemNative_MUnmap(nint address, ulong length) => -1;
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MSync")]
-    internal static int SystemNative_MSync(nint address, ulong length, int flags) => -1;
-
-    [UnmanagedCallersOnly(EntryPoint = "SystemNative_MAdvise")]
-    internal static int SystemNative_MAdvise(nint address, ulong length, int advice) => -1;
+    // --------------- shared memory: none ---------------
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ShmOpen")]
-    internal static nint SystemNative_ShmOpen(byte* name, int flags, int mode) => -1;
+    internal static nint SystemNative_ShmOpen(byte* name, int flags, int mode)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_ShmUnlink")]
-    internal static int SystemNative_ShmUnlink(byte* name) => -1;
+    internal static int SystemNative_ShmUnlink(byte* name)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_MemfdCreate")]
-    internal static nint SystemNative_MemfdCreate(byte* name, int isReadonly) => -1;
+    internal static nint SystemNative_MemfdCreate(byte* name, int isReadonly)
+    {
+        s_lastError = ErrorEnotsup;
+        return -1;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_IsMemfdSupported")]
     internal static int SystemNative_IsMemfdSupported() => 0;
@@ -702,5 +712,29 @@ internal static unsafe partial class libSystemNative
         ulong f = (ulong)freq;
         // Split mul/div: ticks * 1e9 overflows in ~147 s on a 62.5 MHz ARM64 timer.
         return (t / f) * 1_000_000_000UL + ((t % f) * 1_000_000_000UL) / f;
+    }
+
+    // --------------- process and stream operations ---------------
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Kill")]
+    internal static int SystemNative_Kill(int pid, int signal)
+    {
+        if (pid == 1)
+        {
+            return 0;
+        }
+        else
+        {
+            s_lastError = ErrorEsrch;
+            return -1;
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_GetPid")]
+    internal static int SystemNative_GetPid() => 1;
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_SysLog")]
+    internal static void SystemNative_SysLog(int priority, byte* message, byte* arg1)
+    {
     }
 }

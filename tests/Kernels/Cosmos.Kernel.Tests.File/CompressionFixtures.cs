@@ -8,12 +8,13 @@ using global::System.Collections.Generic;
 /// <summary>
 /// Compressed inputs for the System.IO.Compression cells, made on the host by
 /// Python's zlib module (<c>zlib.compressobj(9, zlib.DEFLATED, wbits, 9)</c>,
-/// with wbits -15 for raw DEFLATE, 15 for zlib and 31 for gzip) and by the
-/// Brotli encoder of the host's .NET (System.IO.Compression.Native, set up
-/// through <c>BrotliEncoderSetParameter</c>), so the data does not come from
-/// the code under test. Only the compressed bytes are embedded:
-/// <see cref="Payload"/> and <see cref="Prose"/> rebuild what they decode to
-/// by the rules the host used.
+/// with wbits -15 for raw DEFLATE, 15 for zlib and 31 for gzip), by its
+/// zipfile module for the zip archive and by the Brotli encoder of the
+/// host's .NET (System.IO.Compression.Native, set up through
+/// <c>BrotliEncoderSetParameter</c>), so the data does not come from the code
+/// under test. Only these inputs are embedded: <see cref="Payload"/> and
+/// <see cref="Prose"/> rebuild what they decode to by the rules the host
+/// used.
 /// </summary>
 internal static class CompressionFixtures
 {
@@ -71,6 +72,29 @@ internal static class CompressionFixtures
         "l+S7JHJJ6JLIJYFLQpdGylD9DM3nIOJgyCERhx44ZOJQ6E4PfgbfJZFLQpdELglcErkkdGn0M1Q/QyMO2FuNeqtBbzXqrUa9" +
         "1fzeatBbySWhSyKXBC6JXBK5JHBp9DNUytCQA/VWg95q1FuNeqv5vdX83mrYW2MDxQaKDRQbKDZQbKDYQLGBYgPFBooNFBso" +
         "NlBsoNhAsYFiA8UGig0UGyg2UGyg/7eBfgDZE7Ke4yMAAA==";
+
+    /// <summary>Lines of the zip archive's stored entry: 101 bytes.</summary>
+    internal const int ZipStoredLines = 4;
+
+    /// <summary>A zip archive (989 bytes) of two entries, each with the
+    /// CRC-32 zlib computed for it: <c>stored.txt</c>, the first
+    /// <see cref="ZipStoredLines"/> lines of the first payload kept as they
+    /// are, then <c>deflated.txt</c>, the whole first payload deflated.</summary>
+    internal const string ZipBase64 =
+        "UEsDBBQAAAAAAAAAml1ohu7SZQAAAGUAAAAKAAAAc3RvcmVkLnR4dDAwIGNvc21vcyBpbmZsYXRlIGNvc21vcwowMSBrZXJuZWwg" +
+        "Y29zbW9zIGtlcm5lbAowMiBkZWZsYXRlIGh1ZmZtYW4gd2luZG93CjAzIGluZmxhdGUgZGVmbGF0ZSBrZXJuZWwKUEsDBBQAAAAI" +
+        "AAAAml3vNtVnngIAAJGPAAAMAAAAZGVmbGF0ZWQudHh07ddNThsBEEThvU/hI1TP/xyHgFEQYEtAxPUTCWwpUb99Fm9p2diUqkbq" +
+        "LzneX95fL+/Hp/Pjy93H6fvlIXV8Pr2dTy/X979eHTIcH05fn/z56/Hx9e58/Hw6P1w+Dxlv33H9xPVvpu/PHH+8XO6fbz8x//MV" +
+        "t88vx/ePt9Pd6/VfuP7C+v0Ff717yEYZ9j5DhTJUUYYa2gw1Qoaa+gw1txlqoQyBHgp7GLCHse9hoh5m6GHpe1gpwwYZduwh2EP1" +
+        "PQzUwwg9TH0PM2T4U1CfAbcU3FL6LYW2FNhS+i0Ft7RChg0z7NhD+h6Kehigh7HvYaIeZnimF8yAW0q/pdCWAltKv6XQlkJbWjHD" +
+        "hhn2vodQDwU9DH0PI/UwQQ8zPtMLZui3FNpSYEvptxTaUmBL4S2tmGHrM+zUQ6CH6nsYqIcRepiwhxmf6aXPQFsKbCn9lkJbCmwp" +
+        "uKXwltY+w0YZdughfQ9FPQzQw4g9TNjD3D/TC2WALaXfUmhLgS0FtxTcUmBLK2XYIMPe90B3a8HdWni3Ft6t1d+tRXdr0d3abym0" +
+        "pcCWglsKbin9loJbWiHD1mfYqQe4Wwvv1sK7tfq7tehuLbhbC+5WDaSBNJAG0kAaSANpIA2kgTSQBtJAGkgDaSANpIE0kAbSQBpI" +
+        "A2kgDaSBNJAG0kAaSANpIA2kgTSQBtJAGkgDaSANpIE0kAbSQBpIA2kgDaSBNJAG0kAaSANpIA2kgTSQBtJAGkgDaSANpIE0kAbS" +
+        "QBpIA2kgDaSBNJAG0kAaSANpIA2kgTSQBtJAGkgDaSANpIE0kAbSQBpIA2kgDaSBNJAG0kAaSANpIA2kgTSQBtJAGkgDaSANpIE0" +
+        "kAbSQBpIA2kgDaSBNJAG0kAaSANpIA30/xjoN1BLAQIUAxQAAAAAAAAAml1ohu7SZQAAAGUAAAAKAAAAAAAAAAAAAACkAQAAAABz" +
+        "dG9yZWQudHh0UEsBAhQDFAAAAAgAAACaXe821WeeAgAAkY8AAAwAAAAAAAAAAAAAAKQBjQAAAGRlZmxhdGVkLnR4dFBLBQYAAAAA" +
+        "AgACAHIAAABVAwAAAAA=";
 
     /// <summary>Words of the prose payload: 22,454 bytes.</summary>
     internal const int ProseWords = 2500;

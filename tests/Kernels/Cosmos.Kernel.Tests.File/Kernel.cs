@@ -8,6 +8,7 @@ namespace Cosmos.Kernel.Tests.File;
 using global::System;
 using global::System.IO;
 using global::System.IO.Compression;
+using global::System.IO.MemoryMappedFiles;
 using global::System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
@@ -21,14 +22,15 @@ using TR = Cosmos.TestRunner.Framework.TestRunner;
 /// StreamReader/Writer, FileInfo/DirectoryInfo, Path, current directory) on
 /// top of the VFS: the BCL code runs unmodified and reaches the FAT driver
 /// through the Interop.Sys plugs in Cosmos.Kernel.Plugs. The compressed
-/// streams of System.IO.Compression run the same way, over the Interop.ZLib
-/// and Interop.Brotli plugs.
+/// streams and the ZipArchive of System.IO.Compression run the same way,
+/// over the Interop.ZLib and Interop.Brotli plugs, and the views of a
+/// MemoryMappedFile over the mapping members of Interop.Sys.
 /// </summary>
 public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 52;
+    private const ushort ExpectedTestCount = 59;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -49,6 +51,12 @@ public class Kernel : Sys.Kernel
     private const int GrownLength = 5000;
     private const int GrowProbeOffset = 4000;
     private const int ShrunkLength = 100;
+
+    /// <summary>The mapped-file cells: a file of four pages, and the offset of
+    /// the byte they write through a view and read back through the descriptor.</summary>
+    private const int MappedPageBytes = 4096;
+    private const int MappedFileBytes = 4 * MappedPageBytes;
+    private const int MappedByteOffset = 7;
 
     protected override void BeforeRun()
     {
@@ -583,6 +591,19 @@ public class Kernel : Sys.Kernel
             Assert.True(CompressThrowsNotSupported(), "compressing must raise IOException wrapping PlatformNotSupportedException");
         });
 
+        TR.Run("Test_ZipArchive_Read_StoredAndDeflated", () =>
+        {
+            // The BCL's ZipArchive over a stream, on an archive of Python's
+            // zipfile: one entry stored, one deflated, each read 100 bytes
+            // at a time. .NET 11 checks the CRC-32 of every entry it reads,
+            // through the plug's crc32, and reports a wrong one as
+            // InvalidDataException; .NET 10 checks none.
+            using ZipArchive archive = new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.ZipBase64)),
+                ZipArchiveMode.Read);
+            Assert.Equal(CompressionFixtures.Payload(CompressionFixtures.ZipStoredLines, 0), ReadZipEntry(archive, "stored.txt"));
+            Assert.Equal(firstPayload, ReadZipEntry(archive, "deflated.txt"));
+        });
+
         // The BCL's BrotliStream and BrotliDecoder, unmodified, over the
         // Interop.Brotli plug; the data comes from the host's Brotli encoder.
 
@@ -679,6 +700,123 @@ public class Kernel : Sys.Kernel
             Assert.True(VfsManager.TryUnmount(Usr));
         });
 
+        // ---------- memory-mapped files ----------
+        // The BCL's MemoryMappedFile over the mapping members of the
+        // Interop.Sys plug. The shared views of a file look into one block of
+        // memory there, so views at one offset have the same address, and
+        // munmap and msync are given that address with a length.
+
+        TR.Run("Test_MemoryMappedFile_ReadOnlyTwinDisposedFirst", () =>
+        {
+            // A read-write view, then a read-only view of the same range,
+            // which goes first: what the first one writes afterwards still
+            // has to reach the file.
+            const byte Written = 0x6B;
+            Directory.CreateDirectory("/mnt/mmf");
+            File.WriteAllBytes("/mnt/mmf/twin.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/twin.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            using (MemoryMappedViewAccessor writer = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite))
+            {
+                map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read).Dispose();
+                writer.Write(MappedByteOffset, Written);
+                writer.Flush();
+                Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "Flush writes the view to the file after its read-only twin went");
+            }
+
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "the view's byte is on the file once the view is disposed");
+        });
+
+        TR.Run("Test_MemoryMappedFile_PageViewBesideWholeFileReader", () =>
+        {
+            // A page file: a read-only view of the whole file, open for as
+            // long as the map, and a page written through a view of its own,
+            // flushed and disposed. Page 0 starts where the reader does.
+            File.WriteAllBytes("/mnt/mmf/pages.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/pages.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            using MemoryMappedViewAccessor reader = map.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            byte[] page = MakePattern(MappedPageBytes, 33);
+            using (MemoryMappedViewAccessor writer = map.CreateViewAccessor(0, MappedPageBytes, MemoryMappedFileAccess.Write))
+            {
+                writer.WriteArray(0, page, 0, page.Length);
+                writer.Flush();
+                Assert.Equal(page[MappedByteOffset], FileByteAt(stream, MappedByteOffset), "the page reaches the file at Flush");
+            }
+
+            Assert.Equal(page[MappedByteOffset], FileByteAt(stream, MappedByteOffset), "the page is on the file once its view is disposed");
+            Assert.Equal(page[MappedByteOffset], reader.ReadByte(MappedByteOffset), "the reader shows the page");
+        });
+
+        TR.Run("Test_MemoryMappedFile_LargerViewAfterSmaller", () =>
+        {
+            // The BCL keeps the address mmap gave a view, so the block
+            // behind a file's views cannot move when a later view reaches
+            // further than the first one did.
+            const byte Written = 0xA5;
+            File.WriteAllBytes("/mnt/mmf/larger.bin", new byte[MappedFileBytes]);
+            using FileStream stream = new("/mnt/mmf/larger.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            MemoryMappedViewAccessor small = map.CreateViewAccessor(0, MappedPageBytes);
+            MemoryMappedViewAccessor large = map.CreateViewAccessor(0, MappedFileBytes);
+            large.Write(MappedByteOffset, Written);
+            Assert.Equal(Written, small.ReadByte(MappedByteOffset), "the first view sees a write made through the larger one");
+            Assert.True(DoesNotThrow(large.Dispose), "the larger view is flushed and unmapped");
+            Assert.True(DoesNotThrow(small.Dispose), "the first view is flushed and unmapped");
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "the byte is on the file");
+        });
+
+        TR.Run("Test_MemoryMappedFile_GrownFile_ViewRefused", () =>
+        {
+            // Without virtual memory the block cannot grow under an open
+            // view. A view past it, of a file that grew meanwhile, is
+            // refused where .NET on Linux maps it, and the open view stays
+            // valid.
+            const byte Written = 0x2E;
+            File.WriteAllBytes("/mnt/mmf/grown.bin", new byte[MappedPageBytes]);
+            using FileStream stream = new("/mnt/mmf/grown.bin", FileMode.Open, FileAccess.ReadWrite);
+            using MemoryMappedFile map = MapFile(stream);
+            MemoryMappedViewAccessor view = map.CreateViewAccessor();
+            view.Write(MappedByteOffset, Written);
+            stream.SetLength(MappedFileBytes);
+            using MemoryMappedFile grown = MapFile(stream);
+            Assert.True(ViewRefusal(grown) is IOException, "a view past the block is refused with IOException");
+            Assert.Equal(Written, view.ReadByte(MappedByteOffset), "the open view still holds its byte");
+            Assert.True(DoesNotThrow(view.Dispose), "the open view is flushed and unmapped");
+            Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "its byte is on the file");
+        });
+
+        TR.Run("Test_MemoryMappedFile_WriterAfterReadOnlyOpen", () =>
+        {
+            // Two opens of one file share its mapped bytes, and each view
+            // writes back through the open it was mapped from: here the
+            // file is mapped through a read-only open before the writer's.
+            const byte Written = 0x4D;
+            File.WriteAllBytes("/mnt/mmf/opens.bin", new byte[MappedFileBytes]);
+            using FileStream readOnly = new("/mnt/mmf/opens.bin", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using FileStream readWrite = new("/mnt/mmf/opens.bin", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            using MemoryMappedFile readerMap = MapFile(readOnly, MemoryMappedFileAccess.Read);
+            using MemoryMappedViewAccessor reader = readerMap.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            using MemoryMappedFile writerMap = MapFile(readWrite);
+            MemoryMappedViewAccessor writer = writerMap.CreateViewAccessor();
+            writer.Write(MappedByteOffset, Written);
+            Assert.True(DoesNotThrow(writer.Flush), "the writer's Flush goes through its own open");
+            Assert.Equal(Written, FileByteAt(readWrite, MappedByteOffset), "the writer's byte reaches the file");
+            Assert.Equal(Written, reader.ReadByte(MappedByteOffset), "the reader's view shows it");
+            Assert.True(DoesNotThrow(writer.Dispose), "the writer's view is flushed and unmapped");
+        });
+
+        TR.Run("Test_MemoryMappedFile_WritableViewOfReadOnlyOpen_Refused", () =>
+        {
+            // mmap refuses a writable shared view of a descriptor that is
+            // not open for writing, and the BCL reports it when the view is
+            // made, not at its first Flush.
+            File.WriteAllBytes("/mnt/mmf/readonly.bin", new byte[MappedFileBytes]);
+            using FileStream readOnly = new("/mnt/mmf/readonly.bin", FileMode.Open, FileAccess.Read);
+            using MemoryMappedFile map = MapFile(readOnly);
+            Assert.True(ViewRefusal(map) is UnauthorizedAccessException, "a writable view of a read-only open is refused with UnauthorizedAccessException");
+        });
+
         TR.Finish();
 
         Log.WriteString("\n[Tests Complete - System Halting]\n");
@@ -733,6 +871,20 @@ public class Kernel : Sys.Kernel
         }
 
         return output.ToArray();
+    }
+
+    /// <summary>A map over the whole of an open file, which stays open.</summary>
+    private static MemoryMappedFile MapFile(FileStream stream, MemoryMappedFileAccess access = MemoryMappedFileAccess.ReadWrite)
+    {
+        return MemoryMappedFile.CreateFromFile(stream, null, 0, access, HandleInheritability.None, leaveOpen: true);
+    }
+
+    /// <summary>The byte a file holds at an offset, read through its descriptor
+    /// so that no view and no stream buffer stands in between; -1 past the end.</summary>
+    private static int FileByteAt(FileStream stream, long offset)
+    {
+        byte[] one = new byte[1];
+        return RandomAccess.Read(stream.SafeFileHandle, one, offset) == 1 ? one[0] : -1;
     }
 
     // Expected-exception probes live in their own methods with a single
@@ -797,6 +949,20 @@ public class Kernel : Sys.Kernel
         {
             return null;
         }
+    }
+
+    /// <summary>The bytes of one entry of a zip archive, or none when the
+    /// archive has no entry of that name.</summary>
+    private static byte[] ReadZipEntry(ZipArchive archive, string name)
+    {
+        ZipArchiveEntry? entry = archive.GetEntry(name);
+        if (entry is null)
+        {
+            return [];
+        }
+
+        using Stream content = entry.Open();
+        return ReadAll(content, 100);
     }
 
     private static bool CompressThrowsNotSupported()
@@ -969,5 +1135,38 @@ public class Kernel : Sys.Kernel
         {
             return e is IOException && e is not FileNotFoundException && e is not DirectoryNotFoundException;
         }
+    }
+
+    private static bool DoesNotThrow(Action action)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The exception a view of the whole map is refused with, or
+    /// <see langword="null"/> when the view is made. Making the view is all
+    /// that is tried here: disposing one that should not exist can throw the
+    /// very exception the refusal would.</summary>
+    private static Exception? ViewRefusal(MemoryMappedFile map)
+    {
+        MemoryMappedViewAccessor view;
+        try
+        {
+            view = map.CreateViewAccessor();
+        }
+        catch (Exception e)
+        {
+            return e;
+        }
+
+        _ = DoesNotThrow(view.Dispose);
+        return null;
     }
 }

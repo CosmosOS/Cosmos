@@ -27,9 +27,10 @@ namespace Cosmos.Kernel.Plugs.System.IO.Compression;
 /// <para>Compression is not provided: <c>DeflateInit2_</c> throws
 /// <see cref="PlatformNotSupportedException"/>, which the stream's
 /// constructor reports as an <c>IOException</c> ("the underlying compression
-/// routine could not be loaded") with that exception inside.
-/// <c>Interop.ZLib.crc32</c>, which only zip writing calls, stays
-/// unplugged.</para>
+/// routine could not be loaded") with that exception inside.</para>
+/// <para><c>crc32</c> is plugged over <see cref="Crc32"/> for
+/// <c>ZipArchive</c>, which computes the checksum of every entry it writes
+/// and, from .NET 11, checks the one of every entry it reads.</para>
 /// </remarks>
 [Plug("Interop/ZLib")]
 internal static unsafe class InteropZLibPlug
@@ -133,6 +134,22 @@ internal static unsafe class InteropZLibPlug
     public static ZLibNative.ErrorCode DeflateEnd(ZLibNative.ZStream* stream)
     {
         return ZLibNative.ErrorCode.StreamError;
+    }
+
+    /// <summary>
+    /// zlib's <c>crc32</c>: the checksum <paramref name="crc"/> continued over
+    /// <paramref name="len"/> bytes, and 0, the checksum of no bytes, for a
+    /// null buffer.
+    /// </summary>
+    [PlugMember("crc32")]
+    public static uint UpdateCrc32(uint crc, byte* buffer, int len)
+    {
+        if (buffer == null)
+        {
+            return 0;
+        }
+
+        return Crc32.Update(crc, new ReadOnlySpan<byte>(buffer, len));
     }
 
     private static bool TryGetFormat(int windowBits, out InflateFormat format)
