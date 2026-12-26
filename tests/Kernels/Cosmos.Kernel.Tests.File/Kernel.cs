@@ -22,15 +22,15 @@ using TR = Cosmos.TestRunner.Framework.TestRunner;
 /// StreamReader/Writer, FileInfo/DirectoryInfo, Path, current directory) on
 /// top of the VFS: the BCL code runs unmodified and reaches the FAT driver
 /// through the Interop.Sys plugs in Cosmos.Kernel.Plugs. The compressed
-/// streams of System.IO.Compression run the same way, over the Interop.ZLib
-/// and Interop.Brotli plugs, and the views of a MemoryMappedFile over the
-/// mapping members of Interop.Sys.
+/// streams and the ZipArchive of System.IO.Compression run the same way,
+/// over the Interop.ZLib and Interop.Brotli plugs, and the views of a
+/// MemoryMappedFile over the mapping members of Interop.Sys.
 /// </summary>
 public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 58;
+    private const ushort ExpectedTestCount = 59;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -591,6 +591,19 @@ public class Kernel : Sys.Kernel
             Assert.True(CompressThrowsNotSupported(), "compressing must raise IOException wrapping PlatformNotSupportedException");
         });
 
+        TR.Run("Test_ZipArchive_Read_StoredAndDeflated", () =>
+        {
+            // The BCL's ZipArchive over a stream, on an archive of Python's
+            // zipfile: one entry stored, one deflated, each read 100 bytes
+            // at a time. .NET 11 checks the CRC-32 of every entry it reads,
+            // through the plug's crc32, and reports a wrong one as
+            // InvalidDataException; .NET 10 checks none.
+            using ZipArchive archive = new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.ZipBase64)),
+                ZipArchiveMode.Read);
+            Assert.Equal(CompressionFixtures.Payload(CompressionFixtures.ZipStoredLines, 0), ReadZipEntry(archive, "stored.txt"));
+            Assert.Equal(firstPayload, ReadZipEntry(archive, "deflated.txt"));
+        });
+
         // The BCL's BrotliStream and BrotliDecoder, unmodified, over the
         // Interop.Brotli plug; the data comes from the host's Brotli encoder.
 
@@ -936,6 +949,20 @@ public class Kernel : Sys.Kernel
         {
             return null;
         }
+    }
+
+    /// <summary>The bytes of one entry of a zip archive, or none when the
+    /// archive has no entry of that name.</summary>
+    private static byte[] ReadZipEntry(ZipArchive archive, string name)
+    {
+        ZipArchiveEntry? entry = archive.GetEntry(name);
+        if (entry is null)
+        {
+            return [];
+        }
+
+        using Stream content = entry.Open();
+        return ReadAll(content, 100);
     }
 
     private static bool CompressThrowsNotSupported()
