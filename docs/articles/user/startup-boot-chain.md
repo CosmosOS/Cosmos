@@ -18,12 +18,12 @@ flowchart TD
     subgraph managed["C# code, compiled by NativeAOT"]
         direction TB
         phase3["Phase 3: Managed runtime<br/>heap, GC, type system, library initializers"]
-        phase4["Phase 4: User kernel<br/>Main() → Kernel.Start()"]
+        phase4["Phase 4: User kernel<br/>the main thread starts, Main() → Kernel.Start()"]
     end
     firmware --> limine
     limine -->|"jumps to kmain()"| phase1
     phase2 -->|"kmain() calls __managed__Startup()"| phase3
-    phase3 -->|"then kmain() calls Main(argc, argv)"| phase4
+    phase3 -->|"then kmain() calls the managed boot code,<br/>which starts the thread Main(argc, argv) runs on"| phase4
 ```
 
 :::column-end:::
@@ -36,7 +36,7 @@ The [Limine](https://limine-bootloader.org/) bootloader loads the kernel ELF pro
 - **Phase 1: CPU.** [SIMD](https://en.wikipedia.org/wiki/Single_instruction,_multiple_data) is enabled first (NativeAOT-generated code uses XMM registers from the very first instruction) and the serial port is initialized, so everything after this line is logged.
 - **Phase 2: Platform.** The bootstrap asks Limine for the [ACPI RSDP](https://wiki.osdev.org/RSDP) and the [higher-half direct-map](https://wiki.osdev.org/Direct_Mapping#Higher_Half_Direct_Map) offset, then does an early ACPI parse: the [MADT](https://wiki.osdev.org/MADT) (where the interrupt controllers and CPUs are) and the [MCFG](https://wiki.osdev.org/MCFG) (where [PCIe](https://wiki.osdev.org/PCI_Express) configuration space lives).
 - **Phase 3: Managed runtime.** The NativeAOT startup path. This is where the C# world comes alive, one Dotnet package at a time (see [How the Managed Kernel Comes Up](startup-managed-kernel.md)).
-- **Phase 4: User Kernel.** The boot code calls the managed `Main()` function, which leads to the `Start()` function in your kernel (see [The Generated Entry Point](startup-entry-point.md)).
+- **Phase 4: User Kernel.** The boot code starts the thread the managed `Main()` function runs on, which leads to the `Start()` function in your kernel (see [The Generated Entry Point](startup-entry-point.md)).
 
 :::column-end:::
 :::row-end:::

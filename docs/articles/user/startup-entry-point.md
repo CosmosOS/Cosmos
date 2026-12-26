@@ -1,6 +1,6 @@
 # The Generated Entry Point
 
-This page details phase 4 of the [boot chain](startup-boot-chain.md), the last one. Once the managed runtime is up, the C bootstrap, `kmain()`, calls `Main()`, the entry point of your kernel's program, which creates your kernel object and starts it.
+This page details phase 4 of the [boot chain](startup-boot-chain.md), the last one. Once the managed runtime is up, the boot code runs `Main()`, the entry point of your kernel's program, which creates your kernel object and starts it.
 
 You never write a `Main()` for a Cosmos kernel. The SDK ships a source generator that emits it from the `CosmosKernelClass` project property:
 
@@ -29,3 +29,5 @@ public static class CosmosEntryPoint
 `KernelEntry.Start` then registers that instance as `Kernel.Current` and calls its [`Start()`](startup-lifecycle.md). `KernelEntry` is boot plumbing for this generated code only, public because the code compiles into your kernel's assembly; your own code never calls it.
 
 `DriverManifest` is the second generated file: the list of driver classes the kernel carries, registered before the kernel starts so the driver stage in `Start()` can offer them devices. A kernel with no drivers of its own still carries the twenty-five Cosmos ships in `Cosmos.Kernel.Drivers`.
+
+With the scheduler compiled in, `Main` does not run on the stack the machine booted on. The boot code starts a thread for it, the main thread, with a 1 MiB stack, and the boot CPU goes idle. On a machine with several CPUs the main thread runs on the compute CPUs, every CPU but the first, which keeps the device interrupts ([CPU affinity and load balancing](../dev/sched-concepts/cpu-affinity.md)). So `BeforeRun`, `Run` and `AfterRun` run on a thread like the ones your kernel starts: they may block on a lock, sleep, and move from one CPU to another between two instructions. A kernel built with `CosmosEnableScheduler` off has no thread, and its `Main` runs on the boot stack. So does a kernel whose main thread cannot start, for want of memory or because its scheduler timer never ticks: the boot code says so on the serial log (`[KERNEL] Scheduler stopped, Main runs on the boot context.`) and goes on without the scheduler.

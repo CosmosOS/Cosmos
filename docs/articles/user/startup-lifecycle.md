@@ -28,7 +28,7 @@ flowchart TD
 :::column-end:::
 :::column:::
 
-1. Turns on hardware interrupts. Everything before this step ran with them off.
+1. Turns on hardware interrupts on a kernel whose `Main()` runs on the boot stack (one built without the scheduler, or one whose scheduler was stopped at boot), where everything before this step ran with them off. With a running scheduler they are on already: `Start()` runs on the main thread, which only an interrupt could have started.
 2. Starts the thread that runs finalizers, the cleanup code of the objects the garbage collector frees ([Finalization](../dev/garbage-collector.md#finalization)). This thread is on by default; set `CosmosEnableFinalizerThread` to `false` to do without it.
 3. Starts the drivers: each driver your kernel carries looks for its devices, such as the disks, the keyboard, the network card or the screen, and hands them to their managers. When this step ends, the devices present at boot are ready to use, and a device plugged in later, on USB for example, is picked up as it arrives.
 4. Calls `OnBoot()`. By default, it sets up the console on the screen, which is what makes `Console.WriteLine` work.

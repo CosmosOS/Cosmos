@@ -70,7 +70,7 @@ public class Kernel : Sys.Kernel
 
 ## Customizing startup
 
-`OnBoot()` runs before the console exists, the right place for early setup of your own. Interrupts are already enabled and the driver stage has run, so a device a driver bound is usable from here on; code that must run with interrupts off belongs in an override of `Start()` itself:
+`OnBoot()` runs before the console exists, the right place for early setup of your own. Interrupts are already enabled and the driver stage has run, so a device a driver bound is usable from here on. Code that must run before the driver stage belongs in an override of `Start()` itself, which runs with interrupts off only on a kernel whose `Main` runs on the boot stack. An `OnBoot()` override looks like this:
 
 ```csharp
 protected override void OnBoot()
