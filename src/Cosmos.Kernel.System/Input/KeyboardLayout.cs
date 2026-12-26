@@ -28,6 +28,24 @@ public abstract class KeyboardLayout
     /// </summary>
     internal const byte NumDivideScanCode = 0x61;
 
+    // Reserved byte-valued keyboard-sink codes (0x62-0x6B), matching
+    // KeyboardNavigationScanCodes in the drivers assembly. These are
+    // physical navigation keys, independent of Num Lock and layout.
+    private static Key NavigationKey(byte scanCode) => scanCode switch
+    {
+        0x62 => Key.Home,
+        0x63 => Key.UpArrow,
+        0x64 => Key.PageUp,
+        0x65 => Key.LeftArrow,
+        0x66 => Key.RightArrow,
+        0x67 => Key.End,
+        0x68 => Key.DownArrow,
+        0x69 => Key.PageDown,
+        0x6A => Key.Insert,
+        0x6B => Key.Delete,
+        _ => Key.NoName
+    };
+
     private bool _keysInitialized;
 
     /// <summary>
@@ -110,6 +128,14 @@ public abstract class KeyboardLayout
             scan = (byte)(scan ^ 0x80);
         }
 
+        Key navigation = NavigationKey(scan);
+        if (navigation != Key.NoName)
+        {
+            keyEvent.Key = navigation;
+            keyEvent.KeyChar = '\0';
+            return keyEvent;
+        }
+
         for (int index = 0; index < Keys.Count; index++)
         {
             KeyMapping map = Keys[index];
@@ -172,6 +198,12 @@ public abstract class KeyboardLayout
     internal bool ScanCodeMatchesKey(byte scanCode, Key key)
     {
         EnsureKeysInitialized();
+
+        Key navigation = NavigationKey(scanCode);
+        if (navigation != Key.NoName)
+        {
+            return navigation == key;
+        }
 
         for (int i = 0; i < Keys.Count; i++)
         {

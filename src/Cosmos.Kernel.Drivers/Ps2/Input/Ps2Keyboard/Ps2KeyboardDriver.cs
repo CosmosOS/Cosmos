@@ -10,8 +10,8 @@ namespace Cosmos.Kernel.Drivers.Ps2.Input.Ps2Keyboard;
 /// port node, resets and identifies the device through the port's
 /// <see cref="Ps2Access"/>, publishes a keyboard named <c>ps2-keyboard</c>,
 /// then enables scanning; its handler drains the port's ring and reports
-/// set 1 scan codes to the keyboard sink, folding the 0xE0 prefix and the
-/// release bit as the old handler did, and <see cref="Ps2KeyboardState.SetLeds"/>
+/// set 1 scan codes to the keyboard sink, preserving dedicated navigation
+/// keys and folding out the release bit, and <see cref="Ps2KeyboardState.SetLeds"/>
 /// lights the indicators with 0xED, which the old driver never did. State on
 /// a <see cref="Ps2KeyboardState"/> in <see cref="DeviceBinding.DriverState"/>.
 /// <see cref="Probe"/> and <see cref="OnDetach"/> run in thread context on

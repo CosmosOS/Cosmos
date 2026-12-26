@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using Cosmos.Kernel.System;
 
 namespace DevKernel.Shell;
 
@@ -28,7 +29,7 @@ internal static class ShellLoop
 
         try
         {
-            string? input = Console.ReadLine();
+            string? input = ConsoleExtensions.ReadCommandLine();
             if (input is null)
             {
                 // No console left to read from; end the loop rather than

@@ -24,5 +24,10 @@
 
     <ItemGroup>
       <Folder Include="Memory\" />
+      <Compile Include="..\..\examples\DevKernel\Shell\CommandSearchPolicy.cs" Link="Shell\CommandSearchPolicy.cs" />
+      <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Input\KeyboardNavigationScanCodes.cs" Link="Input\KeyboardNavigationScanCodes.cs" />
+      <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Ps2\Input\Ps2Keyboard\Ps2Set1Decoder.cs" Link="Input\Ps2Set1Decoder.cs" />
+      <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Usb\Input\UsbKeyboard\UsbKeyboardKeyMap.cs" Link="Input\UsbKeyboardKeyMap.cs" />
+      <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Virtio\Input\VirtioInput\VirtioInputKeyMap.cs" Link="Input\VirtioInputKeyMap.cs" />
     </ItemGroup>
 </Project>

@@ -63,6 +63,7 @@ internal static class MountCommands
             new ShellCommand
             {
                 Name = "umount",
+                Aliases = ["unmount"],
                 Usage = "umount <mountpoint>",
                 Description = "Flush and detach the filesystem at <mountpoint> (do it before pulling out a USB disk)",
                 MinArgs = 1,
@@ -154,9 +155,16 @@ internal static class MountCommands
             return;
         }
 
+        mountPoint = VfsPath.Normalize(mountPoint);
+        if (VfsManager.TryGetMount(mountPoint, out _))
+        {
+            Terminal.Error("Mount point is already in use: " + mountPoint);
+            return;
+        }
+
         if (!VfsManager.TryMount(FatBootstrap.DriverName, target, MountFlags.None, mountPoint, out _))
         {
-            Terminal.Error("Mount failed (not FAT or unreadable).");
+            Terminal.Error("Mount failed (not FAT, unreadable or mount point already in use).");
             return;
         }
 
@@ -195,7 +203,9 @@ internal static class MountCommands
     /// <summary>Moves the shell to the root when its directory was under <paramref name="mountPoint"/>.</summary>
     private static void LeaveMountPoint(ShellContext context, string mountPoint)
     {
-        if (context.Cwd == mountPoint || context.Cwd.StartsWith($"{mountPoint}{VfsPath.Separator}", StringComparison.Ordinal))
+        if (mountPoint == VfsPath.Root ||
+            string.Equals(context.Cwd, mountPoint, StringComparison.OrdinalIgnoreCase) ||
+            context.Cwd.StartsWith($"{mountPoint}{VfsPath.Separator}", StringComparison.OrdinalIgnoreCase))
         {
             context.Cwd = VfsPath.Root;
         }

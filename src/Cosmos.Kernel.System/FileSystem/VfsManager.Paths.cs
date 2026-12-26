@@ -63,20 +63,21 @@ public static partial class VfsManager
             return null;
         }
 
-        string result = path[0] == Path.DirectorySeparatorChar
+        string result = path[0] == DirectorySeparator
             ? path
-            : (CurrentDirectory == s_directorySeparatorString
-                ? Path.Combine(s_directorySeparatorString, path)
-                : Path.Combine(CurrentDirectory, path));
+            : JoinVfsPath(CurrentDirectory, path);
 
         int end = result.Length;
-        while (end > 1 && result[end - 1] == Path.DirectorySeparatorChar)
+        while (end > 1 && result[end - 1] == DirectorySeparator)
         {
             end--;
         }
 
         return end == result.Length ? result : result.Substring(0, end);
     }
+
+    private static string JoinVfsPath(string parent, string leaf) =>
+        parent == s_directorySeparatorString ? parent + leaf : parent + s_directorySeparatorString + leaf;
 
     /// <summary>Splits an absolute path into its parent path and leaf name
     /// ("/mnt/dir/file" → "/mnt/dir" + "file"; "/file" → "/" + "file").</summary>
@@ -102,16 +103,7 @@ public static partial class VfsManager
             return true;
         }
 
-        VfsMount[] mounts = s_mounts;
-        for (int i = 0; i < mounts.Length; i++)
-        {
-            if (string.Equals(mounts[i].MountPoint, fullPath, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return FindExactMount(s_mounts, fullPath) is not null;
     }
 
     /// <summary>Stats any node by absolute path. "/" always succeeds: when no mount
@@ -136,11 +128,12 @@ public static partial class VfsManager
 
     /// <summary>First path segments of all mount points — the directory names a
     /// listing of the virtual root shows while no filesystem is mounted at "/".</summary>
-    internal static string[] GetVirtualRootEntries()
+    internal static string[] GetVirtualRootEntries() => GetVirtualRootEntries(s_mounts);
+
+    internal static string[] GetVirtualRootEntries(IReadOnlyList<VfsMount> mounts)
     {
-        VfsMount[] mounts = s_mounts;
-        List<string> collected = new(mounts.Length);
-        for (int i = 0; i < mounts.Length; i++)
+        List<string> collected = new(mounts.Count);
+        for (int i = 0; i < mounts.Count; i++)
         {
             string mountPoint = mounts[i].MountPoint;
             if (mountPoint == s_directorySeparatorString)
@@ -148,12 +141,22 @@ public static partial class VfsManager
                 continue;
             }
 
-            int nextSeparator = mountPoint.IndexOf(Path.DirectorySeparatorChar, 1);
+            int nextSeparator = mountPoint.IndexOf(DirectorySeparator, 1);
             string firstSegment = nextSeparator < 0
                 ? mountPoint.Substring(1)
                 : mountPoint.Substring(1, nextSeparator - 1);
 
-            if (!collected.Contains(firstSegment))
+            bool known = false;
+            foreach (string previous in collected)
+            {
+                if (string.Equals(previous, firstSegment, PathComparison))
+                {
+                    known = true;
+                    break;
+                }
+            }
+
+            if (!known)
             {
                 collected.Add(firstSegment);
             }
@@ -283,7 +286,7 @@ public static partial class VfsManager
         }
 
         bool oldIsDirectory = oldStat.IsDirectory;
-        if (oldIsDirectory && newFullPath.StartsWith($"{oldFullPath}{s_directorySeparatorString}", StringComparison.Ordinal))
+        if (oldIsDirectory && newFullPath.Length > oldFullPath.Length && MountCovers(oldFullPath, newFullPath))
         {
             return false;
         }
@@ -313,7 +316,7 @@ public static partial class VfsManager
         // every non-empty node; the path comparison covers empty files.
         bool sameEntry = destinationExists
             && ((oldStat.InodeNumber != 0 && newStat.InodeNumber == oldStat.InodeNumber)
-                || string.Equals(oldFullPath, newFullPath, StringComparison.OrdinalIgnoreCase));
+                || string.Equals(oldFullPath, newFullPath, PathComparison));
 
         if (destinationExists && !sameEntry)
         {
@@ -393,7 +396,7 @@ public static partial class VfsManager
             // resolved inode can be a fresh object — the path comparison is
             // the reliable fallback there (OrdinalIgnoreCase for FAT-style
             // case-insensitive namespaces).
-            if (string.Equals(handle.OpenedPath, fullPath, StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(handle.OpenedPath, fullPath, PathComparison)
                 || (inode is not null && ReferenceEquals(handle.Inode, inode)))
             {
                 handle.PendingUnlinkPath = fullPath;
@@ -408,7 +411,7 @@ public static partial class VfsManager
     {
         for (int i = 0; i < s_openFileHandles.Count; i++)
         {
-            if (string.Equals(s_openFileHandles[i].PendingUnlinkPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(s_openFileHandles[i].PendingUnlinkPath, fullPath, PathComparison))
             {
                 return true;
             }
@@ -441,9 +444,7 @@ public static partial class VfsManager
             return;
         }
 
-        string backupPath = parentPath == s_directorySeparatorString
-            ? Path.Combine(s_directorySeparatorString, backupLeaf)
-            : Path.Combine(parentPath, backupLeaf);
+        string backupPath = JoinVfsPath(parentPath, backupLeaf);
 
         IVfsInode? backupInode = null;
         if (parent.TryLookup(backupLeaf, out IVfsNodeHandle? backupNode))
@@ -458,7 +459,7 @@ public static partial class VfsManager
         for (int i = 0; i < s_openFileHandles.Count; i++)
         {
             VfsFileHandle handle = s_openFileHandles[i];
-            if (string.Equals(handle.OpenedPath, originalFullPath, StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(handle.OpenedPath, originalFullPath, PathComparison)
                 || (backupInode is not null && ReferenceEquals(handle.Inode, backupInode)))
             {
                 handle.PendingUnlinkPath = backupPath;

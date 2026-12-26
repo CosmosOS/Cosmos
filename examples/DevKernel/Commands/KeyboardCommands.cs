@@ -1,5 +1,6 @@
 using Cosmos.Kernel.System.Input;
 using Cosmos.Kernel.System.Input.Layouts;
+using Cosmos.Kernel.System.Sessions;
 using DevKernel.Shell;
 
 namespace DevKernel.Commands;
@@ -39,7 +40,35 @@ internal static class KeyboardCommands
 
                     SwitchLayout(args.GetLower(0));
                 },
+            },
+            new ShellCommand
+            {
+                Name = "keydiag",
+                Usage = "keydiag",
+                Description = "Show decoded key names, characters and Num Lock (Esc exits)",
+                Execute = static (context, args) => ShowKeyDiagnostics(),
             });
+    }
+
+    private static void ShowKeyDiagnostics()
+    {
+        if (!KeyboardManager.IsEnabled || SessionManager.Current is not { IsRemote: false })
+        {
+            Terminal.Error("Key diagnostics require a local keyboard session.");
+            return;
+        }
+
+        Terminal.Info("Press navigation keys and toggle Num Lock. Esc returns to the shell.");
+        while (true)
+        {
+            KeyEvent key = KeyboardManager.ReadKey();
+            if (key.Key == Key.Escape)
+            {
+                return;
+            }
+
+            Terminal.Info($"{key.Key} char=U+{(int)key.KeyChar:X4} modifiers={key.Modifiers} NumLock={KeyboardManager.NumLock}");
+        }
     }
 
     private static void SwitchLayout(string name)
