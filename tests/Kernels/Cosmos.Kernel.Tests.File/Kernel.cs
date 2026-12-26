@@ -30,7 +30,7 @@ public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 56;
+    private const ushort ExpectedTestCount = 58;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -773,6 +773,37 @@ public class Kernel : Sys.Kernel
             Assert.Equal(Written, FileByteAt(stream, MappedByteOffset), "its byte is on the file");
         });
 
+        TR.Run("Test_MemoryMappedFile_WriterAfterReadOnlyOpen", () =>
+        {
+            // Two opens of one file share its mapped bytes, and each view
+            // writes back through the open it was mapped from: here the
+            // file is mapped through a read-only open before the writer's.
+            const byte Written = 0x4D;
+            File.WriteAllBytes("/mnt/mmf/opens.bin", new byte[MappedFileBytes]);
+            using FileStream readOnly = new("/mnt/mmf/opens.bin", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using FileStream readWrite = new("/mnt/mmf/opens.bin", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            using MemoryMappedFile readerMap = MapFile(readOnly, MemoryMappedFileAccess.Read);
+            using MemoryMappedViewAccessor reader = readerMap.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            using MemoryMappedFile writerMap = MapFile(readWrite);
+            MemoryMappedViewAccessor writer = writerMap.CreateViewAccessor();
+            writer.Write(MappedByteOffset, Written);
+            Assert.True(DoesNotThrow(writer.Flush), "the writer's Flush goes through its own open");
+            Assert.Equal(Written, FileByteAt(readWrite, MappedByteOffset), "the writer's byte reaches the file");
+            Assert.Equal(Written, reader.ReadByte(MappedByteOffset), "the reader's view shows it");
+            Assert.True(DoesNotThrow(writer.Dispose), "the writer's view is flushed and unmapped");
+        });
+
+        TR.Run("Test_MemoryMappedFile_WritableViewOfReadOnlyOpen_Refused", () =>
+        {
+            // mmap refuses a writable shared view of a descriptor that is
+            // not open for writing, and the BCL reports it when the view is
+            // made, not at its first Flush.
+            File.WriteAllBytes("/mnt/mmf/readonly.bin", new byte[MappedFileBytes]);
+            using FileStream readOnly = new("/mnt/mmf/readonly.bin", FileMode.Open, FileAccess.Read);
+            using MemoryMappedFile map = MapFile(readOnly);
+            Assert.True(ViewRefusal(map) is UnauthorizedAccessException, "a writable view of a read-only open is refused with UnauthorizedAccessException");
+        });
+
         TR.Finish();
 
         Log.WriteString("\n[Tests Complete - System Halting]\n");
@@ -830,9 +861,9 @@ public class Kernel : Sys.Kernel
     }
 
     /// <summary>A map over the whole of an open file, which stays open.</summary>
-    private static MemoryMappedFile MapFile(FileStream stream)
+    private static MemoryMappedFile MapFile(FileStream stream, MemoryMappedFileAccess access = MemoryMappedFileAccess.ReadWrite)
     {
-        return MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+        return MemoryMappedFile.CreateFromFile(stream, null, 0, access, HandleInheritability.None, leaveOpen: true);
     }
 
     /// <summary>The byte a file holds at an offset, read through its descriptor

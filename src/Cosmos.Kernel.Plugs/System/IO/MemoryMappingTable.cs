@@ -22,10 +22,12 @@ namespace Cosmos.Kernel.Plugs.System.IO;
 /// </summary>
 /// <remarks>
 /// A writable shared view reaches the file when it is synced or unmapped,
-/// through <see cref="FileDescriptorTable"/>. Like that table, this one
-/// assumes single-threaded use and takes no locks. The block is sized to the
-/// file when its first view is made: a view past it, of a file that grew
-/// while views were open, is refused until the last of them is unmapped.
+/// through the open file it was mapped from. It holds that open file until
+/// it is unmapped: closing the descriptor frees the number alone. Like
+/// <see cref="FileDescriptorTable"/>, this table assumes single-threaded
+/// use and takes no locks. The block is sized to the file when its first
+/// view is made: a view past it, of a file that grew while views were open,
+/// is refused until the last of them is unmapped.
 /// </remarks>
 internal static unsafe class MemoryMappingTable
 {
@@ -59,6 +61,20 @@ internal static unsafe class MemoryMappingTable
 
         if (!anonymous && shared)
         {
+            FileDescriptorTable.OpenFileState? openFile = FileDescriptorTable.GetOpenFile(fd);
+            if (openFile is null)
+            {
+                return PalError.EBADF;
+            }
+
+            // mmap(2): the descriptor is open for reading, and for writing
+            // too when the shared view may write.
+            bool writable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
+            if (!openFile.Readable || (writable && !openFile.Writable))
+            {
+                return PalError.EACCES;
+            }
+
             PalError statError = FileDescriptorTable.StatDescriptor(fd, out PalSys.FileStatus status);
             if (statError != PalError.SUCCESS)
             {
@@ -77,25 +93,13 @@ internal static unsafe class MemoryMappingTable
                 // sets the file's length to a map's capacity before its first
                 // view and refuses a view past it, so the views of one map fit.
                 nuint capacity = Math.Max(required, (nuint)status.Size);
-                var openFile = FileDescriptorTable.GetOpenFile(fd);
-
-                if (openFile is null || !openFile.Readable)
-                {
-                    return PalError.EBADF;
-                }
-
-                if (!openFile.TryAddRef())
-                {
-                    return PalError.EINVAL;
-                }
-
-                sharedMapping = CreateSharedFileMapping(fileId, openFile, capacity);
+                sharedMapping = CreateSharedFileMapping(fileId, capacity);
                 if (sharedMapping is null)
                 {
                     return PalError.ENOMEM;
                 }
 
-                PalError readError = ReadSharedFileMapping(sharedMapping);
+                PalError readError = ReadSharedFileMapping(sharedMapping, openFile);
                 if (readError != PalError.SUCCESS)
                 {
                     RemoveSharedFileMapping(sharedMapping);
@@ -111,8 +115,7 @@ internal static unsafe class MemoryMappingTable
             }
 
             IntPtr mappingAddress = (IntPtr)((byte*)sharedMapping.Backing + (nuint)offset);
-            bool writable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
-            if (!TryAddMapping(mappingAddress, length, offset, writable, sharedMapping))
+            if (!TryAddMapping(mappingAddress, length, offset, writable, sharedMapping, openFile))
             {
                 if (createdSharedMapping)
                 {
@@ -174,7 +177,7 @@ internal static unsafe class MemoryMappingTable
         }
 
         bool mappingWritable = (protections & PalSys.MemoryMappedProtections.PROT_WRITE) != 0;
-        if (!TryAddMapping((IntPtr)memory, length, offset, mappingWritable, null))
+        if (!TryAddMapping((IntPtr)memory, length, offset, mappingWritable, null, null))
         {
             NativeMemory.Free(memory);
             return PalError.ENOMEM;
@@ -252,9 +255,9 @@ internal static unsafe class MemoryMappingTable
     }
 
     /// <summary>
-    /// Creates a new shared backing for a file descriptor.
+    /// Creates a new shared backing for a file.
     /// </summary>
-    private static SharedFileMapping? CreateSharedFileMapping(UInt128 fileId, FileDescriptorTable.OpenFileState openFile, nuint capacity)
+    private static SharedFileMapping? CreateSharedFileMapping(UInt128 fileId, nuint capacity)
     {
         void* backing;
         try
@@ -277,7 +280,7 @@ internal static unsafe class MemoryMappingTable
         SharedFileMapping mapping;
         try
         {
-            mapping = new SharedFileMapping(fileId, (IntPtr)backing, capacity, openFile);
+            mapping = new SharedFileMapping(fileId, (IntPtr)backing, capacity);
             s_sharedFileMappings.Add(mapping);
         }
         catch (OutOfMemoryException)
@@ -294,20 +297,32 @@ internal static unsafe class MemoryMappingTable
     /// </summary>
     /// <param name="address">The base address of the view.</param>
     /// <param name="length">The length of the view.</param>
-    /// <param name="fd">The file descriptor backing the view, or -1</param>
     /// <param name="offset">The offset in the file backing the view.</param>
     /// <param name="writable">Whether the view is writable.</param>
     /// <param name="sharedFileMapping">The shared backing for the view, or null if the view is private.</param>
-    /// <returns>True if the mapping was added successfully; false if there was not enough memory.</returns>
-    private static bool TryAddMapping(IntPtr address, ulong length, long offset, bool writable, SharedFileMapping? sharedFileMapping)
+    /// <param name="openFile">
+    /// The open file a shared view is mapped from, or <see langword="null"/> for a private view.
+    /// The view takes a reference on it here, which <see cref="ReleaseMapping"/> gives back.
+    /// </param>
+    /// <returns>
+    /// True if the mapping was added successfully; false if there was not enough memory
+    /// or the open file could not be held, and then no reference is left on it.
+    /// </returns>
+    private static bool TryAddMapping(IntPtr address, ulong length, long offset, bool writable, SharedFileMapping? sharedFileMapping, FileDescriptorTable.OpenFileState? openFile)
     {
+        if (openFile is not null && !openFile.TryAddRef())
+        {
+            return false;
+        }
+
         try
         {
-            s_mappings.Add(new MappingState(address, length, offset, writable, sharedFileMapping));
+            s_mappings.Add(new MappingState(address, length, offset, writable, sharedFileMapping, openFile));
             return true;
         }
         catch (OutOfMemoryException)
         {
+            openFile?.Release();
             return false;
         }
     }
@@ -316,14 +331,10 @@ internal static unsafe class MemoryMappingTable
     /// Load the file content into the shared view. Stops at EOF or backing capacity.
     /// </summary>
     /// <param name="mapping">The shared view to read into.</param>
-    private static PalError ReadSharedFileMapping(SharedFileMapping mapping)
+    /// <param name="openFile">The open file to read through, which <see cref="Map"/> checked is open for reading.</param>
+    private static PalError ReadSharedFileMapping(SharedFileMapping mapping, FileDescriptorTable.OpenFileState openFile)
     {
-        if (!mapping.OpenFile.Readable)
-        {
-            return PalError.EBADF;
-        }
-
-        var fileHandle = mapping.OpenFile.Handle;
+        var fileHandle = openFile.Handle;
 
         long saved = fileHandle.Position;
         if (!fileHandle.TrySeek(0, SeekWhence.Set))
@@ -352,7 +363,7 @@ internal static unsafe class MemoryMappingTable
     }
 
     /// <summary>
-    /// Finds the shared file mapping associated with a descriptor.
+    /// Finds the shared file mapping of a file.
     /// </summary>
     /// <param name="id">The identifier of the shared file mapping.</param>
     /// <returns>The mapping record, or null if none exists.</returns>
@@ -380,7 +391,9 @@ internal static unsafe class MemoryMappingTable
     }
 
     /// <summary>
-    /// Persists the requested amount of bytes of a shared view back to its file.
+    /// Persists the requested amount of bytes of a shared view back to its file,
+    /// through the open file the view was mapped from, which may write:
+    /// <see cref="Map"/> refuses a writable view of one that may not.
     /// </summary>
     /// <param name="mapping">Mapping of the shared view to sync.</param>
     /// <param name="length">Amount of bytes to write back.</param>
@@ -391,12 +404,7 @@ internal static unsafe class MemoryMappingTable
             return PalError.SUCCESS;
         }
 
-        if (!mapping.SharedFileMapping.OpenFile.Writable)
-        {
-            return PalError.EBADF;
-        }
-
-        var fileHandle = mapping.SharedFileMapping.OpenFile.Handle;
+        var fileHandle = mapping.OpenFile.Handle;
 
         long saved = fileHandle.Position;
         if (!fileHandle.TrySeek(mapping.Offset, SeekWhence.Set))
@@ -436,7 +444,8 @@ internal static unsafe class MemoryMappingTable
     /// read-only entry first and <c>msync</c> the writable one, so the entry
     /// that stays can write the range back for as long as a view of it may
     /// write. A read-only view that outlives its writable twin is therefore
-    /// written back once more when it is unmapped.
+    /// written back once more when it is unmapped, through the open file of
+    /// the writable one, which that entry still holds.
     /// </remarks>
     /// <param name="address">The base address the call was given.</param>
     /// <param name="length">The length the call was given.</param>
@@ -470,7 +479,7 @@ internal static unsafe class MemoryMappingTable
     }
 
     /// <summary>
-    /// Releases the backing memory for a mapping view.
+    /// Releases the backing memory for a mapping view, and a shared view's hold on its open file.
     /// </summary>
     private static void ReleaseMapping(MappingState mapping)
     {
@@ -488,9 +497,10 @@ internal static unsafe class MemoryMappingTable
         if (sharedMapping.RefCount == 0)
         {
             RemoveSharedFileMapping(sharedMapping);
-            // Release the file reference held by the shared mapping.
-            sharedMapping.OpenFile.Release();
             NativeMemory.Free((void*)sharedMapping.Backing);
         }
+
+        // Release the file reference held by the view.
+        mapping.OpenFile.Release();
     }
 }
