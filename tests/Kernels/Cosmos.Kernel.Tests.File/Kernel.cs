@@ -30,13 +30,18 @@ public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 59;
+    private const ushort ExpectedTestCount = 62;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
 
     /// <summary>Where the same volume is mounted again with <see cref="MountFlags.ReadOnly"/>.</summary>
     private const string ReadOnlyMountPoint = "/ro";
+
+    /// <summary>Where .NET puts its temporary files: the cells that need them
+    /// mount a second volume there.</summary>
+    private const string TemporaryMountPoint = "/tmp";
+    private const string TemporaryDriverName = "fat-temporary";
 
     /// <summary>Payload sizes: small buffers stay inside one 4 KiB cluster,
     /// the large one spans 24 clusters to exercise chain walking.</summary>
@@ -57,6 +62,8 @@ public class Kernel : Sys.Kernel
     private const int MappedPageBytes = 4096;
     private const int MappedFileBytes = 4 * MappedPageBytes;
     private const int MappedByteOffset = 7;
+
+    private static FatFileSystemType? s_temporaryDriver;
 
     protected override void BeforeRun()
     {
@@ -591,6 +598,8 @@ public class Kernel : Sys.Kernel
             Assert.True(CompressThrowsNotSupported(), "compressing must raise IOException wrapping PlatformNotSupportedException");
         });
 
+        byte[] storedEntry = CompressionFixtures.Payload(CompressionFixtures.ZipStoredLines, 0);
+
         TR.Run("Test_ZipArchive_Read_StoredAndDeflated", () =>
         {
             // The BCL's ZipArchive over a stream, on an archive of Python's
@@ -598,10 +607,50 @@ public class Kernel : Sys.Kernel
             // at a time. .NET 11 checks the CRC-32 of every entry it reads,
             // through the plug's crc32, and reports a wrong one as
             // InvalidDataException; .NET 10 checks none.
-            using ZipArchive archive = new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.ZipBase64)),
-                ZipArchiveMode.Read);
-            Assert.Equal(CompressionFixtures.Payload(CompressionFixtures.ZipStoredLines, 0), ReadZipEntry(archive, "stored.txt"));
+            using ZipArchive archive = OpenZip();
+            Assert.Equal(storedEntry, ReadZipEntry(archive, "stored.txt"));
             Assert.Equal(firstPayload, ReadZipEntry(archive, "deflated.txt"));
+        });
+
+        TR.Run("Test_ZipArchive_ExtractToDirectory", () =>
+        {
+            // Nothing to overwrite, so no temporary file is made; the kernel
+            // still links the code that makes one.
+            using ZipArchive archive = OpenZip();
+            archive.ExtractToDirectory("/mnt/unzipped");
+            Assert.Equal(storedEntry, File.ReadAllBytes("/mnt/unzipped/stored.txt"));
+            Assert.Equal(firstPayload, File.ReadAllBytes("/mnt/unzipped/deflated.txt"));
+        });
+
+        TR.Run("Test_GetTempFileName", () =>
+        {
+            Assert.True(TempFileThrowsDirectoryNotFound(), "with no /tmp, GetTempFileName should raise DirectoryNotFoundException");
+            MountTemporaryVolume();
+            string first = Path.GetTempFileName();
+            string second = Path.GetTempFileName();
+            Assert.True(first.StartsWith("/tmp/tmp", StringComparison.Ordinal) && first.EndsWith(".tmp", StringComparison.Ordinal), first);
+            Assert.False(first.Contains("XXXXXX", StringComparison.Ordinal), "the template's six X should be replaced");
+            Assert.False(string.Equals(first, second, StringComparison.OrdinalIgnoreCase), "two temporary files should have two names");
+            Assert.Equal(0L, new FileInfo(first).Length);
+            Assert.Equal(2, Directory.GetFiles(TemporaryMountPoint).Length);
+            File.Delete(first);
+            File.Delete(second);
+            Assert.True(VfsManager.TryUnmount(TemporaryMountPoint));
+        });
+
+        TR.Run("Test_ZipArchive_ExtractToDirectory_Overwrite", () =>
+        {
+            // .NET 11 extracts over a file that exists through a temporary one
+            // that it moves there at the end, here across two mounts; .NET 10
+            // writes into the file. The old content is the longer one.
+            File.WriteAllBytes("/mnt/unzipped/stored.txt", MakePattern(SmallBinaryBytes, 9));
+            MountTemporaryVolume();
+            using ZipArchive archive = OpenZip();
+            archive.ExtractToDirectory("/mnt/unzipped", overwriteFiles: true);
+            Assert.Equal(storedEntry, File.ReadAllBytes("/mnt/unzipped/stored.txt"));
+            Assert.Equal(firstPayload, File.ReadAllBytes("/mnt/unzipped/deflated.txt"));
+            Assert.Equal(0, Directory.GetFiles(TemporaryMountPoint).Length);
+            Assert.True(VfsManager.TryUnmount(TemporaryMountPoint));
         });
 
         // The BCL's BrotliStream and BrotliDecoder, unmodified, over the
@@ -963,6 +1012,35 @@ public class Kernel : Sys.Kernel
 
         using Stream content = entry.Open();
         return ReadAll(content, 100);
+    }
+
+    private static ZipArchive OpenZip()
+        => new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.ZipBase64)), ZipArchiveMode.Read);
+
+    /// <summary>Mounts a volume of its own on <see cref="TemporaryMountPoint"/>,
+    /// formatted once and mounted again by each cell that needs it.</summary>
+    private static void MountTemporaryVolume()
+    {
+        if (s_temporaryDriver is null)
+        {
+            s_temporaryDriver = new FatFileSystemType(FileTestVolume.Create("MEMTMP16"));
+            Assert.True(VfsManager.RegisterFileSystem(TemporaryDriverName, s_temporaryDriver));
+        }
+
+        Assert.True(VfsManager.TryMount(TemporaryDriverName, "", MountFlags.None, TemporaryMountPoint, out VfsMount? _), "mounting a volume on /tmp");
+    }
+
+    private static bool TempFileThrowsDirectoryNotFound()
+    {
+        try
+        {
+            Path.GetTempFileName();
+            return false;
+        }
+        catch (Exception e)
+        {
+            return e is DirectoryNotFoundException;
+        }
     }
 
     private static bool CompressThrowsNotSupported()

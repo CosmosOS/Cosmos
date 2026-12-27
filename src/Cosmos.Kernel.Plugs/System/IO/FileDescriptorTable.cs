@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
 using PalError = global::Interop.Error;
@@ -36,6 +37,12 @@ internal static unsafe class FileDescriptorTable
     private const int DirectoryNameBufferBytes = (3 * 255) + 1;
 
     private const int CopyChunkBytes = 32 * 1024;
+
+    /// <summary>Names tried for a temporary file before giving up with EEXIST.</summary>
+    private const int MaxTemporaryNameAttempts = 100;
+
+    /// <summary>S_IRUSR | S_IWUSR, the mode mkstemps creates its file with.</summary>
+    private const int TemporaryFileMode = 0x180;
 
     /// <summary>Access-mode bits inside <see cref="PalSys.OpenFlags"/> (O_RDONLY/O_WRONLY/O_RDWR).</summary>
     private const PalSys.OpenFlags AccessModeMask = (PalSys.OpenFlags)0xF;
@@ -207,6 +214,32 @@ internal static unsafe class FileDescriptorTable
         s_openFiles[slot] = new OpenFileState(handle, fullPath, readable, writable);
         fd = slot + FirstFileDescriptor;
         return PalError.SUCCESS;
+    }
+
+    /// <summary>mkstemps: writes letters and digits over the <c>XXXXXX</c> that stands
+    /// before the template's suffix until the path names nothing, then creates that
+    /// file, open for reading and writing.</summary>
+    internal static PalError CreateTemporaryFile(byte* template, int suffixLength, out int fd)
+    {
+        fd = -1;
+
+        ReadOnlySpan<byte> placeholder = "XXXXXX"u8;
+        ReadOnlySpan<byte> path = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(template);
+        int start = path.Length - suffixLength - placeholder.Length;
+        if (suffixLength < 0 || start < 0 || !path.Slice(start, placeholder.Length).SequenceEqual(placeholder))
+        {
+            return PalError.EINVAL;
+        }
+
+        Span<byte> unique = new(template + start, placeholder.Length);
+        PalError error = PalError.EEXIST;
+        for (int attempt = 0; attempt < MaxTemporaryNameAttempts && error == PalError.EEXIST; attempt++)
+        {
+            Random.Shared.GetItems("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"u8, unique);
+            error = Open(Encoding.UTF8.GetString(path), PalSys.OpenFlags.O_RDWR | PalSys.OpenFlags.O_CREAT | PalSys.OpenFlags.O_EXCL, TemporaryFileMode, out fd);
+        }
+
+        return error;
     }
 
     internal static PalError Close(int fd)
