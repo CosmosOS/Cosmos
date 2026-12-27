@@ -15,7 +15,7 @@ internal static unsafe partial class ExceptionHelper
     // Maximum stack frames to walk: a guard against a corrupt frame chain, the walk ends at
     // the bottom of the stack first. Deep enough for a throw a few hundred frames below its
     // catch, as an interpreter's error raised from nested callbacks is.
-    private const int MAX_STACK_FRAMES = 4096;
+    internal const int MAX_STACK_FRAMES = 4096;
 
     // Assembly funclet callers - use nint for object reference since P/Invoke doesn't support object.
     [LibraryImport("*", EntryPoint = "RhpCallCatchFunclet")]
@@ -181,7 +181,7 @@ internal static unsafe partial class ExceptionHelper
     /// captured by <c>RhpThrowEx</c>: copy the callee-saved registers (plus SP and IP) into the
     /// register table, then set every per-register rule to <c>SameValue</c>.
     /// </summary>
-    private static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext);
+    internal static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext);
 
     /// <summary>
     /// Pin the frame register (RBP on x64, FP on ARM64) to <paramref name="framePointer"/> in the
