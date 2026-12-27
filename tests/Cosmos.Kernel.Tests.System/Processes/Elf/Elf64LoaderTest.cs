@@ -13,7 +13,7 @@ public class Elf64LoaderTest
     private const int Header = 64;
     private const int Phdr = 56;
     private const int Second = Header + Phdr;
-    private static readonly ElfLoadPolicy Policy = new(ElfMachine.X64, 0x1000, 0x80000000, 4096, 0x100000);
+    private static readonly ElfLoadPolicy s_policy = new(ElfMachine.X64, 0x1000, 0x80000000, 4096, 0x100000);
 
     private static void Put16(byte[] data, int offset, ushort value) =>
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(offset, 2), value);
@@ -61,7 +61,7 @@ public class Elf64LoaderTest
         ElfLoadPolicy? policy = null)
     {
         var target = new TestTarget();
-        Assert.That(Elf64ImageLoader.Load(data, policy ?? Policy, target, out var plan), Is.EqualTo(expected));
+        Assert.That(Elf64ImageLoader.Load(data, policy ?? s_policy, target, out var plan), Is.EqualTo(expected));
         Assert.That(plan, Is.Null);
         Assert.That(target.Calls, Is.Zero, "Invalid image must not touch its address space.");
         Assert.That(target.Rollbacks, Is.Zero);
@@ -73,7 +73,7 @@ public class Elf64LoaderTest
     {
         var architecture = (ElfMachine)machine;
         var data = Executable(architecture);
-        Assert.That(Elf64Parser.Parse(data, Policy with { Machine = architecture }, out var plan),
+        Assert.That(Elf64Parser.Parse(data, s_policy with { Machine = architecture }, out var plan),
             Is.EqualTo(ElfLoadStatus.Success));
         Assert.That(plan, Is.Not.Null);
         Elf64LoadPlan result = plan!;
@@ -192,20 +192,20 @@ public class Elf64LoaderTest
     public void OutOfUserWindowIsRejected()
     {
         var data = Executable();
-        Put64(data, Second + 16, Policy.UserEnd);
+        Put64(data, Second + 16, s_policy.UserEnd);
         Reject(data);
     }
 
     [Test]
     public void MappedBytesAreBounded()
     {
-        Reject(Executable(), ElfLoadStatus.ResourceLimit, Policy with { MaximumMappedBytes = 0x2000 });
+        Reject(Executable(), ElfLoadStatus.ResourceLimit, s_policy with { MaximumMappedBytes = 0x2000 });
     }
 
     [Test]
     public void ZeroLengthUserWindowIsRejected()
     {
-        Reject(Executable(), ElfLoadStatus.InvalidPolicy, Policy with { UserEnd = Policy.UserStart });
+        Reject(Executable(), ElfLoadStatus.InvalidPolicy, s_policy with { UserEnd = s_policy.UserStart });
     }
 
     [TestCase(0x100UL)]
@@ -229,7 +229,7 @@ public class Elf64LoaderTest
     {
         var data = Executable(ElfMachine.Arm64);
         Put64(data, 24, BaseAddress + 0x201);
-        Reject(data, policy: Policy with { Machine = ElfMachine.Arm64 });
+        Reject(data, policy: s_policy with { Machine = ElfMachine.Arm64 });
     }
 
     [Test]
@@ -252,7 +252,7 @@ public class Elf64LoaderTest
         Put64(data, phdr + 16, BaseAddress + Header);
         Put64(data, phdr + 32, 3 * Phdr);
         Put64(data, phdr + 40, 3 * Phdr);
-        Assert.That(Elf64Parser.Parse(data, Policy, out var plan), Is.EqualTo(ElfLoadStatus.Success));
+        Assert.That(Elf64Parser.Parse(data, s_policy, out var plan), Is.EqualTo(ElfLoadStatus.Success));
         Assert.That(plan!.ProgramHeaderAddress, Is.EqualTo(BaseAddress + Header));
         Put64(data, phdr + 16, BaseAddress + Header + 8);
         Reject(data);
@@ -266,7 +266,7 @@ public class Elf64LoaderTest
         Segment(data, Second, 6, 0x1100, BaseAddress + 0x2100, 4, 0x200);
         data[0x1100] = 0xAB;
         var target = new TestTarget();
-        Assert.That(Elf64ImageLoader.Load(data, Policy, target, out _), Is.EqualTo(ElfLoadStatus.Success));
+        Assert.That(Elf64ImageLoader.Load(data, s_policy, target, out _), Is.EqualTo(ElfLoadStatus.Success));
         byte[] page = target.Pages[BaseAddress + 0x2000];
         Assert.That(page[..0x100], Is.All.EqualTo((byte)0));
         Assert.That(page[0x100], Is.EqualTo((byte)0xAB));
@@ -292,7 +292,7 @@ public class Elf64LoaderTest
         Put16(data, 56, 3);
         Put32(data, stack, 0x6474e551);
         Put32(data, stack + 4, 6);
-        Assert.That(Elf64Parser.Parse(data, Policy, out _), Is.EqualTo(ElfLoadStatus.Success));
+        Assert.That(Elf64Parser.Parse(data, s_policy, out _), Is.EqualTo(ElfLoadStatus.Success));
     }
 
     [Test]
@@ -300,7 +300,7 @@ public class Elf64LoaderTest
     {
         var target = new TestTarget();
         byte[] image = Executable();
-        Assert.That(Elf64ImageLoader.Load(image, Policy, target, out var plan), Is.EqualTo(ElfLoadStatus.Success));
+        Assert.That(Elf64ImageLoader.Load(image, s_policy, target, out var plan), Is.EqualTo(ElfLoadStatus.Success));
         Assert.That(plan, Is.Not.Null);
         Assert.That(target.Rollbacks, Is.Zero);
         Assert.That(target.Committed, Is.True);
@@ -325,7 +325,7 @@ public class Elf64LoaderTest
     public void FailedOperationRollsBackEveryMapping(int failAt)
     {
         var target = new TestTarget { FailAt = failAt };
-        Assert.That(Elf64ImageLoader.Load(Executable(), Policy, target, out var plan),
+        Assert.That(Elf64ImageLoader.Load(Executable(), s_policy, target, out var plan),
             Is.EqualTo(ElfLoadStatus.MappingFailed));
         Assert.That(plan, Is.Null);
         Assert.That(target.Rollbacks, Is.EqualTo(1));

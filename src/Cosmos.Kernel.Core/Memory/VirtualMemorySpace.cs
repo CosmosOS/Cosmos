@@ -39,9 +39,9 @@ internal sealed class VirtualMemorySpace : IDisposable
     private const UserPagePermissions Writable = UserPagePermissions.Read | UserPagePermissions.Write;
     private sealed class Mapping
     {
-        internal required ProcessPageAccount.Page Page;
-        internal UserPagePermissions Permissions = Writable;
-        internal bool Finalized;
+        internal required ProcessPageAccount.Page _page;
+        internal UserPagePermissions _permissions = Writable;
+        internal bool _finalized;
     }
 
     private readonly AddressSpaceLifetime _lifetime = new();
@@ -86,10 +86,10 @@ internal sealed class VirtualMemorySpace : IDisposable
         if (!IsSealed || (permissions != Writable &&
             permissions != (UserPagePermissions.Read | UserPagePermissions.Execute)) ||
             address - page > PageSize - 8 ||
-            !_pages.TryGetValue(page, out Mapping? mapping) || !mapping.Finalized ||
-            mapping.Permissions != permissions || _table is not X64InactiveProcessPageTable x64 ||
+            !_pages.TryGetValue(page, out Mapping? mapping) || !mapping._finalized ||
+            mapping._permissions != permissions || _table is not X64InactiveProcessPageTable x64 ||
             !x64.TryGetLeafEntry(page, out ulong entry) ||
-            (entry & 0x000FFFFFFFFFF000UL) != mapping.Page.PhysicalAddress ||
+            (entry & 0x000FFFFFFFFFF000UL) != mapping._page.PhysicalAddress ||
             (entry & ~0x000FFFFFFFFFF000UL) != (permissions ==
                 (UserPagePermissions.Read | UserPagePermissions.Execute) ? 5UL : 0x8000000000000007UL))
         {
@@ -183,7 +183,7 @@ internal sealed class VirtualMemorySpace : IDisposable
                     return Fail();
                 }
                 // Account owns the page even if metadata allocation or mapping fails.
-                _pages.Add(p, new Mapping { Page = page });
+                _pages.Add(p, new Mapping { _page = page });
                 if (!_table!.TryMapPage(p, page.PhysicalAddress, Writable))
                 {
                     return Fail();
@@ -207,7 +207,7 @@ internal sealed class VirtualMemorySpace : IDisposable
         ulong end = address + bytes;
         for (ulong p = PageBase(address); p < end; p += PageSize)
         {
-            if (!_pages.TryGetValue(p, out Mapping? mapping) || mapping.Finalized)
+            if (!_pages.TryGetValue(p, out Mapping? mapping) || mapping._finalized)
             {
                 return false;
             }
@@ -226,7 +226,7 @@ internal sealed class VirtualMemorySpace : IDisposable
             ulong p = PageBase(address);
             int offset = (int)(address - p);
             int count = (int)Math.Min(bytes, PageSize - (ulong)offset);
-            _pages[p].Page.Bytes.Slice(offset, count).Clear();
+            _pages[p]._page.Bytes.Slice(offset, count).Clear();
             address += (ulong)count;
             bytes -= (ulong)count;
         }
@@ -244,7 +244,7 @@ internal sealed class VirtualMemorySpace : IDisposable
             ulong p = PageBase(address);
             int offset = (int)(address - p);
             int count = Math.Min(bytes.Length, (int)PageSize - offset);
-            bytes[..count].CopyTo(_pages[p].Page.Bytes.Slice(offset, count));
+            bytes[..count].CopyTo(_pages[p]._page.Bytes.Slice(offset, count));
             address += (ulong)count;
             bytes = bytes[count..];
         }
@@ -276,10 +276,10 @@ internal sealed class VirtualMemorySpace : IDisposable
                 {
                     return Fail();
                 }
-                _pages[p].Permissions = permissions;
+                _pages[p]._permissions = permissions;
                 // Supervisor population remains closed even if permissions are
                 // later changed back to RW within this inactive preparation.
-                _pages[p].Finalized = true;
+                _pages[p]._finalized = true;
             }
             return true;
         }
@@ -301,7 +301,7 @@ internal sealed class VirtualMemorySpace : IDisposable
         ulong end = address + bytes;
         for (ulong p = address; p < end; p += PageSize)
         {
-            if (!_pages.TryGetValue(p, out Mapping? mapping) || mapping.Page.Borrowers != 0)
+            if (!_pages.TryGetValue(p, out Mapping? mapping) || mapping._page._borrowers != 0)
             {
                 return false;
             }
@@ -318,7 +318,7 @@ internal sealed class VirtualMemorySpace : IDisposable
             }
             for (ulong p = address; p < end; p += PageSize)
             {
-                if (!_account.Release(_pages[p].Page))
+                if (!_account.Release(_pages[p]._page))
                 {
                     return Fail();
                 }
@@ -344,7 +344,7 @@ internal sealed class VirtualMemorySpace : IDisposable
         }
         if (_pages.TryGetValue(PageBase(address), out Mapping? mapping))
         {
-            info = new VirtualPageInfo(region, true, mapping.Permissions, mapping.Finalized);
+            info = new VirtualPageInfo(region, true, mapping._permissions, mapping._finalized);
         }
         else
         {
@@ -361,7 +361,7 @@ internal sealed class VirtualMemorySpace : IDisposable
         }
         foreach (Mapping mapping in _pages.Values)
         {
-            if (!mapping.Finalized)
+            if (!mapping._finalized)
             {
                 return false;
             }

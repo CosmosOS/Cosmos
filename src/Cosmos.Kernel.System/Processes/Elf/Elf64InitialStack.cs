@@ -49,7 +49,7 @@ internal static class Elf64InitialStackBuilder
     private const int WordBytes = 8;
 
     // No replacement encoding: embedded NUL and ill-formed UTF-16 are invalid.
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly UTF8Encoding s_utf8 = new(false, true);
 
     // All inputs must be immutable for the duration of this call.
     // random is supplied by the future kernel CSPRNG, never derived from a clock.
@@ -211,13 +211,13 @@ internal static class Elf64InitialStackBuilder
         {
             return ElfLoadStatus.ResourceLimit;
         }
-        int count = Utf8.GetByteCount(value);
+        int count = s_utf8.GetByteCount(value);
         if (count >= cursor)
         {
             return ElfLoadStatus.ResourceLimit;
         }
         cursor -= count + 1;
-        Utf8.GetBytes(value.AsSpan(), bytes.AsSpan(cursor, count));
+        s_utf8.GetBytes(value.AsSpan(), bytes.AsSpan(cursor, count));
         bytes[cursor + count] = 0;
         address = stackStart + (ulong)cursor;
         return ElfLoadStatus.Success;

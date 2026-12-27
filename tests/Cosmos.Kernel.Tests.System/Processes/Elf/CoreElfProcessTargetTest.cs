@@ -1,8 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Buffers.Binary;
-using Cosmos.Kernel.Core.Processes;
 using Cosmos.Kernel.Core.Memory;
+using Cosmos.Kernel.Core.Processes;
 using Cosmos.Kernel.HAL.Processes;
 using Cosmos.Kernel.System.Processes.Elf;
 using NUnit.Framework;
@@ -15,7 +15,7 @@ public class CoreElfProcessTargetTest
     private const ulong ImageBase = 0x400000;
     private const ulong StackTop = 0x70000000;
     private const int StackBytes = 8192;
-    private static readonly byte[] RandomBytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    private static readonly byte[] s_randomBytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
     private static ElfLoadPolicy Policy(ElfMachine machine = ElfMachine.X64) =>
         new(machine, 0x1000, 0x80000000, 4096, 0x100000);
@@ -53,7 +53,7 @@ public class CoreElfProcessTargetTest
         using var target = new CoreElfProcessTarget(Policy(architecture), 0x3000, policy => PreparedUserProcess.Create(policy, () => root, frames));
         byte[] image = Executable(architecture);
         Assert.That(Elf64ProcessLoader.LoadSnapshot(image, Policy(architecture), StackTop, StackBytes,
-            ["program", "argument"], ["LANG=C"], RandomBytes, target, out var metadata),
+            ["program", "argument"], ["LANG=C"], s_randomBytes, target, out var metadata),
             Is.EqualTo(ElfLoadStatus.Success));
         Assert.That(metadata.HasValue, Is.True);
         var layout = metadata!.Value;
@@ -63,29 +63,29 @@ public class CoreElfProcessTargetTest
         Assert.That(process.ResidentBytes, Is.EqualTo(0x3000UL));
         Assert.That(process.ReservedBytes, Is.EqualTo(0x4000UL));
         Assert.That(process.GuardAddress, Is.EqualTo(layout.GuardStart));
-        Assert.That(root.Pages.ContainsKey(layout.GuardStart), Is.False);
+        Assert.That(root._pages.ContainsKey(layout.GuardStart), Is.False);
         Assert.That(process.Context!.Value.EntryPoint, Is.EqualTo(layout.EntryPoint));
         Assert.That(process.Context!.Value.StackPointer, Is.EqualTo(layout.StackPointer));
         Assert.That(process.Context!.Value.Architecture, Is.EqualTo(
             machine == 62 ? ProcessMachine.X64 : ProcessMachine.Arm64));
-        Assert.That(root.Pages[ImageBase].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Execute));
-        Assert.That(root.Pages[layout.StackStart].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Write));
-        byte[] data = frames.ByPhysical(root.Pages[ImageBase].Physical).Data;
+        Assert.That(root._pages[ImageBase].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Execute));
+        Assert.That(root._pages[layout.StackStart].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Write));
+        byte[] data = frames.ByPhysical(root._pages[ImageBase].Physical)._data;
         Assert.That(data[..image.Length], Is.EqualTo(image));
         Assert.That(data[image.Length..], Is.All.EqualTo((byte)0));
         ulong stackPage = layout.StackPointer & ~4095UL;
-        byte[] stack = frames.ByPhysical(root.Pages[stackPage].Physical).Data;
+        byte[] stack = frames.ByPhysical(root._pages[stackPage].Physical)._data;
         Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stack.AsSpan((int)(layout.StackPointer - stackPage), 8)),
             Is.EqualTo(2UL));
         Assert.That(process.TryWrite(ImageBase, [1]), Is.False);
         Assert.That(process.TryMap(0x900000, 4096), Is.False);
         Assert.That(target.TakePreparedProcess(), Is.Null);
         target.Dispose();
-        Assert.That(frames.Items.All(f => !f.Disposed), Is.True);
+        Assert.That(frames._items.All(f => !f._disposed), Is.True);
         process.Dispose();
-        Assert.That(root.DestroyCount, Is.EqualTo(1));
-        Assert.That(root.Pages, Is.Empty);
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(root._destroyCount, Is.EqualTo(1));
+        Assert.That(root._pages, Is.Empty);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
         Assert.That(process.ResidentBytes, Is.Zero);
     }
 
@@ -100,16 +100,16 @@ public class CoreElfProcessTargetTest
     [TestCase(0, 0, 3)]
     public void FailureReleasesEveryAcquiredFrame(int allocate, int map, int protect)
     {
-        var frames = new Frames { FailAt = allocate };
-        var root = new Root(frames) { MapFailAt = map, ProtectFailAt = protect };
+        var frames = new Frames { _failAt = allocate };
+        var root = new Root(frames) { _mapFailAt = map, _protectFailAt = protect };
         using var target = new CoreElfProcessTarget(Policy(), 0x3000, policy => PreparedUserProcess.Create(policy, () => root, frames));
         Assert.That(Elf64ProcessLoader.LoadSnapshot(Executable(), Policy(), StackTop, StackBytes,
-            [], [], RandomBytes, target, out var metadata), Is.EqualTo(ElfLoadStatus.MappingFailed));
+            [], [], s_randomBytes, target, out var metadata), Is.EqualTo(ElfLoadStatus.MappingFailed));
         Assert.That(metadata, Is.Null);
         Assert.That(target.TakePreparedProcess(), Is.Null);
-        Assert.That(root.DestroyCount, Is.EqualTo(1));
-        Assert.That(root.Pages, Is.Empty);
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(root._destroyCount, Is.EqualTo(1));
+        Assert.That(root._pages, Is.Empty);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
         Assert.That(target.Begin(), Is.False);
     }
 
@@ -120,10 +120,10 @@ public class CoreElfProcessTargetTest
         var root = new Root(frames);
         using var target = new CoreElfProcessTarget(Policy(), 8192, policy => PreparedUserProcess.Create(policy, () => root, frames));
         Assert.That(Elf64ProcessLoader.LoadSnapshot(Executable(), Policy(), StackTop, StackBytes,
-            [], [], RandomBytes, target, out _), Is.EqualTo(ElfLoadStatus.MappingFailed));
-        Assert.That(frames.Items.Count, Is.EqualTo(1));
-        Assert.That(frames.Items[0].Disposed, Is.True);
-        Assert.That(root.DestroyCount, Is.EqualTo(1));
+            [], [], s_randomBytes, target, out _), Is.EqualTo(ElfLoadStatus.MappingFailed));
+        Assert.That(frames._items.Count, Is.EqualTo(1));
+        Assert.That(frames._items[0]._disposed, Is.True);
+        Assert.That(root._destroyCount, Is.EqualTo(1));
     }
 
     [Test]
@@ -132,8 +132,8 @@ public class CoreElfProcessTargetTest
         var frames = new Frames();
         using var target = new CoreElfProcessTarget(Policy(), 0x3000, policy => PreparedUserProcess.Create(policy, () => null, frames));
         Assert.That(Elf64ProcessLoader.LoadSnapshot(Executable(), Policy(), StackTop, StackBytes,
-            [], [], RandomBytes, target, out _), Is.EqualTo(ElfLoadStatus.MappingFailed));
-        Assert.That(frames.Items, Is.Empty);
+            [], [], s_randomBytes, target, out _), Is.EqualTo(ElfLoadStatus.MappingFailed));
+        Assert.That(frames._items, Is.Empty);
     }
 
     [Test]
@@ -149,7 +149,7 @@ public class CoreElfProcessTargetTest
         }, frames);
         Assert.That(process, Is.Null);
         Assert.That(acquired, Is.False);
-        Assert.That(frames.Items, Is.Empty);
+        Assert.That(frames._items, Is.Empty);
     }
 
     [Test]
@@ -163,9 +163,9 @@ public class CoreElfProcessTargetTest
         Assert.That(process.TryProtect(0x2000, 4096, (ProcessMemoryPermissions)8), Is.False);
         Assert.That(process.TryProtect(0x2000, 4096, ProcessMemoryPermissions.Read |
             ProcessMemoryPermissions.Write | ProcessMemoryPermissions.Execute), Is.False);
-        Assert.That(root.Pages[0x2000].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Write));
+        Assert.That(root._pages[0x2000].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Write));
         Assert.That(process.TryProtect(0x2000, 4096, ProcessMemoryPermissions.Read | ProcessMemoryPermissions.Execute), Is.True);
-        Assert.That(root.Pages[0x2000].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Execute));
+        Assert.That(root._pages[0x2000].Permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Execute));
     }
 
     [Test]
@@ -182,16 +182,16 @@ public class CoreElfProcessTargetTest
         Assert.That(owner.TryMap(0x5001, 4096), Is.False);
         Assert.That(owner.TryMap(ulong.MaxValue - 4095, 4096), Is.False);
         Assert.That(owner.TryWrite(0x2ffe, [1, 2, 3, 4]), Is.True);
-        Assert.That(frames.Items[0].Data[^2..], Is.EqualTo(new byte[] { 1, 2 }));
-        Assert.That(frames.Items[1].Data[..2], Is.EqualTo(new byte[] { 3, 4 }));
+        Assert.That(frames._items[0]._data[^2..], Is.EqualTo(new byte[] { 1, 2 }));
+        Assert.That(frames._items[1]._data[..2], Is.EqualTo(new byte[] { 3, 4 }));
         Assert.That(owner.TryZero(0x2fff, 2), Is.True);
-        Assert.That(frames.Items[0].Data[^2..], Is.EqualTo(new byte[] { 1, 0 }));
-        Assert.That(frames.Items[1].Data[..2], Is.EqualTo(new byte[] { 0, 4 }));
+        Assert.That(frames._items[0]._data[^2..], Is.EqualTo(new byte[] { 1, 0 }));
+        Assert.That(frames._items[1]._data[..2], Is.EqualTo(new byte[] { 0, 4 }));
         Assert.That(owner.TryProtect(0x2000, 4096, UserPagePermissions.Read | UserPagePermissions.Write |
             UserPagePermissions.Execute), Is.False);
         Assert.That(owner.TryProtect(0x3000, 4096, UserPagePermissions.Read), Is.True);
         Assert.That(owner.TryWrite(0x2ffe, [9, 9, 9, 9]), Is.False);
-        Assert.That(frames.Items[0].Data[^2..], Is.EqualTo(new byte[] { 1, 0 }));
+        Assert.That(frames._items[0]._data[^2..], Is.EqualTo(new byte[] { 1, 0 }));
         Assert.That(owner.TrySeal(0x2000), Is.False);
     }
 
@@ -199,16 +199,16 @@ public class CoreElfProcessTargetTest
     public void DestroyFailureRetainsFramesForRetry()
     {
         var frames = new Frames();
-        var root = new Root(frames) { ThrowDestroy = true };
+        var root = new Root(frames) { _throwDestroy = true };
         var owner = UnpublishedUserProcess.Create(UserProcessArchitecture.X64, 4096, 0x10000,
             4096, 4096, frames, () => root)!;
         Assert.That(owner.TryMap(0x2000, 4096), Is.True);
         Assert.Throws<InvalidOperationException>(() => owner.Dispose());
-        Assert.That(frames.Items[0].Disposed, Is.False);
+        Assert.That(frames._items[0]._disposed, Is.False);
         Assert.That(owner.TryWrite(0x2000, [1]), Is.False);
-        root.ThrowDestroy = false;
+        root._throwDestroy = false;
         owner.Dispose();
-        Assert.That(frames.Items[0].Disposed, Is.True);
+        Assert.That(frames._items[0]._disposed, Is.True);
     }
 
     [TestCase(0UL, 0x10000UL, 4096UL)]
@@ -231,7 +231,7 @@ public class CoreElfProcessTargetTest
         for (int shift = 39; shift >= 21; shift -= 9)
         {
             int index = (int)((address >> shift) & 511);
-            ulong entry = BinaryPrimitives.ReadUInt64LittleEndian(table.Data.AsSpan(index * 8, 8));
+            ulong entry = BinaryPrimitives.ReadUInt64LittleEndian(table._data.AsSpan(index * 8, 8));
             if (entry == 0)
             {
                 return 0;
@@ -239,7 +239,7 @@ public class CoreElfProcessTargetTest
             Assert.That(entry & ~PtePhysicalMask, Is.EqualTo(7UL), "User parent PTE flags");
             table = frames.ByPhysical(entry & PtePhysicalMask);
         }
-        return BinaryPrimitives.ReadUInt64LittleEndian(table.Data.AsSpan((int)((address >> 12) & 511) * 8, 8));
+        return BinaryPrimitives.ReadUInt64LittleEndian(table._data.AsSpan((int)((address >> 12) & 511) * 8, 8));
     }
 
     [Test]
@@ -252,22 +252,22 @@ public class CoreElfProcessTargetTest
             const ulong address = 0x400000, physical = 0x12345000;
             Assert.That(root.TryMapPage(address, physical, UserPagePermissions.Read | UserPagePermissions.Write), Is.True);
             Assert.That(root.TablePages, Is.EqualTo(4UL));
-            Assert.That(HardwareLeaf(frames, frames.Items[0], address), Is.EqualTo(physical | PteNx | 7));
+            Assert.That(HardwareLeaf(frames, frames._items[0], address), Is.EqualTo(physical | PteNx | 7));
             Assert.That(root.TryMapPage(address, physical, UserPagePermissions.Read), Is.False);
             Assert.That(root.TryProtectPage(address, UserPagePermissions.Read), Is.True);
-            Assert.That(HardwareLeaf(frames, frames.Items[0], address), Is.EqualTo(physical | PteNx | 5));
+            Assert.That(HardwareLeaf(frames, frames._items[0], address), Is.EqualTo(physical | PteNx | 5));
             Assert.That(root.TryProtectPage(address, UserPagePermissions.Read | UserPagePermissions.Execute), Is.True);
             Assert.That(root.TryGetLeafEntry(address, out ulong entry), Is.True);
             Assert.That(entry, Is.EqualTo(physical | 5));
-            Assert.That(HardwareLeaf(frames, frames.Items[0], address), Is.EqualTo(physical | 5));
+            Assert.That(HardwareLeaf(frames, frames._items[0], address), Is.EqualTo(physical | 5));
             Assert.That(root.TryProtectPage(address, UserPagePermissions.Read | UserPagePermissions.Write |
                 UserPagePermissions.Execute), Is.False);
             Assert.That(root.TryUnmapPage(address), Is.True);
-            Assert.That(HardwareLeaf(frames, frames.Items[0], address), Is.Zero);
+            Assert.That(HardwareLeaf(frames, frames._items[0], address), Is.Zero);
             Assert.That(root.TryUnmapPage(address), Is.False);
             Assert.That(root.TryMapPage(address, physical, UserPagePermissions.Read), Is.True);
             Assert.That(root.TablePages, Is.EqualTo(4UL));
-            Assert.That(frames.Items[0].Data[2048..], Is.All.EqualTo((byte)0));
+            Assert.That(frames._items[0]._data[2048..], Is.All.EqualTo((byte)0));
         }
         finally
         {
@@ -275,7 +275,7 @@ public class CoreElfProcessTargetTest
             root.Destroy();
         }
         Assert.That(root.TablePages, Is.Zero);
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
         Assert.That(root.TryMapPage(0x400000, 0x100000, UserPagePermissions.Read), Is.False);
     }
 
@@ -294,7 +294,7 @@ public class CoreElfProcessTargetTest
         {
             Assert.That(root.TryMapPage(address, physical, UserPagePermissions.Read), Is.False);
             Assert.That(root.TablePages, Is.EqualTo(1UL));
-            Assert.That(frames.Items[0].Data, Is.All.EqualTo((byte)0));
+            Assert.That(frames._items[0]._data, Is.All.EqualTo((byte)0));
         }
         finally
         {
@@ -308,29 +308,29 @@ public class CoreElfProcessTargetTest
         var frames = new Frames();
         byte[] image = Executable();
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(image, Policy(), 0x3000, StackTop, StackBytes,
-            ["program", "argument"], [], RandomBytes,
+            ["program", "argument"], [], s_randomBytes,
             policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
             out var prepared, out var metadata), Is.EqualTo(ElfLoadStatus.Success));
         using var process = prepared!;
         Assert.That(process.IsSealed, Is.True);
-        Assert.That(frames.Items.Count, Is.EqualTo(9));
+        Assert.That(frames._items.Count, Is.EqualTo(9));
         Assert.That(process.ResidentBytes, Is.EqualTo(0x3000UL));
-        Frame root = frames.Items[0];
+        Frame root = frames._items[0];
         var layout = metadata!.Value;
         ulong code = HardwareLeaf(frames, root, ImageBase);
         ulong stack = HardwareLeaf(frames, root, layout.StackPointer);
         Assert.That(code & ~PtePhysicalMask, Is.EqualTo(5UL));
         Assert.That(stack & ~PtePhysicalMask, Is.EqualTo(PteNx | 7));
         Assert.That(HardwareLeaf(frames, root, layout.GuardStart), Is.Zero);
-        Assert.That(root.Data[2048..], Is.All.EqualTo((byte)0));
-        byte[] codeBytes = frames.ByPhysical(code & PtePhysicalMask).Data;
+        Assert.That(root._data[2048..], Is.All.EqualTo((byte)0));
+        byte[] codeBytes = frames.ByPhysical(code & PtePhysicalMask)._data;
         Assert.That(codeBytes[..image.Length], Is.EqualTo(image));
         Assert.That(codeBytes[image.Length..], Is.All.EqualTo((byte)0));
-        byte[] stackBytes = frames.ByPhysical(stack & PtePhysicalMask).Data;
+        byte[] stackBytes = frames.ByPhysical(stack & PtePhysicalMask)._data;
         Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stackBytes.AsSpan((int)(layout.StackPointer & 4095), 8)),
             Is.EqualTo(2UL));
         process.Dispose();
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
     }
 
     [TestCase(1)]
@@ -344,14 +344,14 @@ public class CoreElfProcessTargetTest
     [TestCase(9)]
     public void X64ElfRollbackReleasesAllFramesAtEveryAllocationFailure(int failure)
     {
-        var frames = new Frames { FailAt = failure };
+        var frames = new Frames { _failAt = failure };
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(Executable(), Policy(), 0x3000, StackTop, StackBytes,
-            [], [], RandomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
+            [], [], s_randomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
             out var process, out var metadata), Is.EqualTo(ElfLoadStatus.MappingFailed));
         Assert.That(process, Is.Null);
         Assert.That(metadata, Is.Null);
-        Assert.That(frames.Items.Count, Is.EqualTo(failure - 1));
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.Count, Is.EqualTo(failure - 1));
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
     }
 
     [Test]
@@ -359,11 +359,11 @@ public class CoreElfProcessTargetTest
     {
         var frames = new Frames();
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(Executable(), Policy(), 0x3000, StackTop, StackBytes,
-            [], [], RandomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 5, frames),
+            [], [], s_randomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 5, frames),
             out var process, out var metadata), Is.EqualTo(ElfLoadStatus.MappingFailed));
         Assert.That(process, Is.Null);
         Assert.That(metadata, Is.Null);
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
     }
 
     [Test]
@@ -373,7 +373,7 @@ public class CoreElfProcessTargetTest
         var policy = new ProcessPreparationPolicy(ProcessMachine.Arm64, 4096, 0x10000, 4096, 4096);
         using var process = PreparedUserProcess.CreateX64Inactive(policy, 4, frames);
         Assert.That(process, Is.Null);
-        Assert.That(frames.Items, Is.Empty);
+        Assert.That(frames._items, Is.Empty);
     }
 
     [Test]
@@ -381,21 +381,21 @@ public class CoreElfProcessTargetTest
     {
         var frames = new Frames();
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(Executable(), Policy(), 0x3000, StackTop, StackBytes,
-            [], [], RandomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
+            [], [], s_randomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
             out var a, out _), Is.EqualTo(ElfLoadStatus.Success));
         using var first = a!;
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(Executable(), Policy(), 0x3000, StackTop, StackBytes,
-            [], [], RandomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
+            [], [], s_randomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames),
             out var b, out _), Is.EqualTo(ElfLoadStatus.Success));
         using var second = b!;
-        Frame firstRoot = frames.Items[0];
-        Frame secondRoot = frames.Items[9];
+        Frame firstRoot = frames._items[0];
+        Frame secondRoot = frames._items[9];
         ulong firstEntry = HardwareLeaf(frames, firstRoot, ImageBase);
         ulong secondEntry = HardwareLeaf(frames, secondRoot, ImageBase);
         Assert.That(firstEntry & PtePhysicalMask, Is.Not.EqualTo(secondEntry & PtePhysicalMask));
         first.Dispose();
-        Assert.That(frames.Items.Take(9).All(f => f.Disposed), Is.True);
-        Assert.That(frames.Items.Skip(9).All(f => !f.Disposed), Is.True);
+        Assert.That(frames._items.Take(9).All(f => f._disposed), Is.True);
+        Assert.That(frames._items.Skip(9).All(f => !f._disposed), Is.True);
         Assert.That(HardwareLeaf(frames, secondRoot, ImageBase), Is.EqualTo(secondEntry));
     }
 
@@ -424,26 +424,26 @@ public class CoreElfProcessTargetTest
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
         try
         {
-            Frame root = frames.Items[0];
-            Assert.That(root.Data[..2048], Is.All.EqualTo((byte)0));
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(2048, 8)),
+            Frame root = frames._items[0];
+            Assert.That(root._data[..2048], Is.All.EqualTo((byte)0));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(2048, 8)),
                 Is.EqualTo(KernelDirectTable | PteNx | 3UL));
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(2056, 8)), Is.Zero);
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(4088, 8)),
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(2056, 8)), Is.Zero);
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(4088, 8)),
                 Is.EqualTo(KernelImageTable | 3UL));
             Assert.That(table.TryMapPage(0x400000, 0x12345000, UserPagePermissions.Read), Is.True);
             Assert.That(table.TryUnmapPage(KernelDirectMap), Is.False);
             Assert.That(table.TryProtectPage(KernelDirectMap, UserPagePermissions.Read), Is.False);
             Assert.That(table.TryMapPage(KernelDirectMap, 0x12345000, UserPagePermissions.Read), Is.False);
             Assert.That(table.TablePages, Is.EqualTo(4UL));
-            Assert.That(frames.Items.All(f => f.PhysicalAddress != KernelDirectTable &&
+            Assert.That(frames._items.All(f => f.PhysicalAddress != KernelDirectTable &&
                 f.PhysicalAddress != KernelImageTable), Is.True);
         }
         finally
         {
             table.Destroy();
         }
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
         Assert.That(template.Entry(0), Is.EqualTo(KernelDirectTable | PteNx | 3UL));
     }
 
@@ -514,16 +514,16 @@ public class CoreElfProcessTargetTest
             frame.Bytes.Clear();
             return frame.PhysicalAddress;
         }), Is.True);
-        Frame[] kernelBranches = frames.Items.ToArray();
+        Frame[] kernelBranches = frames._items.ToArray();
         Assert.That(kernelBranches.Length, Is.EqualTo(254));
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, entries)!;
         var first = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame firstRoot = frames.Items[^1];
+        Frame firstRoot = frames._items[^1];
         var second = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame secondRoot = frames.Items[^1];
+        Frame secondRoot = frames._items[^1];
         try
         {
-            Assert.That(firstRoot.Data[2048..], Is.EqualTo(secondRoot.Data[2048..]));
+            Assert.That(firstRoot._data[2048..], Is.EqualTo(secondRoot._data[2048..]));
             Assert.That(first.TryMapPage(0x400000, 0x12345000, UserPagePermissions.Read), Is.True);
             Assert.That(second.TryGetLeafEntry(0x400000, out _), Is.False);
             Assert.That(first.MatchesKernelMappings(template), Is.True);
@@ -534,8 +534,8 @@ public class CoreElfProcessTargetTest
             first.Destroy();
             second.Destroy();
         }
-        Assert.That(kernelBranches.All(frame => !frame.Disposed), Is.True);
-        Assert.That(frames.Items.Skip(kernelBranches.Length).All(frame => frame.Disposed), Is.True);
+        Assert.That(kernelBranches.All(frame => !frame._disposed), Is.True);
+        Assert.That(frames._items.Skip(kernelBranches.Length).All(frame => frame._disposed), Is.True);
     }
 
     [Test]
@@ -546,7 +546,7 @@ public class CoreElfProcessTargetTest
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
         try
         {
-            Span<byte> slot = frames.Items[0].Data.AsSpan(2048, 8);
+            Span<byte> slot = frames._items[0]._data.AsSpan(2048, 8);
             Assert.That(table.MatchesKernelMappings(template), Is.True);
             BinaryPrimitives.WriteUInt64LittleEndian(slot, template.Entry(0) | (1UL << 5));
             Assert.That(table.MatchesKernelMappings(template), Is.True);
@@ -577,14 +577,14 @@ public class CoreElfProcessTargetTest
             _ => 0x1000000UL + (ulong)count++ * 4096), Is.True);
         var complete = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, entries)!;
         var table = X64InactiveProcessPageTable.Create(frames, 4, complete)!;
-        Frame root = frames.Items[^1];
+        Frame root = frames._items[^1];
         try
         {
             Assert.That(table.TryGetDiagnosticRoot(complete, KernelRoot, entries, out physical), Is.True);
             Assert.That(physical, Is.EqualTo(root.PhysicalAddress));
             Assert.That(table.TryGetDiagnosticRoot(complete, KernelRoot + 4096, entries, out physical), Is.False);
             Assert.That(physical, Is.Zero);
-            BinaryPrimitives.WriteUInt64LittleEndian(root.Data.AsSpan(2048, 8), complete.Entry(0) | 4UL);
+            BinaryPrimitives.WriteUInt64LittleEndian(root._data.AsSpan(2048, 8), complete.Entry(0) | 4UL);
             Assert.That(table.TryGetDiagnosticRoot(complete, KernelRoot, entries, out physical), Is.False);
             Assert.That(physical, Is.Zero);
         }
@@ -603,7 +603,7 @@ public class CoreElfProcessTargetTest
         ulong[] upper = KernelEntries();
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, upper)!;
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame root = frames.Items[^1];
+        Frame root = frames._items[^1];
         var lower = new ulong[256];
         lower[0] = borrowed.PhysicalAddress | 3UL;
         lower[2] = 0x987000; // boot software metadata
@@ -611,18 +611,18 @@ public class CoreElfProcessTargetTest
         try
         {
             Assert.That(table.TryMapPage(probe, 0x12345000, UserPagePermissions.Read), Is.True);
-            ulong ownedEntry = BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(8, 8));
+            ulong ownedEntry = BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(8, 8));
             Assert.That(table.TryBorrowDiagnosticLower(lower, probe), Is.True);
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(0, 8)), Is.EqualTo(lower[0]));
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(8, 8)), Is.EqualTo(ownedEntry));
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(16, 8)), Is.EqualTo(lower[2]));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(0, 8)), Is.EqualTo(lower[0]));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(8, 8)), Is.EqualTo(ownedEntry));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(16, 8)), Is.EqualTo(lower[2]));
             Assert.That(table.TryMapPage(0x400000, 0x12345000, UserPagePermissions.Read), Is.False);
             Assert.That(table.TryUnmapPage(probe), Is.False);
             Assert.That(table.TryBorrowDiagnosticLower(lower, probe), Is.False);
             table.DetachDiagnosticLower();
             table.DetachDiagnosticLower();
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(0, 8)), Is.Zero);
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(16, 8)), Is.Zero);
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(0, 8)), Is.Zero);
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(16, 8)), Is.Zero);
             Assert.That(table.TryGetLeafEntry(probe, out _), Is.True);
             Assert.That(table.TablePages, Is.EqualTo(4UL));
         }
@@ -630,8 +630,8 @@ public class CoreElfProcessTargetTest
         {
             table.Destroy();
         }
-        Assert.That(borrowed.Disposed, Is.False);
-        Assert.That(frames.Items.Skip(1).All(frame => frame.Disposed), Is.True);
+        Assert.That(borrowed._disposed, Is.False);
+        Assert.That(frames._items.Skip(1).All(frame => frame._disposed), Is.True);
     }
 
     [Test]
@@ -641,27 +641,27 @@ public class CoreElfProcessTargetTest
         Frame borrowed = (Frame)frames.Allocate()!;
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, KernelEntries())!;
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame root = frames.Items[^1];
+        Frame root = frames._items[^1];
         var lower = new ulong[256];
         lower[0] = borrowed.PhysicalAddress | 7UL;
         ulong probe = (1UL << 39) + 0x400000;
         try
         {
             Assert.That(table.TryMapPage(probe, 0x12345000, UserPagePermissions.Read | UserPagePermissions.Execute), Is.True);
-            ulong ownedEntry = BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(8, 8));
+            ulong ownedEntry = BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(8, 8));
             Assert.That(table.TryBorrowDiagnosticLower(lower, probe, supervisorOnly: true), Is.True);
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(0, 8)), Is.EqualTo(lower[0] & ~4UL));
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(8, 8)), Is.EqualTo(ownedEntry));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(0, 8)), Is.EqualTo(lower[0] & ~4UL));
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(8, 8)), Is.EqualTo(ownedEntry));
             Assert.That(ownedEntry & 4UL, Is.EqualTo(4UL));
             Assert.That(lower[0] & 4UL, Is.EqualTo(4UL));
             table.DetachDiagnosticLower();
-            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(0, 8)), Is.Zero);
+            Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(0, 8)), Is.Zero);
         }
         finally
         {
             table.Destroy();
         }
-        Assert.That(borrowed.Disposed, Is.False);
+        Assert.That(borrowed._disposed, Is.False);
     }
 
     [TestCase(0x123003UL)]
@@ -671,16 +671,16 @@ public class CoreElfProcessTargetTest
         var frames = new Frames();
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, KernelEntries())!;
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame root = frames.Items[^1];
+        Frame root = frames._items[^1];
         try
         {
             Assert.That(table.TryMapPage(0x400000, 0x12345000, UserPagePermissions.Read), Is.True);
-            byte[] before = root.Data.ToArray();
+            byte[] before = root._data.ToArray();
             var lower = new ulong[256];
             lower[0] = entry;
             lower[1] = 0x903003;
             Assert.That(table.TryBorrowDiagnosticLower(lower, 0x400000), Is.False);
-            Assert.That(root.Data, Is.EqualTo(before));
+            Assert.That(root._data, Is.EqualTo(before));
         }
         finally
         {
@@ -696,16 +696,16 @@ public class CoreElfProcessTargetTest
         var frames = new Frames();
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, KernelEntries())!;
         var table = X64InactiveProcessPageTable.Create(frames, 4, template)!;
-        Frame root = frames.Items[^1];
+        Frame root = frames._items[^1];
         try
         {
             Assert.That(table.TryMapPage(0x400000, 0x12345000, UserPagePermissions.Read), Is.True);
-            byte[] before = root.Data.ToArray();
+            byte[] before = root._data.ToArray();
             var lower = new ulong[256];
             lower[1] = 0x903003;
             lower[2] = entry;
             Assert.That(table.TryBorrowDiagnosticLower(lower, 0x400000), Is.False);
-            Assert.That(root.Data, Is.EqualTo(before));
+            Assert.That(root._data, Is.EqualTo(before));
         }
         finally
         {
@@ -732,14 +732,14 @@ public class CoreElfProcessTargetTest
         Assert.That(context.StackPointer >> 39, Is.EqualTo((ulong)slot));
         Assert.That(table, Is.Not.Null);
         Assert.That(process.ResidentBytes, Is.EqualTo(Elf64DiagnosticImage.ResidentLimit));
-        Frame root = frames.Items[0];
+        Frame root = frames._items[0];
         ulong codeEntry = HardwareLeaf(frames, root, context.EntryPoint);
         ulong stackEntry = HardwareLeaf(frames, root, context.StackPointer);
         Frame code = frames.ByPhysical(codeEntry & PtePhysicalMask);
         Frame stack = frames.ByPhysical(stackEntry & PtePhysicalMask);
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(code.Data.AsSpan((int)(context.EntryPoint & 4095), 8)),
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(code._data.AsSpan((int)(context.EntryPoint & 4095), 8)),
             Is.EqualTo(Elf64DiagnosticImage.CodeWord));
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stack.Data.AsSpan((int)(context.StackPointer & 4095), 8)),
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stack._data.AsSpan((int)(context.StackPointer & 4095), 8)),
             Is.EqualTo(Elf64DiagnosticImage.ArgumentCount));
         // A leaf pointing at the wrong owned physical frame must fail before
         // the architecture is allowed to dereference either virtual word.
@@ -747,18 +747,18 @@ public class CoreElfProcessTargetTest
         for (int shift = 39; shift >= 21; shift -= 9)
         {
             int index = (int)((context.EntryPoint >> shift) & 511);
-            ulong branch = BinaryPrimitives.ReadUInt64LittleEndian(leafTable.Data.AsSpan(index * 8, 8));
+            ulong branch = BinaryPrimitives.ReadUInt64LittleEndian(leafTable._data.AsSpan(index * 8, 8));
             leafTable = frames.ByPhysical(branch & PtePhysicalMask);
         }
         int leafIndex = (int)((context.EntryPoint >> 12) & 511);
-        BinaryPrimitives.WriteUInt64LittleEndian(leafTable.Data.AsSpan(leafIndex * 8, 8),
+        BinaryPrimitives.WriteUInt64LittleEndian(leafTable._data.AsSpan(leafIndex * 8, 8),
             (stackEntry & PtePhysicalMask) | 5UL);
         Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out _), Is.False);
-        BinaryPrimitives.WriteUInt64LittleEndian(leafTable.Data.AsSpan(leafIndex * 8, 8), codeEntry);
+        BinaryPrimitives.WriteUInt64LittleEndian(leafTable._data.AsSpan(leafIndex * 8, 8), codeEntry);
         Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out _), Is.True);
         process.Dispose();
         Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out _), Is.False);
-        Assert.That(frames.Items.All(f => f.Disposed), Is.True);
+        Assert.That(frames._items.All(f => f._disposed), Is.True);
     }
 
     [TestCase(0)]
@@ -775,7 +775,7 @@ public class CoreElfProcessTargetTest
         using var process = prepared!;
         Assert.That(metadata.HasValue, Is.True);
         Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out var context), Is.True);
-        Frame root = frames.Items[0];
+        Frame root = frames._items[0];
         ulong codeEntry = HardwareLeaf(frames, root, context.EntryPoint);
         ulong stackEntry = HardwareLeaf(frames, root, context.StackPointer);
         Assert.That(codeEntry & ~PtePhysicalMask, Is.EqualTo(5UL));
@@ -783,9 +783,9 @@ public class CoreElfProcessTargetTest
         Frame code = frames.ByPhysical(codeEntry & PtePhysicalMask);
         Frame stack = frames.ByPhysical(stackEntry & PtePhysicalMask);
         int offset = (int)(context.EntryPoint & 4095);
-        Assert.That(code.Data.AsSpan(offset, 10).ToArray(), Is.EqualTo(
+        Assert.That(code._data.AsSpan(offset, 10).ToArray(), Is.EqualTo(
             new byte[] { 0x8b, 0x04, 0x24, 0x83, 0xc0, 0x28, 0xcd, 0xf2, 0x0f, 0x0b }));
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stack.Data.AsSpan((int)(context.StackPointer & 4095), 8)),
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(stack._data.AsSpan((int)(context.StackPointer & 4095), 8)),
             Is.EqualTo(2UL));
     }
 
@@ -803,7 +803,7 @@ public class CoreElfProcessTargetTest
         using var process = prepared!;
         Assert.That(metadata.HasValue, Is.True);
         Assert.That(process.CoreOwner.TryGetX64DiagnosticContext(out _, out var context), Is.True);
-        Frame root = frames.Items[0];
+        Frame root = frames._items[0];
         ulong codeEntry = HardwareLeaf(frames, root, context.EntryPoint);
         ulong stackEntry = HardwareLeaf(frames, root, context.StackPointer);
         Assert.That(codeEntry & ~PtePhysicalMask, Is.EqualTo(5UL));
@@ -811,14 +811,14 @@ public class CoreElfProcessTargetTest
         Frame code = frames.ByPhysical(codeEntry & PtePhysicalMask);
         int offset = (int)(context.EntryPoint & 4095);
         Assert.That(Elf64DiagnosticImage.SyscallProgram.Length, Is.EqualTo(83));
-        Assert.That(code.Data.AsSpan(offset, 83).ToArray(), Is.EqualTo(Elf64DiagnosticImage.SyscallProgram.ToArray()));
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(code.Data.AsSpan(offset, 8)), Is.EqualTo(Elf64DiagnosticImage.SyscallCodeWord));
-        Assert.That(code.Data.AsSpan(offset + 0x44, 15).ToArray(),
+        Assert.That(code._data.AsSpan(offset, 83).ToArray(), Is.EqualTo(Elf64DiagnosticImage.SyscallProgram.ToArray()));
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(code._data.AsSpan(offset, 8)), Is.EqualTo(Elf64DiagnosticImage.SyscallCodeWord));
+        Assert.That(code._data.AsSpan(offset + 0x44, 15).ToArray(),
             Is.EqualTo(new byte[] { 72, 101, 108, 108, 111, 44, 32, 67, 111, 115, 109, 111, 115, 33, 10 }));
         foreach (int instructionOffset in new[] { 0x16, 0x23, 0x32, 0x40 })
         {
-            Assert.That(code.Data[offset + instructionOffset], Is.EqualTo(0x0f));
-            Assert.That(code.Data[offset + instructionOffset + 1], Is.EqualTo(0x05));
+            Assert.That(code._data[offset + instructionOffset], Is.EqualTo(0x0f));
+            Assert.That(code._data[offset + instructionOffset + 1], Is.EqualTo(0x05));
         }
     }
 
@@ -890,94 +890,94 @@ public class CoreElfProcessTargetTest
         var template = X64KernelRootTemplate.Create(KernelRoot, KernelDirectMap, 48, KernelEntries())!;
         var frames = new Frames();
         Assert.That(Elf64ProcessLoader.PrepareSnapshot(Executable(), Policy(), 0x3000, StackTop, StackBytes,
-            [], [], RandomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames, template),
+            [], [], s_randomBytes, policy => PreparedUserProcess.CreateX64Inactive(policy, 6, frames, template),
             out var process, out var metadata), Is.EqualTo(ElfLoadStatus.Success));
         using var prepared = process!;
         Assert.That(prepared.IsSealed, Is.True);
         Assert.That(metadata.HasValue, Is.True);
-        Assert.That(frames.Items.Count, Is.EqualTo(9));
-        Frame root = frames.Items[0];
+        Assert.That(frames._items.Count, Is.EqualTo(9));
+        Frame root = frames._items[0];
         Assert.That(HardwareLeaf(frames, root, ImageBase) & ~PtePhysicalMask, Is.EqualTo(5UL));
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(2048, 8)),
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(2048, 8)),
             Is.EqualTo(KernelDirectTable | PteNx | 3UL));
-        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root.Data.AsSpan(4088, 8)),
+        Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(root._data.AsSpan(4088, 8)),
             Is.EqualTo(KernelImageTable | 3UL));
         prepared.Dispose();
-        Assert.That(frames.Items.All(f => f.Disposed && f.Data.All(b => b == 0)), Is.True);
+        Assert.That(frames._items.All(f => f._disposed && f._data.All(b => b == 0)), Is.True);
     }
 
     private sealed class Frame : ProcessFrame
     {
-        internal readonly byte[] Data = new byte[4096];
-        internal bool Disposed;
+        internal readonly byte[] _data = new byte[4096];
+        internal bool _disposed;
         internal override ulong PhysicalAddress { get; }
-        internal override Span<byte> Bytes => Data;
+        internal override Span<byte> Bytes => _data;
 
         internal Frame(ulong address)
         {
             PhysicalAddress = address;
-            Array.Fill(Data, (byte)0xab);
+            Array.Fill(_data, (byte)0xab);
         }
 
         public override void Dispose()
         {
-            Assert.That(Disposed, Is.False, "Frame released twice");
-            Data.AsSpan().Clear();
-            Disposed = true;
+            Assert.That(_disposed, Is.False, "Frame released twice");
+            _data.AsSpan().Clear();
+            _disposed = true;
         }
     }
 
     private sealed class Frames : IProcessFrameAllocator
     {
-        internal readonly List<Frame> Items = new();
-        internal int FailAt;
+        internal readonly List<Frame> _items = new();
+        internal int _failAt;
         private int _calls;
         public ProcessFrame? Allocate()
         {
-            if (++_calls == FailAt)
+            if (++_calls == _failAt)
             {
                 return null;
             }
             var frame = new Frame((ulong)_calls * 4096);
-            Items.Add(frame);
+            _items.Add(frame);
             return frame;
         }
-        internal Frame ByPhysical(ulong physical) => Items.Single(f => f.PhysicalAddress == physical);
+        internal Frame ByPhysical(ulong physical) => _items.Single(f => f.PhysicalAddress == physical);
     }
 
     private sealed class Root(Frames frames) : IUnpublishedProcessPageTable
     {
-        internal readonly Dictionary<ulong, (ulong Physical, UserPagePermissions Permissions)> Pages = new();
-        internal int MapFailAt, ProtectFailAt, DestroyCount;
-        internal bool ThrowDestroy;
+        internal readonly Dictionary<ulong, (ulong Physical, UserPagePermissions Permissions)> _pages = new();
+        internal int _mapFailAt, _protectFailAt, _destroyCount;
+        internal bool _throwDestroy;
         private int _maps, _protects;
 
         public bool TryMapPage(ulong address, ulong physical, UserPagePermissions permissions)
         {
             Assert.That(permissions, Is.EqualTo(UserPagePermissions.Read | UserPagePermissions.Write));
-            Assert.That(frames.ByPhysical(physical).Data, Is.All.EqualTo((byte)0));
-            Pages.Add(address, (physical, permissions));
+            Assert.That(frames.ByPhysical(physical)._data, Is.All.EqualTo((byte)0));
+            _pages.Add(address, (physical, permissions));
             // Model a backend that may install a mapping before reporting failure.
-            return ++_maps != MapFailAt;
+            return ++_maps != _mapFailAt;
         }
 
         public bool TryProtectPage(ulong address, UserPagePermissions permissions)
         {
-            Pages[address] = (Pages[address].Physical, permissions);
-            return ++_protects != ProtectFailAt;
+            _pages[address] = (_pages[address].Physical, permissions);
+            return ++_protects != _protectFailAt;
         }
 
-        public bool TryUnmapPage(ulong address) => Pages.Remove(address);
+        public bool TryUnmapPage(ulong address) => _pages.Remove(address);
 
         public void Destroy()
         {
-            if (ThrowDestroy)
+            if (_throwDestroy)
             {
                 throw new InvalidOperationException("Root still owns mappings.");
             }
-            Assert.That(frames.Items.All(f => !f.Disposed), Is.True, "Frames freed before root");
-            Pages.Clear();
-            DestroyCount++;
+            Assert.That(frames._items.All(f => !f._disposed), Is.True, "Frames freed before root");
+            _pages.Clear();
+            _destroyCount++;
         }
     }
 }

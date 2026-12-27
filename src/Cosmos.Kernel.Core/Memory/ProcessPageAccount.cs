@@ -25,12 +25,12 @@ internal sealed class ProcessPageAccount : IDisposable
 
     internal sealed class Page
     {
-        internal ProcessPageAccount? Owner;
-        internal ProcessFrame? Frame;
-        internal Page? Next, Previous;
-        internal int Borrowers;
-        internal ulong PhysicalAddress => Frame!.PhysicalAddress;
-        internal Span<byte> Bytes => Frame!.Bytes;
+        internal ProcessPageAccount? _owner;
+        internal ProcessFrame? _frame;
+        internal Page? _next, _previous;
+        internal int _borrowers;
+        internal ulong PhysicalAddress => _frame!.PhysicalAddress;
+        internal Span<byte> Bytes => _frame!.Bytes;
     }
 
     internal bool CanAllocate(ulong count) => !_closed && count != 0 && count <= _limit - Pages;
@@ -57,10 +57,10 @@ internal sealed class ProcessPageAccount : IDisposable
         {
             return null;
         }
-        page.Frame = frame;
-        page.Owner = this;
-        page.Next = _head;
-        _head?.Previous = page;
+        page._frame = frame;
+        page._owner = this;
+        page._next = _head;
+        _head?._previous = page;
         _head = page;
         Pages++;
         if (Pages > PeakPages)
@@ -91,12 +91,12 @@ internal sealed class ProcessPageAccount : IDisposable
         }
         internal static Lease? Acquire(ProcessPageAccount owner, Page page)
         {
-            if (owner._closed || page.Owner != owner || page.Borrowers == int.MaxValue)
+            if (owner._closed || page._owner != owner || page._borrowers == int.MaxValue)
             {
                 return null;
             }
             var lease = new Lease(owner, page);
-            page.Borrowers++;
+            page._borrowers++;
             return lease;
         }
 
@@ -107,8 +107,8 @@ internal sealed class ProcessPageAccount : IDisposable
                 return;
             }
             _returned = true;
-            _page.Borrowers--;
-            if (_owner._closed && _page.Borrowers == 0)
+            _page._borrowers--;
+            if (_owner._closed && _page._borrowers == 0)
             {
                 _owner.Release(_page);
             }
@@ -121,23 +121,23 @@ internal sealed class ProcessPageAccount : IDisposable
     // a lease pins the frame. The allocator itself performs secure scrubbing.
     internal bool Release(Page page)
     {
-        if (page.Owner != this || page.Borrowers != 0)
+        if (page._owner != this || page._borrowers != 0)
         {
             return false;
         }
-        page.Frame!.Dispose();
-        if (page.Previous is null)
+        page._frame!.Dispose();
+        if (page._previous is null)
         {
-            _head = page.Next;
+            _head = page._next;
         }
         else
         {
-            page.Previous.Next = page.Next;
+            page._previous._next = page._next;
         }
-        page.Next?.Previous = page.Previous;
-        page.Frame = null;
-        page.Owner = null;
-        page.Previous = page.Next = null;
+        page._next?._previous = page._previous;
+        page._frame = null;
+        page._owner = null;
+        page._previous = page._next = null;
         Pages--;
         return true;
     }
@@ -150,8 +150,8 @@ internal sealed class ProcessPageAccount : IDisposable
         Page? page = _head;
         while (page is not null)
         {
-            Page? next = page.Next;
-            if (page.Borrowers == 0)
+            Page? next = page._next;
+            if (page._borrowers == 0)
             {
                 Release(page);
             }
