@@ -41,6 +41,11 @@ public partial class Kernel : Cosmos.Kernel.System.Kernel
             long counterStart = Stopwatch.GetTimestamp();
             long wait = Stopwatch.Frequency / 10;
             Assert.True(wait > 0, "Counter frequency must be positive");
+#if ARCH_X64
+            // The clock and Stopwatch both divide by this frequency, so the
+            // comparisons below hold with a wrong one.
+            Assert.True(Stopwatch.Frequency != 1_000_000_000, "TSC must be calibrated, not left at its 1 GHz default");
+#endif
             while (Stopwatch.GetTimestamp() - counterStart < wait) { }
 
             Assert.True(DateTime.UtcNow - start >= TimeSpan.FromMilliseconds(50), "Wall clock must advance by at least 50ms");
