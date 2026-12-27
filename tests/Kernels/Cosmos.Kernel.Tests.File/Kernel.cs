@@ -30,7 +30,7 @@ public class Kernel : Sys.Kernel
 {
     /// <summary>Exact TR.Run cell count — the harness synthesizes failures
     /// for missing tests, so a mid-suite hang can't report ALL TESTS PASSED.</summary>
-    private const ushort ExpectedTestCount = 62;
+    private const ushort ExpectedTestCount = 65;
 
     private const string DriverName = "fat-file-test";
     private const string MountPoint = "/mnt";
@@ -38,10 +38,8 @@ public class Kernel : Sys.Kernel
     /// <summary>Where the same volume is mounted again with <see cref="MountFlags.ReadOnly"/>.</summary>
     private const string ReadOnlyMountPoint = "/ro";
 
-    /// <summary>Where .NET puts its temporary files: the cells that need them
-    /// mount a second volume there.</summary>
-    private const string TemporaryMountPoint = "/tmp";
-    private const string TemporaryDriverName = "fat-temporary";
+    /// <summary>Where .NET puts its temporary files: in RAM, unless a mount covers it.</summary>
+    private const string TemporaryDirectory = "/tmp";
 
     /// <summary>Payload sizes: small buffers stay inside one 4 KiB cluster,
     /// the large one spans 24 clusters to exercise chain walking.</summary>
@@ -63,8 +61,6 @@ public class Kernel : Sys.Kernel
     private const int MappedFileBytes = 4 * MappedPageBytes;
     private const int MappedByteOffset = 7;
 
-    private static FatFileSystemType? s_temporaryDriver;
-
     protected override void BeforeRun()
     {
         Log.WriteString("[FileTests] BeforeRun() reached!\n");
@@ -79,11 +75,11 @@ public class Kernel : Sys.Kernel
         TR.Run("Test_NoMount_Graceful", () =>
         {
             // With nothing mounted, System.IO must degrade cleanly: the
-            // virtual root exists and enumerates empty, everything else is
-            // reported missing, and writes fail with an exception instead of
-            // faulting the kernel.
+            // virtual root exists and lists the /tmp it keeps in RAM,
+            // everything else is reported missing, and writes fail with an
+            // exception instead of faulting the kernel.
             Assert.True(Directory.Exists("/"), "virtual root should exist with no mounts");
-            Assert.Equal(0, Directory.GetDirectories("/").Length);
+            Assert.Equal(TemporaryDirectory, string.Join(',', Directory.GetDirectories("/")));
             Assert.False(File.Exists("/nofs/file.txt"));
             Assert.False(Directory.Exists("/nofs"));
             Assert.True(ReadMissingThrowsFileNotFound("/missing.txt"),
@@ -94,6 +90,25 @@ public class Kernel : Sys.Kernel
                 "write with no mount should raise DirectoryNotFoundException");
             Assert.True(WriteThrowsIOException("/direct.txt"),
                 "write into the virtual root should raise IOException");
+        });
+
+        TR.Run("Test_NoMount_TemporaryDirectory", () =>
+        {
+            // /tmp takes files with nothing mounted, and is not a mount of
+            // the kernel's: the table stays empty.
+            byte[] payload = MakePattern(MultiClusterBytes, 3);
+            Directory.CreateDirectory("/tmp/work/deep");
+            File.WriteAllBytes("/tmp/work/deep/data.bin", payload);
+            File.Move("/tmp/work/deep/data.bin", "/tmp/data.bin");
+            Assert.Equal(payload, File.ReadAllBytes("/tmp/data.bin"));
+            Assert.True(File.GetLastWriteTimeUtc("/tmp/data.bin").Year >= 2026, "a file in /tmp has the time it was written");
+            Assert.Equal(0, VfsManager.Mounts.Count);
+            Assert.False(VfsManager.TryUnmount(TemporaryDirectory), "/tmp should not unmount");
+            Assert.True(DeleteTemporaryDirectoryThrows(), "deleting /tmp itself should raise IOException");
+            Assert.True(File.Exists("/tmp/data.bin"), "the refused delete should leave the files");
+            File.Delete("/tmp/data.bin");
+            Directory.Delete("/tmp/work", true);
+            Assert.Equal(0, Directory.GetFileSystemEntries(TemporaryDirectory).Length);
         });
 
         // ---------- mount ----------
@@ -624,33 +639,61 @@ public class Kernel : Sys.Kernel
 
         TR.Run("Test_GetTempFileName", () =>
         {
-            Assert.True(TempFileThrowsDirectoryNotFound(), "with no /tmp, GetTempFileName should raise DirectoryNotFoundException");
-            MountTemporaryVolume();
             string first = Path.GetTempFileName();
             string second = Path.GetTempFileName();
             Assert.True(first.StartsWith("/tmp/tmp", StringComparison.Ordinal) && first.EndsWith(".tmp", StringComparison.Ordinal), first);
             Assert.False(first.Contains("XXXXXX", StringComparison.Ordinal), "the template's six X should be replaced");
             Assert.False(string.Equals(first, second, StringComparison.OrdinalIgnoreCase), "two temporary files should have two names");
             Assert.Equal(0L, new FileInfo(first).Length);
-            Assert.Equal(2, Directory.GetFiles(TemporaryMountPoint).Length);
+            Assert.Equal(2, Directory.GetFiles(TemporaryDirectory).Length);
             File.Delete(first);
             File.Delete(second);
-            Assert.True(VfsManager.TryUnmount(TemporaryMountPoint));
+        });
+
+        TR.Run("Test_TemporaryDirectory_MoveAcrossMounts", () =>
+        {
+            // rename(2) refuses to cross mounts, and File.Move then copies.
+            byte[] payload = MakePattern(SmallBinaryBytes, 11);
+            File.WriteAllBytes("/mnt/crossing.bin", payload);
+            File.Move("/mnt/crossing.bin", "/tmp/crossing.bin");
+            Assert.False(File.Exists("/mnt/crossing.bin"));
+            File.Move("/tmp/crossing.bin", "/mnt/crossed.bin");
+            Assert.False(File.Exists("/tmp/crossing.bin"));
+            Assert.Equal(payload, File.ReadAllBytes("/mnt/crossed.bin"));
+        });
+
+        TR.Run("Test_TemporaryDirectory_MountCoversIt", () =>
+        {
+            // A volume mounted on /tmp takes its place until it is
+            // unmounted, and one mounted on / brings its own /tmp or none.
+            File.WriteAllText("/tmp/ram.txt", "in RAM");
+            Assert.True(VfsManager.TryMount(DriverName, "", MountFlags.None, TemporaryDirectory, out VfsMount? _));
+            Assert.False(File.Exists("/tmp/ram.txt"), "the volume hides the files in RAM");
+            File.WriteAllText("/tmp/volume.txt", "on the volume");
+            Assert.True(VfsManager.TryUnmount(TemporaryDirectory));
+            Assert.Equal("on the volume", File.ReadAllText("/mnt/volume.txt"));
+            Assert.Equal("in RAM", File.ReadAllText("/tmp/ram.txt"));
+
+            Assert.True(VfsManager.TryMount(DriverName, "", MountFlags.None, "/", out VfsMount? _));
+            Assert.True(TempFileThrowsDirectoryNotFound(), "with no /tmp on the root volume, GetTempFileName should raise DirectoryNotFoundException");
+            Directory.CreateDirectory(TemporaryDirectory);
+            File.Delete(Path.GetTempFileName());
+            Directory.Delete(TemporaryDirectory);
+            Assert.True(VfsManager.TryUnmount("/"));
+            File.Delete("/tmp/ram.txt");
         });
 
         TR.Run("Test_ZipArchive_ExtractToDirectory_Overwrite", () =>
         {
             // .NET 11 extracts over a file that exists through a temporary one
-            // that it moves there at the end, here across two mounts; .NET 10
-            // writes into the file. The old content is the longer one.
+            // in /tmp that it moves there at the end; .NET 10 writes into the
+            // file. The old content is the longer one.
             File.WriteAllBytes("/mnt/unzipped/stored.txt", MakePattern(SmallBinaryBytes, 9));
-            MountTemporaryVolume();
             using ZipArchive archive = OpenZip();
             archive.ExtractToDirectory("/mnt/unzipped", overwriteFiles: true);
             Assert.Equal(storedEntry, File.ReadAllBytes("/mnt/unzipped/stored.txt"));
             Assert.Equal(firstPayload, File.ReadAllBytes("/mnt/unzipped/deflated.txt"));
-            Assert.Equal(0, Directory.GetFiles(TemporaryMountPoint).Length);
-            Assert.True(VfsManager.TryUnmount(TemporaryMountPoint));
+            Assert.Equal(0, Directory.GetFiles(TemporaryDirectory).Length);
         });
 
         // The BCL's BrotliStream and BrotliDecoder, unmodified, over the
@@ -1017,17 +1060,19 @@ public class Kernel : Sys.Kernel
     private static ZipArchive OpenZip()
         => new(new MemoryStream(Convert.FromBase64String(CompressionFixtures.ZipBase64)), ZipArchiveMode.Read);
 
-    /// <summary>Mounts a volume of its own on <see cref="TemporaryMountPoint"/>,
-    /// formatted once and mounted again by each cell that needs it.</summary>
-    private static void MountTemporaryVolume()
+    /// <summary>Deletes /tmp with what it holds, which is refused as it is for a mount
+    /// point, before anything in it goes.</summary>
+    private static bool DeleteTemporaryDirectoryThrows()
     {
-        if (s_temporaryDriver is null)
+        try
         {
-            s_temporaryDriver = new FatFileSystemType(FileTestVolume.Create("MEMTMP16"));
-            Assert.True(VfsManager.RegisterFileSystem(TemporaryDriverName, s_temporaryDriver));
+            Directory.Delete(TemporaryDirectory, true);
+            return false;
         }
-
-        Assert.True(VfsManager.TryMount(TemporaryDriverName, "", MountFlags.None, TemporaryMountPoint, out VfsMount? _), "mounting a volume on /tmp");
+        catch (Exception e)
+        {
+            return e is IOException;
+        }
     }
 
     private static bool TempFileThrowsDirectoryNotFound()

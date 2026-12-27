@@ -1,21 +1,41 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using Cosmos.Kernel.System.FileSystem.Tmp;
+
 namespace Cosmos.Kernel.System.FileSystem;
 
-// TODO: a RAM filesystem for /tmp, and the /dev/null and /dev/full devices. Path.GetTempPath names
-// /tmp/ (with no environment, there is no TMPDIR: see EnvironmentPlug), and nothing can be created
-// there under the virtual root: Lua's os.tmpname fails, and with it verybig.lua and files.lua of
-// the Lua 5.5 test suite, which also writes to both devices.
+// TODO: the /dev/null and /dev/full devices, which files.lua of the Lua 5.5 test suite writes to.
 
 /// <summary>
 /// Path-level VFS operations: the kernel current directory, the virtual root
-/// (the synthesized "/" that exists while nothing is mounted over it), and
+/// (the synthesized "/" that exists while nothing is mounted over it, with a
+/// "/tmp" kept in RAM), and
 /// whole-path create/unlink/rename/remove built on the handle layer —
 /// including the semantics open handles depend on (delete-pending unlink,
 /// destination-preserving rename).
 /// </summary>
 public static partial class VfsManager
 {
+    /// <summary>
+    /// The filesystem of <see cref="TemporaryDirectory"/>, in a type of its own
+    /// so that it is made the first time a path in there is looked up.
+    /// </summary>
+    private static class TemporaryStorage
+    {
+        internal static readonly VfsMount s_mount = Create();
+
+        private static VfsMount Create()
+        {
+            TmpFileSystemType type = new();
+            type.TryMount(default, MountFlags.None, out IVfsSuperblock? superblock);
+            return new VfsMount("tmpfs", string.Empty, TemporaryDirectory, type, superblock!, null, MountFlags.None);
+        }
+    }
+
+    /// <summary>Where <see cref="Path.GetTempPath"/> points, since the kernel has no
+    /// environment to set <c>TMPDIR</c> in.</summary>
+    private const string TemporaryDirectory = "/tmp";
+
     /// <summary>Leaf suffix used to move a rename destination aside until the real
     /// rename has succeeded — a replacing rename must not lose the
     /// destination when the rename itself fails.</summary>
@@ -94,24 +114,11 @@ public static partial class VfsManager
         leaf = fullPath.Substring(lastSeparator + 1);
     }
 
-    /// <summary>True for "/" and for every active mount point.</summary>
+    /// <summary>True for "/", for every active mount point, and for "/tmp" while
+    /// no mount covers it.</summary>
     internal static bool IsMountPoint(string fullPath)
     {
-        if (fullPath == s_directorySeparatorString)
-        {
-            return true;
-        }
-
-        VfsMount[] mounts = s_mounts;
-        for (int i = 0; i < mounts.Length; i++)
-        {
-            if (string.Equals(mounts[i].MountPoint, fullPath, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return fullPath == s_directorySeparatorString || FindMount(fullPath)?.MountPoint == fullPath;
     }
 
     /// <summary>Stats any node by absolute path. "/" always succeeds: when no mount
@@ -134,8 +141,9 @@ public static partial class VfsManager
         return false;
     }
 
-    /// <summary>First path segments of all mount points — the directory names a
-    /// listing of the virtual root shows while no filesystem is mounted at "/".</summary>
+    /// <summary>First path segments of all mount points and "tmp": the directory
+    /// names a listing of the virtual root shows while no filesystem is mounted
+    /// at "/".</summary>
     internal static string[] GetVirtualRootEntries()
     {
         VfsMount[] mounts = s_mounts;
@@ -157,6 +165,12 @@ public static partial class VfsManager
             {
                 collected.Add(firstSegment);
             }
+        }
+
+        string temporary = TemporaryDirectory.Substring(1);
+        if (!collected.Contains(temporary))
+        {
+            collected.Add(temporary);
         }
 
         return [.. collected];

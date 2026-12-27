@@ -1,5 +1,5 @@
 ---
-source_hash: b1c275ea623e17c3779d32d7318393a576c0ba02
+source_hash: e417502b6489c1d4074b4487eb2021db1b7e0946
 ---
 <a id="file-system"></a>
 
@@ -42,7 +42,7 @@ Si vous trouvez des bugs ou quelque chose d'anormal, merci de [soumettre une iss
 
 Les liens symboliques ne peuvent pas être créés : `File.CreateSymbolicLink` est refusé avec « Operation not permitted », que .NET lève sous forme d'`UnauthorizedAccessException`. Les pilotes ext2 et ISO 9660 suivent bien les liens symboliques que portent déjà leurs volumes, mais la cible d'un lien ne peut pas être relue : `FileSystemInfo.LinkTarget` vaut null.
 
-Les horodatages ne peuvent pas non plus être définis : `File.SetLastWriteTime` et ses semblables sont acceptés et ne changent rien. Leur lecture dépend du volume : les pilotes ext2 et ISO 9660 rapportent ceux que portent leurs volumes, alors que le pilote FAT ne les stocke ni ne les lit, si bien que chaque fichier d'un volume FAT rapporte l'époque Unix, le 1970-01-01.
+Les horodatages ne peuvent pas non plus être définis : `File.SetLastWriteTime` et ses semblables sont acceptés et ne changent rien. Leur lecture dépend du volume : les pilotes ext2 et ISO 9660 rapportent ceux que portent leurs volumes, et un fichier de `/tmp` l'heure de sa dernière écriture, alors que le pilote FAT ne les stocke ni ne les lit, si bien que chaque fichier d'un volume FAT rapporte l'époque Unix, le 1970-01-01.
 
 <a id="how-it-works"></a>
 

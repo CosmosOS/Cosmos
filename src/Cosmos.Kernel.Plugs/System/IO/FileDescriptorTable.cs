@@ -1160,26 +1160,24 @@ internal static unsafe class FileDescriptorTable
         return (long)((hash & 0x3FFFFFFFFFFFFFFFUL) | 0x4000000000000000UL);
     }
 
-    /// <summary>Longest-prefix mount lookup that also reports the mount's 1-based
-    /// ordinal — the stable device number <c>FileStatus.Dev</c> carries.</summary>
+    /// <summary>The mount a path falls under, with its 1-based ordinal: the device
+    /// number <c>FileStatus.Dev</c> carries. It is 0 for the virtual root and the
+    /// <c>/tmp</c> in it, whose inode numbers cannot meet: the root's is synthetic.</summary>
     private static VfsMount? FindMount(string fullPath, out int ordinal)
     {
-        VfsMount? best = null;
+        VfsMount? mount = VfsManager.FindMount(fullPath);
         ordinal = 0;
 
         IReadOnlyList<VfsMount> mounts = VfsManager.Mounts;
-        for (int i = 0; i < mounts.Count; i++)
+        for (int i = 0; i < mounts.Count && ordinal == 0; i++)
         {
-            VfsMount candidate = mounts[i];
-            if (VfsManager.MountCovers(candidate.MountPoint, fullPath)
-                && (best is null || candidate.MountPoint.Length > best.MountPoint.Length))
+            if (ReferenceEquals(mounts[i], mount))
             {
-                best = candidate;
                 ordinal = i + 1;
             }
         }
 
-        return best;
+        return mount;
     }
 
     private static int EncodeUtf8(string value, byte* destination, int capacity)

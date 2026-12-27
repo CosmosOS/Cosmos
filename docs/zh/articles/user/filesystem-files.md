@@ -1,5 +1,5 @@
 ---
-source_hash: cc98ff4356cfb90da03f82f52c462333edfb1d33
+source_hash: c1ad1d2a49fd05c588bdf3bc8d5af878602f9367
 ---
 <a id="working-with-files"></a>
 
@@ -168,6 +168,23 @@ Console.WriteLine(Path.GetFullPath("sub/../file.txt"));        // /mnt/work/file
 Directory.SetCurrentDirectory("/");
 ```
 
+<a id="temporary-files"></a>
+
+## 临时文件
+
+即使什么都没有挂载，`/tmp` 也可以存放文件。Cosmos 把它保存在内存中，因为 `Path.GetTempPath()` 指向那里，.NET 自己的临时文件也放在其中。例如在 .NET 11 上，对 `ZipArchive` 调用 `ExtractToDirectory` 并传入 `overwriteFiles: true` 时，每个要替换已有文件的文件都会先写入 `/tmp`，再移动到目标位置。
+
+```csharp
+string path = Path.GetTempFileName();         // an empty file, such as /tmp/tmpk3XbQ9.tmp
+File.WriteAllText(path, "scratch data");
+Console.WriteLine(File.ReadAllText(path));    // scratch data
+File.Delete(path);
+```
+
+这些文件在下次启动时就会消失。它们合计最多可以占用一半的内存，超出后写入会以 `IOException` 失败，因此请删除不再需要的文件。
+
+`/tmp` 不在 `VfsManager.Mounts` 中，也不能卸载。挂载到 `/tmp` 的卷会取代它，直到你卸载该卷。挂载到 `/` 的卷也是如此：此时 .NET 使用该卷上的 `/tmp` 目录，如果没有这个目录，你需要自己创建。
+
 <a id="error-handling"></a>
 
 ## 错误处理
@@ -177,13 +194,14 @@ Directory.SetCurrentDirectory("/");
 | 出了什么问题 | 异常 |
 |---|---|
 | 在存在的目录中打开不存在的文件 | `FileNotFoundException` |
-| 位于不存在的目录之下，或位于没有挂载任何东西的路径之下的任何路径 | `DirectoryNotFoundException` |
+| 位于不存在的目录之下，或位于没有挂载任何东西的路径之下的任何路径（`/tmp` 除外） | `DirectoryNotFoundException` |
 | 直接在根目录 `/` 中创建文件 | `IOException`（只读文件系统） |
 | 在只读挂载（ISO 9660 卷，或用 `MountFlags.ReadOnly` 建立的挂载）下进行的任何写入 | `IOException`（只读文件系统） |
+| 在 `/tmp` 的文件已占用一半内存后继续写入 | `IOException`（设备上没有剩余空间） |
 | 不带 `recursive: true` 删除非空目录 | `IOException` |
 | 不带 `overwrite: true` 用 `File.Copy` 或 `File.Move` 写到已有文件上 | `IOException` |
 
-即使完全没有挂载任何东西，这些规则也成立。此时 `Directory.Exists("/")` 为 `true`，枚举 `/` 得到空列表，其他任何路径都会以上述异常之一失败，而不会让内核出错。
+即使完全没有挂载任何东西，这些规则也成立。此时 `Directory.Exists("/")` 为 `true`，枚举 `/` 只得到 `/tmp`，`/tmp` 之外的任何路径都会以上述异常之一失败，而不会让内核出错。
 
 <a id="summary"></a>
 
@@ -198,3 +216,4 @@ Directory.SetCurrentDirectory("/");
 | 复制、移动或删除 | `File.Copy`、`File.Move`、`File.Delete`、`Directory.Delete` |
 | 通过流读写 | `FileStream`、`StreamReader`、`StreamWriter` |
 | 更改当前目录 | `Directory.SetCurrentDirectory(path)` |
+| 创建临时文件 | `Path.GetTempFileName()` |
