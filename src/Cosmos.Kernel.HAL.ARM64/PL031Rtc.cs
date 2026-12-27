@@ -145,8 +145,7 @@ internal class PL031Rtc
         }
 
         // Priority 3: PL031 MMIO RTC, at the QEMU virt machine's fixed address
-        if ((GICv3.IsMmioAvailable && GIC.IsAtQemuVirtBase)
-            || (HasPlatformRtc() && DeviceMapper.EnsureMapped(PL031_BASE_PHYS)))
+        if (GICv3.IsMmioAvailable && GIC.IsAtQemuVirtBase)
         {
             ulong pl031Virt = PL031_BASE_PHYS + AddressSpace.HhdmOffset;
 
@@ -246,35 +245,6 @@ internal class PL031Rtc
         }
 
         return (long)elapsed;
-    }
-
-    /// <summary>
-    /// Check the device tree for the virt machine's RTC independently of GIC initialization.
-    /// Do not probe an arbitrary MMIO address on a machine without a described RTC.
-    /// </summary>
-    private static bool HasPlatformRtc()
-    {
-        DeviceTree? tree = BootFirmware.DeviceTree;
-        if (tree is null)
-        {
-            return false;
-        }
-
-        bool more = tree.Root.TryGetFirstChild(out DeviceTreeNode node);
-        while (more)
-        {
-            if (node.IsCompatible("arm,pl031") && !node.IsDisabled
-                && node.TryReadReg(0, out ulong address, out ulong size)
-                && address == PL031_BASE_PHYS && size >= 0x1000)
-            {
-                return true;
-            }
-
-            more = node.TryGetNextSibling(out DeviceTreeNode next);
-            node = next;
-        }
-
-        return false;
     }
 
     /// <summary>
