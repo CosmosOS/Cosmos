@@ -151,6 +151,21 @@ Console.WriteLine(Path.GetFullPath("sub/../file.txt"));        // /mnt/work/file
 Directory.SetCurrentDirectory("/");
 ```
 
+## Temporary files
+
+`/tmp` takes files even with nothing mounted. Cosmos keeps it in RAM, because `Path.GetTempPath()` points there and .NET puts temporary files of its own in it. On .NET 11, for example, `ExtractToDirectory` on a `ZipArchive` with `overwriteFiles: true` writes each file that replaces another one to `/tmp`, then moves it into place.
+
+```csharp
+string path = Path.GetTempFileName();         // an empty file, such as /tmp/tmpk3XbQ9.tmp
+File.WriteAllText(path, "scratch data");
+Console.WriteLine(File.ReadAllText(path));    // scratch data
+File.Delete(path);
+```
+
+These files are gone at the next boot. Together they can fill half of the RAM, and a write past that fails with `IOException`, so delete the ones you no longer need.
+
+`/tmp` is not in `VfsManager.Mounts` and cannot be unmounted. A volume you mount at `/tmp` takes its place until you unmount it. So does a volume mounted at `/`: .NET then uses the `/tmp` directory of that volume, which you have to create if it has none.
+
 ## Error handling
 
 A failure throws the exception the `System.IO` documentation names for it, so you can catch exactly the case you expect:
@@ -158,13 +173,14 @@ A failure throws the exception the `System.IO` documentation names for it, so yo
 | What went wrong | Exception |
 |---|---|
 | Opening a file that does not exist, in a directory that does | `FileNotFoundException` |
-| Any path under a missing directory, or under a path nothing is mounted at | `DirectoryNotFoundException` |
+| Any path under a missing directory, or under a path nothing is mounted at, `/tmp` aside | `DirectoryNotFoundException` |
 | Creating a file directly in the root, `/` | `IOException` (read-only file system) |
 | Any write under a read-only mount: an ISO 9660 volume, or a mount made with `MountFlags.ReadOnly` | `IOException` (read-only file system) |
+| Writing to `/tmp` once its files fill half of the RAM | `IOException` (no space left on device) |
 | Deleting a directory that is not empty without `recursive: true` | `IOException` |
 | `File.Copy` or `File.Move` onto an existing file without `overwrite: true` | `IOException` |
 
-This holds with nothing mounted at all. `Directory.Exists("/")` is then `true` and enumerating `/` gives an empty list, and every other path fails with one of the exceptions above rather than faulting the kernel.
+This holds with nothing mounted at all. `Directory.Exists("/")` is then `true` and enumerating `/` gives `/tmp` alone, and every path outside `/tmp` fails with one of the exceptions above rather than faulting the kernel.
 
 ## Summary
 
@@ -177,3 +193,4 @@ This holds with nothing mounted at all. `Directory.Exists("/")` is then `true` a
 | Copy, move or delete | `File.Copy`, `File.Move`, `File.Delete`, `Directory.Delete` |
 | Read and write through a stream | `FileStream`, `StreamReader`, `StreamWriter` |
 | Change the current directory | `Directory.SetCurrentDirectory(path)` |
+| Create a temporary file | `Path.GetTempFileName()` |

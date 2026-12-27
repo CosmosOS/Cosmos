@@ -55,6 +55,17 @@ internal static unsafe class InteropSysFilePlug
         return new SafeFileHandle(new IntPtr(fd), ownsHandle: true);
     }
 
+    /// <summary>
+    /// Behind <c>Path.GetTempFileName</c>, which .NET 11 also calls to extract a zip
+    /// entry over a file that exists.
+    /// </summary>
+    [PlugMember]
+    public static IntPtr MksTemps(byte* template, int suffixlen)
+    {
+        PalError error = FileDescriptorTable.CreateTemporaryFile(template, suffixlen, out int fd);
+        return error == PalError.SUCCESS ? fd : Fail(error);
+    }
+
     [PlugMember]
     public static int Close(IntPtr fd)
     {
