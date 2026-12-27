@@ -135,9 +135,23 @@ internal static unsafe class InteropSysFilePlug
     }
 
     [PlugMember]
+    public static long ReadV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount)
+    {
+        PalError error = FileDescriptorTable.ReadV(DescriptorOf(fd), vectors, vectorCount, out long bytesRead);
+        return error == PalError.SUCCESS ? bytesRead : Fail(error);
+    }
+
+    [PlugMember]
     public static long PWriteV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount, long fileOffset)
     {
         PalError error = FileDescriptorTable.PWriteV(DescriptorOf(fd), vectors, vectorCount, fileOffset, out long bytesWritten);
+        return error == PalError.SUCCESS ? bytesWritten : Fail(error);
+    }
+
+    [PlugMember]
+    public static long WriteV(SafeHandle fd, PalSys.IOVector* vectors, int vectorCount)
+    {
+        PalError error = FileDescriptorTable.WriteV(DescriptorOf(fd), vectors, vectorCount, out long bytesWritten);
         return error == PalError.SUCCESS ? bytesWritten : Fail(error);
     }
 
@@ -220,6 +234,64 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static uint GetFileSystemType(SafeFileHandle fd) => MsdosSuperMagic;
 #endif
+
+    // ---------------- memory mapping ----------------
+
+    // The views of MemoryMappedFile, kept by MemoryMappingTable. The address
+    // hint is ignored, and a failed mmap returns null, as the native shim does
+    // where mmap itself returns MAP_FAILED.
+
+    [PlugMember]
+    public static IntPtr MMap(IntPtr address, ulong length, PalSys.MemoryMappedProtections protections, PalSys.MemoryMappedFlags flags, SafeFileHandle fd, long offset)
+    {
+        if (fd is null)
+        {
+            Marshal.SetLastPInvokeError((int)PalError.EBADF);
+            return IntPtr.Zero;
+        }
+
+        return Map(length, protections, flags, DescriptorOf(fd), offset);
+    }
+
+    [PlugMember]
+    public static IntPtr MMap(IntPtr address, ulong length, PalSys.MemoryMappedProtections protections, PalSys.MemoryMappedFlags flags, IntPtr fd, long offset)
+    {
+        return Map(length, protections, flags, (int)fd, offset);
+    }
+
+    private static IntPtr Map(ulong length, PalSys.MemoryMappedProtections protections, PalSys.MemoryMappedFlags flags, int fd, long offset)
+    {
+        PalError error = MemoryMappingTable.Map(length, protections, flags, fd, offset, out IntPtr address);
+        if (error != PalError.SUCCESS)
+        {
+            Marshal.SetLastPInvokeError((int)error);
+            return IntPtr.Zero;
+        }
+
+        return address;
+    }
+
+    [PlugMember]
+    public static int MUnmap(IntPtr address, ulong length)
+    {
+        PalError error = MemoryMappingTable.Unmap(address, length);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
+
+    /// <summary>The sync flags are ignored: every sync writes the view before it returns.</summary>
+    [PlugMember]
+    public static int MSync(IntPtr address, ulong length, PalSys.MemoryMappedSyncFlags flags)
+    {
+        PalError error = MemoryMappingTable.Sync(address, length);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
+
+    [PlugMember]
+    public static int MAdvise(IntPtr address, ulong length, PalSys.MemoryAdvice advice)
+    {
+        PalError error = MemoryMappingTable.Advise(address, length);
+        return error == PalError.SUCCESS ? 0 : Fail(error);
+    }
 
     // ---------------- path metadata ----------------
 

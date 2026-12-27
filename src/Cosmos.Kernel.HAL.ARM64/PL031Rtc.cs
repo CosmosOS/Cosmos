@@ -144,8 +144,9 @@ internal class PL031Rtc
             Serial.Write("[RTC] Limine BootTime response is null (feature unsupported by bootloader)\n");
         }
 
-        // Priority 3: PL031 MMIO RTC (QEMU virt only, skipped on real hardware)
-        if (GICv3.IsMmioAvailable || (HasPlatformRtc() && DeviceMapper.EnsureMapped(PL031_BASE_PHYS)))
+        // Priority 3: PL031 MMIO RTC, at the QEMU virt machine's fixed address
+        if ((GICv3.IsMmioAvailable && GIC.IsAtQemuVirtBase)
+            || (HasPlatformRtc() && DeviceMapper.EnsureMapped(PL031_BASE_PHYS)))
         {
             ulong pl031Virt = PL031_BASE_PHYS + AddressSpace.HhdmOffset;
 

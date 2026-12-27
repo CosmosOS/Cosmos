@@ -377,7 +377,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 85);
+        TR.Start("Network Tests", expectedTests: 86);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -388,6 +388,9 @@ public class Kernel : Sys.Kernel
         // configured adapter sits beside the profile's NIC during the exchange
         TR.Run("DHCP_LeavesOtherAdaptersAlone", TestDHCPLeavesOtherAdaptersAlone);
         TR.Run("DHCP_ReleaseLeavesOtherAdaptersAlone", TestDHCPReleaseLeavesOtherAdaptersAlone);
+
+        // A DHCP server as strict as the ones of home routers, which QEMU's is not
+        TR.Run("DHCP_StrictServer", TestDHCPStrictServer);
 
         // ICMP tests
         TR.Run("ICMP_PingGateway", TestICMPPingGateway);
@@ -756,6 +759,39 @@ public class Kernel : Sys.Kernel
         finally
         {
             UnregisterSecondAdapter(second);
+        }
+    }
+
+    /// <summary>
+    /// An exchange with a server that answers at the offered address unless
+    /// asked to broadcast, and only a request that names it: the client takes
+    /// no unicast datagram before it has an address, so it has to ask for the
+    /// broadcast, and it answers the offer it chose.
+    /// </summary>
+    private static void TestDHCPStrictServer()
+    {
+        StrictDhcpServer server = new(new MacAddress(s_secondMac));
+        if (!NetworkManager.RegisterDevice(server))
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            NetworkAdapter adapter = NetworkManager.GetAdapter(NetworkManager.DeviceCount - 1);
+            int result = new DhcpClient(adapter).SendDiscoverPacket();
+            Assert.True(server.AskedForBroadcast, "A client with no address should ask for its replies to be broadcast");
+            Assert.True(server.Requests == 1, "The client should answer the offer with one request");
+            Assert.True(server.RequestedServer is not null, "The request should name the server whose offer it takes");
+            Assert.True(server.RequestTransaction == server.OfferTransaction, "The request should carry the offer's transaction identifier");
+            Assert.True(result != -1, "The server should acknowledge the request");
+            Assert.True(adapter.IPConfig is { } config && config.Address == StrictDhcpServer.LeasedAddress, "The adapter should carry the leased address");
+        }
+        finally
+        {
+            NetworkStack.RemoveConfigIP(server);
+            NetworkManager.UnregisterDevice(server);
         }
     }
 

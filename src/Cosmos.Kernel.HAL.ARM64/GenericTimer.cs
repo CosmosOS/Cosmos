@@ -38,10 +38,10 @@ internal class GenericTimer : TickSource
     private ulong _ticksPerPeriod;
 
     /// <summary>
-    /// Physical timer interrupt number on GIC: INTID 30, the non-secure
-    /// physical timer PPI (alias of <see cref="GIC.TIMER_NONSEC_PHYS"/>).
+    /// Physical timer interrupt number on GIC, the non-secure physical timer
+    /// PPI (alias of <see cref="GIC.TimerIrq"/>, set once the GIC is up).
     /// </summary>
-    public const uint PhysicalTimerIrq = GIC.TIMER_NONSEC_PHYS;
+    public static uint PhysicalTimerIrq => GIC.TimerIrq;
 
     /// <summary>
     /// Default timer period: 10ms (100 Hz) for scheduling.
@@ -164,7 +164,7 @@ internal class GenericTimer : TickSource
         Serial.Write("\n");
 
         // Register handler for GIC interrupt
-        // The vector will be PhysicalTimerIrq (30) mapped through GIC
+        // The vector is PhysicalTimerIrq itself: a PPI, so 16 to 31
         InterruptManager.SetHandler((byte)PhysicalTimerIrq, HandleIRQ);
 
         Serial.Write("[GenericTimer] Timer IRQ handler registered\n");

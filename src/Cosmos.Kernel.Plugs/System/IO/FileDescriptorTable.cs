@@ -40,7 +40,7 @@ internal static unsafe class FileDescriptorTable
     /// <summary>Access-mode bits inside <see cref="PalSys.OpenFlags"/> (O_RDONLY/O_WRONLY/O_RDWR).</summary>
     private const PalSys.OpenFlags AccessModeMask = (PalSys.OpenFlags)0xF;
 
-    private sealed class OpenFileState
+    internal sealed class OpenFileState
     {
         public OpenFileState(IVfsFileHandle handle, string path, bool readable, bool writable)
         {
@@ -48,12 +48,50 @@ internal static unsafe class FileDescriptorTable
             Path = path;
             Readable = readable;
             Writable = writable;
+            _referenceCount = 1; // Start with a reference count of 1 for the initial open.
         }
 
         public IVfsFileHandle Handle { get; }
         public string Path { get; }
         public bool Readable { get; }
         public bool Writable { get; }
+        private int _referenceCount;
+
+
+        /// <summary>
+        /// Tries to increment the reference count of this open file.
+        /// </summary>
+        /// <remarks>This method is used to ensure that the file is not closed while it is still being used by other parts of the system.</remarks>
+        /// <returns>True if the reference count was incremented, false if the reference count is already zero.</returns>
+        internal bool TryAddRef()
+        {
+            int current = Volatile.Read(ref _referenceCount);
+
+            // If current is zero, it means the file is already closed and we cannot add a reference.
+            while (current > 0 && current < int.MaxValue)
+            {
+                int previous = Interlocked.CompareExchange(ref _referenceCount, current + 1, current);
+                if (previous == current)
+                {
+                    return true;
+                }
+                current = previous;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Decrements the reference count of this open file and disposes the handle if the count reaches zero.
+        /// </summary>
+        internal void Release()
+        {
+            int remaining = Interlocked.Decrement(ref _referenceCount);
+
+            if (remaining == 0)
+            {
+                Handle.Dispose();
+            }
+        }
     }
 
     private sealed class DirectoryStreamState
@@ -185,9 +223,7 @@ internal static unsafe class FileDescriptorTable
             return PalError.EBADF;
         }
 
-        // A pending unlink on the node executes inside Dispose once this was
-        // the last open handle — VfsManager tracks its own handles.
-        file.Handle.Dispose();
+        file.Release();
         s_openFiles[fd - FirstFileDescriptor] = null;
         return PalError.SUCCESS;
     }
@@ -329,6 +365,42 @@ internal static unsafe class FileDescriptorTable
         return PalError.SUCCESS;
     }
 
+    /// <summary>readv: <see cref="Read"/> into each vector in turn, stopping at
+    /// the first short read (end of file). An error after some bytes were read
+    /// reports those bytes, as POSIX does.</summary>
+    internal static PalError ReadV(int fd, PalSys.IOVector* vectors, int vectorCount, out long bytesRead)
+    {
+        bytesRead = 0;
+
+        if (vectorCount < 0 || (vectorCount > 0 && vectors == null))
+        {
+            return PalError.EINVAL;
+        }
+
+        for (int i = 0; i < vectorCount; i++)
+        {
+            ulong length = (ulong)vectors[i].Count;
+            if (length > int.MaxValue)
+            {
+                return bytesRead > 0 ? PalError.SUCCESS : PalError.EINVAL;
+            }
+
+            PalError error = Read(fd, vectors[i].Base, (int)length, out int read);
+            if (error != PalError.SUCCESS)
+            {
+                return bytesRead > 0 ? PalError.SUCCESS : error;
+            }
+
+            bytesRead += read;
+            if ((ulong)read < length)
+            {
+                break;
+            }
+        }
+
+        return PalError.SUCCESS;
+    }
+
     /// <summary>pwritev: <see cref="PWrite"/> from each vector in turn, stopping at
     /// the first short write. An error after some bytes were written reports
     /// those bytes, as POSIX does.</summary>
@@ -350,6 +422,42 @@ internal static unsafe class FileDescriptorTable
             }
 
             PalError error = PWrite(fd, vectors[i].Base, (int)length, offset + bytesWritten, out int written);
+            if (error != PalError.SUCCESS)
+            {
+                return bytesWritten > 0 ? PalError.SUCCESS : error;
+            }
+
+            bytesWritten += written;
+            if ((ulong)written < length)
+            {
+                break;
+            }
+        }
+
+        return PalError.SUCCESS;
+    }
+
+    /// <summary>writev: <see cref="Write"/> from each vector in turn, stopping at
+    /// the first short write. An error after some bytes were written reports
+    /// those bytes, as POSIX does.</summary>
+    internal static PalError WriteV(int fd, PalSys.IOVector* vectors, int vectorCount, out long bytesWritten)
+    {
+        bytesWritten = 0;
+
+        if (vectorCount < 0 || (vectorCount > 0 && vectors == null))
+        {
+            return PalError.EINVAL;
+        }
+
+        for (int i = 0; i < vectorCount; i++)
+        {
+            ulong length = (ulong)vectors[i].Count;
+            if (length > int.MaxValue)
+            {
+                return bytesWritten > 0 ? PalError.SUCCESS : PalError.EINVAL;
+            }
+
+            PalError error = Write(fd, vectors[i].Base, (int)length, out int written);
             if (error != PalError.SUCCESS)
             {
                 return bytesWritten > 0 ? PalError.SUCCESS : error;
@@ -876,7 +984,7 @@ internal static unsafe class FileDescriptorTable
 
     // ---------------- internals ----------------
 
-    private static OpenFileState? GetOpenFile(int fd)
+    internal static OpenFileState? GetOpenFile(int fd)
     {
         int slot = fd - FirstFileDescriptor;
         if (slot < 0 || slot >= MaxOpenFiles)

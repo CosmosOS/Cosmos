@@ -106,7 +106,7 @@ public sealed class DhcpClient : UdpClient
             if (messageType == OfferMessageType)
             {
                 Serial.WriteString("[DHCP] Offer received.\n");
-                return SendRequestPacket(device, packet.Client ?? throw new InvalidOperationException($"{nameof(packet.Client)} can not be null"));
+                return SendRequestPacket(device, packet);
             }
 
             if (messageType == AckMessageType)
@@ -193,12 +193,12 @@ public sealed class DhcpClient : UdpClient
     }
 
     /// <summary>
-    /// Sends a request for the offered address and waits for the server's answer.
+    /// Sends a request that takes a server's offer and waits for its answer.
     /// </summary>
     /// <returns>The amount of time elapsed, or -1 if a timeout has been reached.</returns>
-    private int SendRequestPacket(INetworkDevice device, Address requestedAddress)
+    private int SendRequestPacket(INetworkDevice device, DhcpPacket offer)
     {
-        DhcpRequest dhcpRequest = new(device.MacAddress, requestedAddress);
+        DhcpRequest dhcpRequest = new(device.MacAddress, offer);
         Transmit(dhcpRequest, device);
 
         return Receive(device);

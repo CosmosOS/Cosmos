@@ -11,15 +11,17 @@
   </PropertyGroup>
 
   <!--
-    Run the suite once per GIC version on arm64 so both interrupt-controller
-    paths are exercised deterministically: gicv2 (no ITS -> no MSI routing) and
-    gicv3 (ITS + LPI -> MSI routing). The gic* modifiers are arm64-only, so x64
-    just runs the bare cell. Definitions live in tests/profiles.json.
+    Run the suite once per GIC shape on arm64 so every interrupt-controller
+    path is exercised deterministically: gicv2 (no ITS -> no MSI routing),
+    gicv3 (ITS + LPI -> MSI routing) and gicv3-no-its (GICv3 lines, no MSI
+    routing). The gic* modifiers are arm64-only, so x64 just runs the bare
+    cell. Definitions live in tests/profiles.json.
   -->
   <ItemGroup>
     <CosmosTestProfile Include="bare" />
     <CosmosTestModifier Include="gicv2" />
     <CosmosTestModifier Include="gicv3" />
+    <CosmosTestModifier Include="gicv3-no-its" />
   </ItemGroup>
 
   <!-- Core kernel packages (using project references for development) -->
