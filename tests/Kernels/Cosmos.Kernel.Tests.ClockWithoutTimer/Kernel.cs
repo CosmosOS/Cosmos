@@ -16,7 +16,7 @@ public partial class Kernel : Cosmos.Kernel.System.Kernel
         TR.Run("FeatureSwitches", () =>
         {
             Assert.False(KernelFeatures.Timer, "Timer must be disabled");
-Assert.True(KernelFeatures.Interrupts == ExpectedInterrupts, "Incorrect interrupt configuration");
+            Assert.True(KernelFeatures.Interrupts == ExpectedInterrupts, "Incorrect interrupt configuration");
         });
 
         TR.Run("DateTime_ValidAndConsistent", () =>

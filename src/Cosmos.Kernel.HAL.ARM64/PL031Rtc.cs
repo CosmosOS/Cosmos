@@ -1,8 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using Cosmos.Kernel.Core;
-using Cosmos.Kernel.Core.ARM64.Cpu;
 using Cosmos.Kernel.Core.ARM64.Bridge;
+using Cosmos.Kernel.Core.ARM64.Cpu;
 using Cosmos.Kernel.Core.Firmware;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
