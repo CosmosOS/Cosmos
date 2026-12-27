@@ -14,14 +14,40 @@
   "symbols": {
     "Framework": {
       "type": "parameter",
-      "description": "The .NET the kernel targets.",
+      "description": "The .NET the kernel targets. When omitted, net11.0, or net10.0 with a .NET SDK older than 11.",
       "datatype": "choice",
       "choices": [
         { "choice": "net11.0", "description": ".NET 11" },
         { "choice": "net10.0", "description": ".NET 10" }
-      ],
+      ]
+    },
+    "SdkVersion": {
+      "type": "bind",
+      "binding": "host:dotnet-cli-version"
+    },
+    "SdkBefore11": {
+      "type": "generated",
+      "generator": "regexMatch",
+      "datatype": "bool",
+      "parameters": {
+        "source": "SdkVersion",
+        "pattern": "^(\\d|10)\\."
+      }
+    },
+    "TargetFramework": {
+      "type": "generated",
+      "generator": "switch",
+      "datatype": "string",
       "replaces": "net11.0",
-      "defaultValue": "net11.0"
+      "parameters": {
+        "evaluator": "C++2",
+        "cases": [
+          { "condition": "(Framework == 'net10.0')", "value": "net10.0" },
+          { "condition": "(Framework == 'net11.0')", "value": "net11.0" },
+          { "condition": "(SdkBefore11)", "value": "net10.0" },
+          { "condition": "", "value": "net11.0" }
+        ]
+      }
     }
   },
   "postActions": [
