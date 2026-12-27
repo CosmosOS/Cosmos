@@ -1,5 +1,5 @@
 ---
-source_hash: 74cad1f01503c26c2e96415a801b4ebac1ca8523
+source_hash: 4ec03f780781e73716d45165e1abfd17b1902da0
 ---
 <a id="installation-guide"></a>
 
@@ -27,9 +27,11 @@ source_hash: 74cad1f01503c26c2e96415a801b4ebac1ca8523
 
 | 目的 | 做法 |
 |----|----|
-| 创建 .NET 11 内核 | `cosmos new MyKernel`（或 `dotnet new cosmos-kernel-csharp`），其目标为 `net11.0` |
-| 创建 .NET 10 内核 | `cosmos new MyKernel -f net10.0`（或 `dotnet new cosmos-kernel-csharp -f net10.0`） |
+| 创建与 SDK 的 .NET 版本一致的内核 | `cosmos new MyKernel`（或 `dotnet new cosmos-kernel-csharp`） |
+| 用 .NET 11 SDK 创建 .NET 10 内核 | `cosmos new MyKernel -f net10.0`（或 `dotnet new cosmos-kernel-csharp -f net10.0`） |
 | 切换现有内核 | 修改其 `<TargetFramework>`，或在 IDE 扩展的内核属性中选择 .NET 版本 |
+
+不加 `-f` 时，如果安装的是 .NET 10 SDK，新内核以 `net10.0` 为目标；如果安装的是 .NET 11 SDK 或两者都有，则以 `net11.0` 为目标。
 
 在 Cosmos 支持 .NET 11 之前创建的内核以 `net10.0` 为目标，编译方式不变。其他任何目标框架都会使编译停止，并给出一条列出这两个版本的错误。
 
