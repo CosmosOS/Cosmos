@@ -53,20 +53,20 @@ public sealed class NavigationKeyTest
                     bool shift = (modifiers & 2) != 0;
                     bool alt = (modifiers & 4) != 0;
                     ConsoleModifiers expectedMods = 0;
-                   if (ctrl)
-{
-    expectedMods |= ConsoleModifiers.Control;
-}
+                    if (ctrl)
+                    {
+                        expectedMods |= ConsoleModifiers.Control;
+                    }
 
-if (shift)
-{
-    expectedMods |= ConsoleModifiers.Shift;
-}
+                    if (shift)
+                    {
+                        expectedMods |= ConsoleModifiers.Shift;
+                    }
 
-if (alt)
-{
-    expectedMods |= ConsoleModifiers.Alt;
-}
+                    if (alt)
+                    {
+                        expectedMods |= ConsoleModifiers.Alt;
+                    }
                     KeyEvent key = layout.ConvertScanCode(make, ctrl, shift, alt, numLock, false)!;
                     Assert.That(key.Key, Is.EqualTo(expected));
                     Assert.That(key.KeyChar, Is.EqualTo('\0'));

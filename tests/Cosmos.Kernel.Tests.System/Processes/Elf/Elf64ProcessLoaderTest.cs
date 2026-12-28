@@ -335,8 +335,13 @@ public class Elf64ProcessLoaderTest
         public bool TryStat(out VfsStat stat)
         {
             _stats++;
-            stat = new VfsStat { InodeNumber = 1, Mode = Mode, Size = DeclaredSize ?? (ulong)_bytes.Length,
-                ModificationTime = new VfsTimespec(ChangeMetadata && _stats > 1 ? 2 : 1, 0) };
+            stat = new VfsStat
+            {
+                InodeNumber = 1,
+                Mode = Mode,
+                Size = DeclaredSize ?? (ulong)_bytes.Length,
+                ModificationTime = new VfsTimespec(ChangeMetadata && _stats > 1 ? 2 : 1, 0)
+            };
             return !FailStat;
         }
 

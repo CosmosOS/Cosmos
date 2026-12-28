@@ -14,8 +14,8 @@ using Cosmos.Kernel.HAL.DriverKit.Buses.Pci;
 using Cosmos.Kernel.HAL.DriverKit.Buses.Platform;
 using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
-using Cosmos.Kernel.HAL.Timers;
 using Cosmos.Kernel.HAL.Processes;
+using Cosmos.Kernel.HAL.Timers;
 
 namespace Cosmos.Kernel.HAL.X64;
 

@@ -1,8 +1,8 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Buffers.Binary;
-using Cosmos.Kernel.Core.Processes;
 using Cosmos.Kernel.Core.Memory;
+using Cosmos.Kernel.Core.Processes;
 using Cosmos.Kernel.HAL.Processes;
 using Cosmos.Kernel.System.Processes.Elf;
 using NUnit.Framework;
