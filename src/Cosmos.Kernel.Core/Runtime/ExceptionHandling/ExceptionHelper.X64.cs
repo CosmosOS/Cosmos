@@ -2,7 +2,7 @@ namespace Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 
 internal static unsafe partial class ExceptionHelper
 {
-    private static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext)
+    internal static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext)
     {
         state.SetRegValue((int)DwarfReg.RBX, pContext->Rbx);
         state.SetRegValue((int)DwarfReg.RBP, pContext->Rbp);
