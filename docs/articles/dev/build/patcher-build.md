@@ -136,7 +136,7 @@ flowchart TD
 
 ## Detailed workflow
 
-1. **SetupPatcher** gathers output and reference assemblies, resolves plug references, and stores them in `$(IntermediateOutputPath)/cosmos`.
+1. **SetupPatcher** gathers output and reference assemblies, resolves plug references, and stores them in `$(IntermediateOutputPath)/cosmos`. From a package it takes the assembly of `lib/` or `runtimes/`, the one that holds the code. A package can also ship one under `ref/`, which only the C# compiler reads.
 
 2. **FindPluggedAssembliesTask** uses [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) to cross-reference plug targets against the candidate assemblies and produces `AssembliesToPatch`.
 
