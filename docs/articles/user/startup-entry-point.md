@@ -13,7 +13,7 @@ public static class CosmosEntryPoint
     public static void Main()
     {
         global::Cosmos.Kernel.System.Internal.DriverManifest.Register();
-        global::Cosmos.Kernel.System.Internal.KernelEntry.Start(new global::MyOS.Kernel());
+        global::Cosmos.Kernel.System.Internal.KernelEntry.Start(new global::MyKernel.Kernel());
     }
 }
 ```
@@ -22,7 +22,7 @@ public static class CosmosEntryPoint
 
 ```xml
 <PropertyGroup>
-  <CosmosKernelClass>MyOS.Boot.MyKernel</CosmosKernelClass>
+  <CosmosKernelClass>MyKernel.Boot.BootKernel</CosmosKernelClass>
 </PropertyGroup>
 ```
 

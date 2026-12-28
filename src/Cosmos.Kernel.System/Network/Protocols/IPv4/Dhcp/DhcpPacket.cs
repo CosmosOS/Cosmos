@@ -47,6 +47,16 @@ public class DhcpPacket : UdpPacket
 {
     private static int s_nextTransactionId = 1;
 
+    /// <summary>The BROADCAST bit, in the high byte of the BOOTP flags field.</summary>
+    private const byte BroadcastFlag = 0x80;
+
+    /// <summary>Where a frame carries the BOOTP transaction identifier, and how long it is.</summary>
+    private protected const int TransactionIdOffset = 46;
+    private protected const int TransactionIdLength = 4;
+
+    /// <summary>Where the DHCP options start in a frame, after the magic cookie.</summary>
+    private protected const int OptionsOffset = 282;
+
     /// <summary>
     /// Gets the BOOTP op field at offset 42 of the frame: 1 for a request, 2 for a reply.
     /// This is not the DHCP message type (option 53), which lives in the options section.
@@ -85,6 +95,12 @@ public class DhcpPacket : UdpPacket
     public Address? Gateway { get; private set; }
 
     /// <summary>
+    /// Gets the server that sent the message, parsed from DHCP option 54 (server identifier), or
+    /// null when the option is absent. A snapshot parsed at construction.
+    /// </summary>
+    internal Address? Server { get; private set; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DhcpPacket"/> class from received data.
     /// The packet aliases <paramref name="rawData"/> without copying, and all header properties
     /// are parsed from it once, during construction.
@@ -107,7 +123,8 @@ public class DhcpPacket : UdpPacket
     /// <summary>
     /// Initializes a new instance of the <see cref="DhcpPacket"/> class addressed from
     /// <paramref name="client"/> to <paramref name="server"/>. Writes the fixed BOOTP header:
-    /// op 1 (request), hardware type Ethernet, a fresh transaction identifier, the client address
+    /// op 1 (request), hardware type Ethernet, a fresh transaction identifier, the broadcast flag
+    /// when <paramref name="client"/> is 0.0.0.0, the client address
     /// in ciaddr, the source MAC in chaddr and the DHCP magic cookie. Checksums and lengths are
     /// computed here, in the constructor chain, and never recomputed.
     /// </summary>
@@ -133,8 +150,10 @@ public class DhcpPacket : UdpPacket
         RawData[50] = 0x00;
         RawData[51] = 0x00;
 
-        // flags
-        RawData[52] = 0x00;
+        // flags: a client with no address yet asks for the reply to be
+        // broadcast (RFC 2131, 4.1), since the stack drops a datagram sent to
+        // an address no device has
+        RawData[52] = client.Equals(Address4.Zero) ? BroadcastFlag : (byte)0x00;
         RawData[53] = 0x00;
 
         // client ip address
@@ -230,6 +249,10 @@ public class DhcpPacket : UdpPacket
                 else if (option.Type == 6) //DNS
                 {
                     DNS = new Address4(option.Data, 0);
+                }
+                else if (option.Type == 54 && option.Length == 4) //Server identifier
+                {
+                    Server = new Address4(option.Data, 0);
                 }
             }
         }

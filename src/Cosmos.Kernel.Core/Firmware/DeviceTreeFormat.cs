@@ -92,6 +92,15 @@ internal static class DeviceTreeFormat
     /// <summary>The INTID of SPI 0: a specifier's number plus this is the line.</summary>
     internal const uint GicSpiBase = 32;
 
+    /// <summary>The type cell of a GIC interrupt that is private to a processor (a PPI).</summary>
+    internal const uint GicPpiType = 1;
+
+    /// <summary>The INTID of the first PPI: a tree numbers them from 0.</summary>
+    internal const uint GicPpiBase = 16;
+
+    /// <summary>How many PPIs a GIC has.</summary>
+    internal const uint GicPpiCount = 16;
+
     /// <summary>Rounds a byte offset or length up to the next cell boundary. Any context; allocation-free.</summary>
     /// <param name="value">The offset or length.</param>
     internal static uint AlignUp(uint value)

@@ -1,5 +1,5 @@
 ---
-source_hash: c5e5b86ae0209b98991eecb8a95d6271452fbd46
+source_hash: f329f14883e7416827e98c8c815f99396b777711
 ---
 <a id="overview"></a>
 
@@ -162,7 +162,7 @@ L'ordonnanceur ne possède pas de minuteur ; il expose `OnTimerInterrupt` et lai
 | Architecture | Tick de l'ordonnanceur | Minuteurs logiciels ([Minuteurs et alarmes](#timers-and-alarms)) |
 |--------------|----------------|------------------------------|
 | x64 | Minuteur LAPIC, vecteur 239, périodique, 10 ms | PIT sur l'IRQ 0, ponctuel, réarmé à chaque interruption, 10 ms |
-| ARM64 | Generic Timer, INTID 30, réarmé à chaque interruption, 10 ms | même interruption, traitée avant le tick de l'ordonnanceur |
+| ARM64 | Generic Timer, INTID 30 sauf si le device tree en nomme un autre, réarmé à chaque interruption, 10 ms | même interruption, traitée avant le tick de l'ordonnanceur |
 
 Dans les deux cas, le gestionnaire d'interruption passe l'intervalle *configuré* comme `elapsedNs`, et non un temps écoulé mesuré, et calcule lui-même l'adresse du contexte sauvegardé : l'entrée IRQ managée reçoit un pointeur vers le bloc des registres généraux, et le gestionnaire d'interruption soustrait la zone de sauvegarde SIMD (256 octets sur x64, 512 sur ARM64) pour retrouver la base du `ThreadContext`. C'est cette adresse que contiendra le `StackPointer` d'un thread préempté.
 
@@ -227,7 +227,7 @@ Un thread qui se bloque ou s'endort cède le CPU par `SchedulerManager.Park`, ap
 | Architecture | Interruption de réordonnancement |
 |--------------|----------------------|
 | x64 | Auto-IPI du Local APIC, vecteur `0xF0` |
-| ARM64 | SGI 8, par `ICC_SGI1R_EL1` sur GICv3 ou `GICD_SGIR` sur GICv2 |
+| ARM64 | SGI 7, par `ICC_SGI1R_EL1` sur GICv3 ou `GICD_SGIR` sur GICv2 |
 
 `Park` attend ensuite que l'état quitte `Blocked` ou `Sleeping`, ce qui arrive une fois qu'un réveil a rendu le thread prêt et que l'ordonnanceur l'a de nouveau exécuté, ou immédiatement quand le réveil est arrivé avant le changement. S'arrêter (halt) à la place laissait le CPU inactif pendant le reste du tick chaque fois qu'un thread se bloquait. Un thread qui se met en attente avant que le contrôleur puisse déclencher l'interruption s'arrête toujours ; le thread inactif ne se met jamais en attente (voir les primitives plus bas), et s'arrête entre ses vérifications de la variable de condition.
 

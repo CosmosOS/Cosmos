@@ -54,7 +54,10 @@ public static partial class VfsManager
 
     /// <summary>
     /// All currently active mounts in registration order. The list returned
-    /// never changes; read the property again for a newer one.
+    /// never changes; read the property again for a newer one. The
+    /// <c>/tmp</c> the VFS keeps in RAM is not one of them: it is part of the
+    /// root that exists with nothing mounted, and a mount that covers
+    /// <c>/tmp</c> hides it.
     /// </summary>
     public static IReadOnlyList<VfsMount> Mounts => s_mounts;
 
@@ -705,9 +708,16 @@ public static partial class VfsManager
         return FindMount(fullPath) is { IsReadOnly: true };
     }
 
-    private static VfsMount? FindMount(string path) => FindMount(s_mounts, path);
+    /// <summary>
+    /// The mount a path falls under: the longest one that covers it, or the
+    /// RAM filesystem of <see cref="TemporaryDirectory"/> when none does and
+    /// the path is in there.
+    /// </summary>
+    /// <param name="path">The absolute path to look up.</param>
+    /// <returns>The mount, or null for a path nothing covers.</returns>
+    internal static VfsMount? FindMount(string path) => FindMount(s_mounts, path);
 
-    // Pure longest-prefix selection, also exercised by host tests.
+    // Longest-prefix selection against a mount-table snapshot, also exercised by host tests.
     internal static VfsMount? FindMount(IReadOnlyList<VfsMount> mounts, string path)
     {
         VfsMount? bestMatch = null;
@@ -725,7 +735,7 @@ public static partial class VfsManager
             }
         }
 
-        return bestMatch;
+        return bestMatch ?? (MountCovers(TemporaryDirectory, path) ? TemporaryStorage.s_mount : null);
     }
 
     internal static string NormalizeMountPoint(string mountPoint)

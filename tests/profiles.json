@@ -386,6 +386,16 @@
       "machineOptions": { "gic-version": "3" }
     },
     {
+      // A GICv3 whose machine has no ITS, as on a phone or watch SoC: the
+      // MADT names a distributor and redistributors and nothing else. The
+      // firmware leaves them disabled, so the timer only ticks when the
+      // kernel sets them up without waiting for an ITS. A suite that tells
+      // the cells apart asks for this name before "gicv3", which it contains.
+      "name": "gicv3-no-its",
+      "architectures": ["arm64"],
+      "machineOptions": { "gic-version": "3", "its": "off" }
+    },
+    {
       // Disable ACPI on the machine. Default is acpi=on for both q35 and
       // virt; flipping it forces the kernel onto its non-ACPI discovery
       // paths: on arm64 no MADT, IORT or MCFG, the GIC on the virt defaults

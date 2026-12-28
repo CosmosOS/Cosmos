@@ -19,6 +19,15 @@ void kmain()
     // is the highest thing on the Limine-provided stack.
     g_bootStackTop = (uintptr_t)__builtin_frame_address(0);
 
+#ifdef __aarch64__
+    // Limine switches to its own page tables and MAIR_EL1 without emptying
+    // the TLB. A translation kept from the firmware would be read with the
+    // new MAIR_EL1, where its attribute index may mean device memory, and an
+    // unaligned access through it faults (the exception stack is the
+    // firmware's, reached through the identity map).
+    _native_arm64_tlbi_all();
+#endif
+
     // Enable SIMD/XMM FIRST before ANY code execution
     // Without optimizations (-O), ILC generates XMM instructions even in simple functions
     _native_enable_simd();

@@ -139,7 +139,7 @@ The scheduler does not own a timer; it exposes `OnTimerInterrupt` and lets the p
 | Architecture | Scheduler tick | Software timers ([Timers and alarms](#timers-and-alarms)) |
 |--------------|----------------|------------------------------|
 | x64 | LAPIC timer, vector 239, periodic, 10 ms | PIT on IRQ 0, one-shot re-armed per interrupt, 10 ms |
-| ARM64 | Generic Timer, INTID 30, re-armed per interrupt, 10 ms | same interrupt, dispatched before the scheduler tick |
+| ARM64 | Generic Timer, INTID 30 unless the device tree names another, re-armed per interrupt, 10 ms | same interrupt, dispatched before the scheduler tick |
 
 In both cases the handler passes the *configured* interval as `elapsedNs`, not a measured elapsed time, and computes the saved-context address itself: the managed IRQ entry receives a pointer to the general-register block, and the handler subtracts the SIMD save area (256 bytes on x64, 512 on ARM64) to recover the `ThreadContext` base. That address is what a preempted thread's `StackPointer` will hold.
 
@@ -198,7 +198,7 @@ A thread that blocks or sleeps gives the CPU away through `SchedulerManager.Park
 | Architecture | Reschedule interrupt |
 |--------------|----------------------|
 | x64 | Local APIC self-IPI, vector `0xF0` |
-| ARM64 | SGI 8, through `ICC_SGI1R_EL1` on GICv3 or `GICD_SGIR` on GICv2 |
+| ARM64 | SGI 7, through `ICC_SGI1R_EL1` on GICv3 or `GICD_SGIR` on GICv2 |
 
 `Park` then waits until the state leaves `Blocked` or `Sleeping`, which happens once a wake readied the thread and the scheduler ran it again, or at once when the wake landed before the switch. Halting instead left the CPU idle for the rest of the tick every time a thread blocked. A thread parking before the controller can raise the interrupt still halts; the idle thread never parks at all (see the primitives below), and halts between its checks of the condition variable.
 

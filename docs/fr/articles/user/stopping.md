@@ -21,14 +21,6 @@ Power.Shutdown();  // power off; does not return
 
 Pour terminer la boucle principale sans arrêter la machine, appelez `Stop()` sur votre noyau. `Run()` cesse d'être appelé, `AfterRun()` s'exécute une fois, et le CPU s'arrête.
 
-Le code statique, qui n'a pas de `this` sur lequel l'appeler, atteint l'instance en cours d'exécution par `Kernel.Current`, que le [point d'entrée généré](startup-entry-point.md) définit avant le démarrage de votre noyau (il vaut `null` jusque-là, y compris dans le constructeur de votre noyau) :
-
-```csharp
-using Cosmos.Kernel.System;
-
-Kernel.Current?.Stop();
-```
-
 <a id="summary"></a>
 
 ## Résumé

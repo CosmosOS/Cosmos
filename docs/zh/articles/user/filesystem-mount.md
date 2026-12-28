@@ -1,5 +1,5 @@
 ---
-source_hash: 3f8f1e9936cd7c61f5ad949e52ff428da627a190
+source_hash: 321ca7ca2cfd3e5d29f49c4e4a8fee4b0fbd1915
 ---
 <a id="mounting-a-filesystem"></a>
 
@@ -64,7 +64,7 @@ else
 从这里开始，`/mnt` 下的一切都由 FAT 驱动程序提供服务。
 
 > [!NOTE]
-> 根目录 `/` 不是一个卷。即使什么都没有挂载，它也存在，枚举它会列出各个挂载点，但直接在其中创建文件会以 `IOException`（只读文件系统）失败，因为那里没有驱动程序来存储文件。请在 `/mnt` 这样的挂载点下创建文件。
+> 根目录 `/` 不是一个卷。即使什么都没有挂载，它也存在，枚举它会列出各个挂载点和 `/tmp`，但直接在其中创建文件会以 `IOException`（只读文件系统）失败，因为那里没有驱动程序来存储文件。请在 `/mnt` 这样的挂载点下创建文件，或者在 `/tmp` 中创建，Cosmos 把它保存在内存中，用于存放[临时文件](filesystem-files.md#temporary-files)。
 
 <a id="try-it-on-a-ram-disk"></a>
 

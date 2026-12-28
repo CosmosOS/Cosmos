@@ -99,6 +99,13 @@ internal interface IPlatformInitializer
     void InitializeHardware();
 
     /// <summary>
+    /// Initializes the wall clock and its free-running counter without requiring
+    /// interrupt delivery. Called once during HAL initialization, either from
+    /// InitializeHardware or directly when interrupts are disabled.
+    /// </summary>
+    void InitializeClock();
+
+    /// <summary>
     /// Publishes the root platform nodes of this machine into the driver
     /// kit: on x64 the 8042 keyboard controller and the PCI host, on ARM64
     /// the ECAM host (from ACPI's MCFG, else from the device tree the

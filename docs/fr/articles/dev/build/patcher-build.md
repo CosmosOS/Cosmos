@@ -1,5 +1,5 @@
 ---
-source_hash: 82f12efaa427e7949036a101725101b4b5d78f92
+source_hash: 21e00d8b4a3248716c54896174daebbda0d1cb71
 ---
 <a id="overview"></a>
 
@@ -151,7 +151,7 @@ flowchart TD
 
 ## Déroulement détaillé
 
-1. **SetupPatcher** rassemble les assemblies de sortie et de référence, résout les références de plugs et les stocke dans `$(IntermediateOutputPath)/cosmos`.
+1. **SetupPatcher** rassemble les assemblies de sortie et de référence, résout les références de plugs et les stocke dans `$(IntermediateOutputPath)/cosmos`. Dans un paquet, il prend l'assembly de `lib/` ou de `runtimes/`, celui qui contient le code. Un paquet peut aussi en fournir un sous `ref/`, que seul le compilateur C# lit.
 
 2. **FindPluggedAssembliesTask** utilise [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) pour croiser les cibles des plugs avec les assemblies candidats, et produit `AssembliesToPatch`.
 

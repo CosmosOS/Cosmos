@@ -23,10 +23,10 @@ namespace Cosmos.Kernel.Tests.Interrupts;
 
 // Exercises the interrupt subsystem itself (no device drivers): the controller
 // is up, the dynamic MSI vector allocator behaves, and an interrupt actually
-// fires and is dispatched end-to-end. On arm64 the suite opts into the gicv2
-// and gicv3 QEMU profiles (tests/profiles.json) so BOTH interrupt-controller
-// paths are covered deterministically rather than depending on the machine
-// default. End-to-end MSI *delivery* (a device raising an MSI through the ITS)
+// fires and is dispatched end-to-end. On arm64 the suite opts into the gicv2,
+// gicv3 and gicv3-no-its QEMU profiles (tests/profiles.json) so EVERY
+// interrupt-controller path is covered deterministically rather than depending
+// on the machine default. End-to-end MSI *delivery* (a device raising an MSI through the ITS)
 // stays covered by the Storage suite's NVMe assertions. The MSI-X table cells
 // go through the driver kit's PciMessageTable: the bounds cell over a scratch
 // table that never gets past its index guard, the connect and disconnect
@@ -132,7 +132,7 @@ public class Kernel : Sys.Kernel
         bool routing = MsiRouting.IsAvailable;
         bool barlessFunction = s_barlessPciFunction is not null;
         bool liveFunction = routing && s_idleMsiXFunction is not null;
-        const string NoRouting = "no MSI routing in this cell (GICv2 has no ITS)";
+        const string NoRouting = "no MSI routing in this cell (no ITS)";
         const string NoBarlessFunction = "no PCI function without an assigned base address register in this cell";
         const string NoIdleFunction = "needs MSI routing and an MSI-X function no driver has enabled (arm64: virtio-net owns the only one)";
 
@@ -160,7 +160,15 @@ public class Kernel : Sys.Kernel
         // ==================== arm64 (GIC, per cell's gic-version) ====================
         TR.Run("Gic_Initialized", TestGicInitialized);
 
-        if (TR.ProfileContains("gicv3"))
+        if (TR.ProfileContains("gicv3-no-its"))
+        {
+            // A GICv3 without an ITS, asked for before "gicv3", which its
+            // name contains: no LPI/MSI path, like GICv2, and the lines go
+            // through the distributor and the redistributor all the same.
+            TR.Run("Its_Lpi_BroughtUp", TestItsAbsent);
+            TR.Run("Msi_RoutingAvailable", TestMsiRoutingUnavailable);
+        }
+        else if (TR.ProfileContains("gicv3"))
         {
             // GICv3 + ITS: the MSI delivery path must be fully up.
             TR.Run("Its_Lpi_BroughtUp", TestItsLpiUp);
@@ -170,13 +178,13 @@ public class Kernel : Sys.Kernel
         {
             // GICv2 has no ITS, so there is no LPI/MSI path: the kernel must
             // report it absent and fall back to polled rather than claim MSI.
-            TR.Run("Its_Lpi_BroughtUp", TestItsAbsentOnGicv2);
-            TR.Run("Msi_RoutingAvailable", TestMsiRoutingUnavailableOnGicv2);
+            TR.Run("Its_Lpi_BroughtUp", TestItsAbsent);
+            TR.Run("Msi_RoutingAvailable", TestMsiRoutingUnavailable);
         }
         else
         {
             // Bare cell: gic-version is whatever the machine defaults to, so the
-            // ITS/MSI state is not determinate. The gicv2/gicv3 cells assert it.
+            // ITS/MSI state is not determinate. The gic* cells assert it.
             TR.Skip("Its_Lpi_BroughtUp", "gic-version not pinned by this cell");
             TR.Skip("Msi_RoutingAvailable", "gic-version not pinned by this cell");
         }
@@ -981,16 +989,16 @@ public class Kernel : Sys.Kernel
         Assert.True(MsiRouting.IsAvailable, "arm64 MSI routing (ITS binder) should be available on a gicv3 machine");
     }
 
-    // gicv2 cell: no ITS exists, so the LPI/MSI path must report absent. This
-    // is the path that forces drivers to the polled fallback.
-    private static void TestItsAbsentOnGicv2()
+    // gicv2 and gicv3-no-its cells: no ITS exists, so the LPI/MSI path must
+    // report absent. This is the path that forces drivers to the polled fallback.
+    private static void TestItsAbsent()
     {
-        Assert.False(GICv3Its.IsInitialized, "GICv2 exposes no ITS");
+        Assert.False(GICv3Its.IsInitialized, "the machine exposes no ITS");
     }
 
-    private static void TestMsiRoutingUnavailableOnGicv2()
+    private static void TestMsiRoutingUnavailable()
     {
-        Assert.False(MsiRouting.IsAvailable, "GICv2 has no ITS, so MSI routing must be unavailable");
+        Assert.False(MsiRouting.IsAvailable, "without an ITS, MSI routing must be unavailable");
     }
 
 #endif

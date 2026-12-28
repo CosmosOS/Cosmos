@@ -67,7 +67,33 @@ public class VfsCaseInsensitiveTest
     public void VirtualRootDoesNotListCaseAliasesTwice()
     {
         VfsMount[] mounts = [Mount("/"), Mount("/System/Command"), Mount("/SYSTEM/Tools"), Mount("/Other")];
-        Assert.That(VfsManager.GetVirtualRootEntries(mounts), Is.EqualTo(new[] { "System", "Other" }));
+        Assert.That(VfsManager.GetVirtualRootEntries(mounts), Is.EqualTo(new[] { "System", "Other", "tmp" }));
+    }
+
+    [Test]
+    public void TemporaryStorageIsCaseInsensitiveAtMountBoundary()
+    {
+        VfsMount[] mounts = [];
+        VfsMount? temporary = VfsManager.FindMount(mounts, "/TMP/file");
+        Assert.That(temporary, Is.Not.Null);
+        Assert.That(temporary!.MountPoint, Is.EqualTo("/tmp"));
+        Assert.That(VfsManager.FindMount(mounts, "/tmp"), Is.SameAs(temporary));
+        Assert.That(VfsManager.FindMount(mounts, "/tmpfile"), Is.Null);
+        Assert.That(VfsManager.IsMountPoint(mounts, "/TMP"), Is.True);
+        Assert.That(VfsManager.IsMountPoint(mounts, "/tmp/file"), Is.False);
+        Assert.That(VfsManager.GetVirtualRootEntries(mounts), Is.EqualTo(new[] { "tmp" }));
+    }
+
+    [Test]
+    public void RealMountsHideTemporaryStorageAndRootListingDoesNotDuplicateIt()
+    {
+        VfsMount temporary = Mount("/TMP");
+        VfsMount root = Mount("/");
+        Assert.That(VfsManager.FindMount(new[] { temporary }, "/tmp/file"), Is.SameAs(temporary));
+        Assert.That(VfsManager.FindMount(new[] { root }, "/tmp/file"), Is.SameAs(root));
+        Assert.That(VfsManager.IsMountPoint(new[] { root }, "/tmp"), Is.False);
+        Assert.That(VfsManager.IsMountPoint(new[] { temporary }, "/tmp"), Is.True);
+        Assert.That(VfsManager.GetVirtualRootEntries(new[] { temporary }), Is.EqualTo(new[] { "TMP" }));
     }
 
     [TestCase("HELLO.ELF", "hello.elf", true)]

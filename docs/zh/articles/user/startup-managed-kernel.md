@@ -19,4 +19,5 @@ Cosmos 不是单一的 C# 库，而是拆分为多个分层的包，每个包都
 
 启动日志中的 `[KERNEL]` 行（见[观察启动过程](startup.md#watching-a-boot)）对应的就是这些步骤。
 
-第 3 到第 5 步启动的大部分内容都可以从你的内核中去掉。每一部分都有一个功能开关，默认开启：例如，不需要网络的内核会在它的 `.csproj` 中将 `CosmosEnableNetwork` 设置为 `false`。这样这一步就会被跳过，相应的代码也不会被编译进内核。[裁剪与功能开关](driver-concepts/trimming.md)介绍了这一机制。
+> [!NOTE]
+> 第 3 到第 5 步启动的大部分内容都可以从你的内核中去掉。每一部分都有一个功能开关，默认开启：例如，不需要网络的内核会在它的 `.csproj` 中将 `CosmosEnableNetwork` 设置为 `false`。这样这一步就会被跳过，相应的代码也不会被编译进内核。[裁剪与功能开关](driver-concepts/trimming.md)介绍了这一机制。

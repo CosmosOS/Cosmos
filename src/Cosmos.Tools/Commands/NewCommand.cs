@@ -21,7 +21,7 @@ public class NewSettings : CommandSettings
     public string Language { get; set; } = "csharp";
 
     [CommandOption("-f|--framework")]
-    [Description("The .NET the kernel targets (net11.0, net10.0); the template's own, net11.0, when omitted")]
+    [Description("The .NET the kernel targets (net11.0, net10.0); when omitted, net11.0, or net10.0 with a .NET SDK older than 11")]
     public string? Framework { get; set; }
 
     public override ValidationResult Validate()

@@ -1,4 +1,4 @@
-# source_hash: 691195b631c8a31449c48328f2a20d467a1b1d21
+# source_hash: 7ad9cb9d6ca9c9843a540d1730a63e827a4733d6
 - name: 安装指南
   items:
   - name: 简介
@@ -13,6 +13,8 @@
   items:
   - name: 简介
     href: startup.md
+  - name: Visual Basic 内核
+    href: visual-basic.md
   - name: 启动链
     href: startup-boot-chain.md
   - name: 托管内核如何启动
@@ -23,8 +25,6 @@
     href: startup-lifecycle.md
 - name: 停止机器
   href: stopping.md
-- name: Visual Basic 内核
-  href: visual-basic.md
 - name: 文件系统
   items:
   - name: 简介

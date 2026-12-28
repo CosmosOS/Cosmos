@@ -63,6 +63,13 @@ public sealed class QemuMonitor : IAsyncDisposable
     /// <summary>Plugs it back in behind the same port, on the same image.</summary>
     public const string PciPlugRequest = "pci-plug";
 
+    /// <summary>
+    /// How long a plug waits for QEMU to delete the disk that was pulled.
+    /// Below the 8 s the guest's tests give the disk to come back, so a
+    /// removal QEMU never finishes is reported here first.
+    /// </summary>
+    private const int DeletionTimeoutMs = 5000;
+
     private readonly TcpListener _listener;
     private readonly IReadOnlyList<DiskAttachment> _sticks;
 
@@ -83,6 +90,12 @@ public sealed class QemuMonitor : IAsyncDisposable
 
     /// <summary>QEMU id of each hot-pluggable PCI disk's device, null while it is unplugged.</summary>
     private readonly string?[] _pciDeviceIds;
+
+    /// <summary>QEMU id of the device last pulled off each disk image, by the image's path.</summary>
+    private readonly Dictionary<string, string> _pulledDeviceIds = new();
+
+    /// <summary>QEMU ids of the devices QEMU said it deleted.</summary>
+    private readonly HashSet<string> _deletedDeviceIds = new();
 
     /// <summary>Numbers the devices and drives of each plug, whose ids QEMU may not have released yet.</summary>
     private int _plugCount;
@@ -475,6 +488,7 @@ public sealed class QemuMonitor : IAsyncDisposable
         // declared with -drive or drive_add.
         await ExecuteAsync("device_del", new JsonObject { ["id"] = deviceId }, cancellationToken);
         _deviceIds[index] = null;
+        _pulledDeviceIds[_sticks[index].Path] = deviceId;
     }
 
     private async Task PlugAsync(int index, CancellationToken cancellationToken)
@@ -484,6 +498,7 @@ public sealed class QemuMonitor : IAsyncDisposable
             throw new InvalidOperationException($"USB stick {index} is already plugged in");
         }
 
+        await WaitForImageAsync(_sticks[index].Path, cancellationToken);
         _plugCount++;
         string driveId = $"{QemuLauncher.UsbDriveId(index)}p{_plugCount}";
         string deviceId = $"{QemuLauncher.UsbDeviceId(index)}p{_plugCount}";
@@ -517,9 +532,10 @@ public sealed class QemuMonitor : IAsyncDisposable
         // the slot off. No wait for DEVICE_DELETED: the engine awaits every
         // request inside its UART scan loop, so a wait here would hold the
         // stall clock and the end-marker scan; the kernel's test waits for
-        // the node to leave the tree instead.
+        // the node to leave the tree instead, and the next plug for the event.
         await ExecuteAsync("device_del", PciUnplugArguments(deviceId), cancellationToken);
         _pciDeviceIds[index] = null;
+        _pulledDeviceIds[_pciDisks[index].Disk.Path] = deviceId;
     }
 
     private async Task PlugPciAsync(int index, CancellationToken cancellationToken)
@@ -529,6 +545,7 @@ public sealed class QemuMonitor : IAsyncDisposable
             throw new InvalidOperationException($"PCI disk {index} is already plugged in");
         }
 
+        await WaitForImageAsync(_pciDisks[index].Disk.Path, cancellationToken);
         int launcherIndex = _pciDisks[index].LauncherIndex;
         _plugCount++;
         string driveId = $"{QemuLauncher.VirtioBlkDriveId(launcherIndex)}p{_plugCount}";
@@ -609,8 +626,7 @@ public sealed class QemuMonitor : IAsyncDisposable
 
         while (true)
         {
-            string line = await _reader.ReadLineAsync(cancellationToken) ?? throw new IOException("QEMU closed its monitor");
-            if (JsonNode.Parse(line) is not JsonObject reply)
+            if (await ReadMessageAsync(_reader, cancellationToken) is not JsonObject reply)
             {
                 continue;
             }
@@ -624,9 +640,61 @@ public sealed class QemuMonitor : IAsyncDisposable
             {
                 return result;
             }
-
-            // Anything else is an event (DEVICE_DELETED, ...), which nothing waits for.
         }
+    }
+
+    /// <summary>
+    /// Waits until QEMU let go of a disk image. The guest sees a pulled disk
+    /// leave before QEMU has deleted its device, which holds the image's
+    /// write lock until then: a new disk on the image would be refused. QEMU
+    /// sends DEVICE_DELETED once the device's drive is released.
+    /// </summary>
+    private async Task WaitForImageAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!_pulledDeviceIds.TryGetValue(path, out string? deviceId))
+        {
+            return;
+        }
+
+        if (_reader is null)
+        {
+            throw new InvalidOperationException("QEMU's monitor was never attached");
+        }
+
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DeletionTimeoutMs);
+        try
+        {
+            while (!_deletedDeviceIds.Contains(deviceId))
+            {
+                _ = await ReadMessageAsync(_reader, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"QEMU did not delete {deviceId} within {DeletionTimeoutMs} ms");
+        }
+    }
+
+    /// <summary>
+    /// Reads one message of QEMU, a reply or an event, or null when the line
+    /// holds no object. The id of a deleted device is kept on the way: its
+    /// event can come before a plug waits for it, among a command's replies.
+    /// </summary>
+    private async Task<JsonObject?> ReadMessageAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        string line = await reader.ReadLineAsync(cancellationToken) ?? throw new IOException("QEMU closed its monitor");
+        JsonObject? message = JsonNode.Parse(line) as JsonObject;
+
+        // A device without an id, such as the virtio-blk one inside the
+        // virtio-blk-pci function, is named by its path alone.
+        if (message?["event"]?.GetValue<string>() == "DEVICE_DELETED"
+            && message["data"]?["device"]?.GetValue<string>() is string deviceId)
+        {
+            _deletedDeviceIds.Add(deviceId);
+        }
+
+        return message;
     }
 
     /// <summary>A hot-pluggable virtio-blk disk and its index among the launcher's virtio-blk disks, which names its QEMU ids.</summary>

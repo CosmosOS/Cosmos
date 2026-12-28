@@ -16,14 +16,6 @@ Power.Shutdown();  // power off; does not return
 
 To end the main loop without ending the machine, call `Stop()` on your kernel. `Run()` stops being called, `AfterRun()` runs once, and the CPU halts.
 
-Static code that has no `this` to call it on reaches the running instance through `Kernel.Current`, which the [generated entry point](startup-entry-point.md) sets before your kernel starts (it is `null` until then, in your kernel's constructor included):
-
-```csharp
-using Cosmos.Kernel.System;
-
-Kernel.Current?.Stop();
-```
-
 ## Summary
 
 | Task | Call |

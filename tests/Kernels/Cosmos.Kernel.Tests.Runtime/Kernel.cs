@@ -157,11 +157,11 @@
 // │ NativeRuntimeEventSource_LogWaitHandleWaitStart   │ Std │  2 │   0 │ stub │   *   │  33  │  50  │
 // │ NativeRuntimeEventSource_LogWaitHandleWaitStop    │ Std │  2 │   0 │ stub │   *   │  33  │  50  │
 // │ ----- Code / Stack Introspection ---------------- │     │    │     │      │       │      │      │
-// │ RhFindMethodStartAddress                          │ Std │  1 │   1 │ stub │   1   │  33  │ 100  │
+// │ RhFindMethodStartAddress                          │ Std │  1 │   1 │ real │   1   │  33  │ 100  │
 // │ RhGetCodeTarget                                   │ Std │  1 │   1 │ stub │   1   │  33  │ 100  │
 // │ RhGetCrashInfoBuffer                              │ Std │  0 │   1 │ stub │   1   │  —   │ 100  │
-// │ RhGetCurrentThreadStackTrace                      │ Std │  2 │   2 │ stub │   1   │  33  │ 100  │
-// │ RhGetModuleFileName                               │ Mta │  1 │   2 │ stub │   1   │  33  │ 100  │
+// │ RhGetCurrentThreadStackTrace                      │ Std │  2 │   2 │ real │   1   │  33  │ 100  │
+// │ RhGetModuleFileName                               │ Mta │  1 │   2 │ real │   1   │  33  │ 100  │
 // │ RhGetTargetOfUnboxingAndInstantiatingStub         │ Std │  1 │   1 │ stub │   1   │  33  │ 100  │
 // │ ----- Exception Handling ------------------------ │     │    │     │      │       │      │      │
 // │ RhpFallbackFailFast                               │ Std │  0 │   0 │ real │   -   │  —   │   0  │
@@ -284,6 +284,7 @@ using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.GarbageCollector;
 using Cosmos.Kernel.Core.Runtime;
+using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 using Cosmos.TestRunner.Framework;
 using Internal.Runtime;
 using Sys = Cosmos.Kernel.System;
@@ -505,15 +506,15 @@ public unsafe class Kernel : Sys.Kernel
 
         // ==================== Code/Stack Introspection Stubs ====================
         // -- RhFindMethodStartAddress --
-        TR.Run("RhFindMethodStartAddress_ReturnsInput", Test_RhFindMethodStartAddress_ReturnsInput);
+        TR.Run("RhFindMethodStartAddress_ReturnsMethodStartAddress", Test_RhFindMethodStartAddress_ReturnsMethodStartAddress);
         // -- RhGetCodeTarget --
         TR.Run("RhGetCodeTarget_ReturnsInput", Test_RhGetCodeTarget_ReturnsInput);
         // -- RhGetCrashInfoBuffer --
         TR.Run("RhGetCrashInfoBuffer_ReturnsZero", Test_RhGetCrashInfoBuffer_ReturnsZero);
         // -- RhGetCurrentThreadStackTrace --
-        TR.Run("RhGetCurrentThreadStackTrace_ReturnsZeroFrames", Test_RhGetCurrentThreadStackTrace_ReturnsZeroFrames);
+        TR.Run("RhGetCurrentThreadStackTrace_ReturnsCorrectFrames", Test_RhGetCurrentThreadStackTrace_ReturnsCorrectFrames);
         // -- RhGetModuleFileName --
-        TR.Run("RhGetModuleFileName_ReturnsZeroAndNullName", Test_RhGetModuleFileName_ReturnsZeroAndNullName);
+        TR.Run("RhGetModuleFileName_ReturnsCorrectModuleName", Test_RhGetModuleFileName_ReturnsCorrectModuleName);
         // -- RhGetTargetOfUnboxingAndInstantiatingStub --
         TR.Run("RhGetTargetOfUnboxingAndInstantiatingStub_ReturnsInput", Test_RhGetTargetOfUnboxingAndInstantiatingStub_ReturnsInput);
         // -- DebugDebugger_IsNativeDebuggerAttached --
@@ -1657,11 +1658,16 @@ public unsafe class Kernel : Sys.Kernel
     // =============================================================================
 
     // -- RhFindMethodStartAddress --
-    private static void Test_RhFindMethodStartAddress_ReturnsInput()
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Test_RhFindMethodStartAddress_ReturnsMethodStartAddress()
     {
-        nint input = 0x1234;
-        nint result = StartupCodeHelpers.RhFindMethodStartAddress(input);
-        Assert.True(result == input, "RhFindMethodStartAddress stub returns its input");
+        delegate*<void> probe = &Test_RhFindMethodStartAddress_ReturnsMethodStartAddress;
+        nint expected = (nint)(void*)probe;
+        REGDISPLAY registers = default;
+        nuint ip = ContextSwitchNative.CaptureRegDisplay(&registers) - 1;
+        
+        nint result = StartupCodeHelpers.RhFindMethodStartAddress((nint)ip);
+        Assert.True(result == expected, "RhFindMethodStartAddress returns correct method start address");
     }
 
     // -- RhGetCodeTarget --
@@ -1680,19 +1686,31 @@ public unsafe class Kernel : Sys.Kernel
     }
 
     // -- RhGetCurrentThreadStackTrace --
-    private static void Test_RhGetCurrentThreadStackTrace_ReturnsZeroFrames()
+    private static void Test_RhGetCurrentThreadStackTrace_ReturnsCorrectFrames()
     {
-        nint result = StartupCodeHelpers.RhGetCurrentThreadStackTrace(0, 16, out int frames);
-        Assert.True(result == nint.Zero, "RhGetCurrentThreadStackTrace returns IntPtr.Zero");
-        Assert.Equal(0, frames, "RhGetCurrentThreadStackTrace sets frame count to 0");
+        nint[] ipArray = [];
+
+        int result = -StartupCodeHelpers.RhGetCurrentThreadStackTrace(ipArray);
+        Assert.True(result > 0, "RhGetCurrentThreadStackTrace return frame count");
+
+        ipArray = new nint[result];
+        int result2 = StartupCodeHelpers.RhGetCurrentThreadStackTrace(ipArray);
+
+        Assert.True(result == result2, "RhGetCurrentThreadStackTrace returns correct frame count");
+
+        Assert.False(ipArray.Any(ip => ip == IntPtr.Zero), "RhGetCurrentThreadStackTrace ipArray is propertly filled");
     }
 
     // -- RhGetModuleFileName --
-    private static void Test_RhGetModuleFileName_ReturnsZeroAndNullName()
+    private static void Test_RhGetModuleFileName_ReturnsCorrectModuleName()
     {
+        ReadOnlySpan<byte> moduleName = "COSMOS"u8;
+
         int length = MetaTable.RhGetModuleFileName(nint.Zero, out byte* name);
-        Assert.Equal(0, length, "RhGetModuleFileName stub returns length 0");
-        Assert.True(name == null, "RhGetModuleFileName stub writes null pointer");
+        Assert.Equal(moduleName.Length, length, "RhGetModuleFileName returns correct length");
+
+        var returnName = new ReadOnlySpan<byte>(name, length);
+        Assert.True(returnName.SequenceEqual(moduleName), "RhGetModuleFileName Module Name Match");
     }
 
     // -- RhGetTargetOfUnboxingAndInstantiatingStub --

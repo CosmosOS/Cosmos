@@ -1,5 +1,5 @@
 ---
-source_hash: c0bc8b929e65c91f5954e6750c06f64d258c4400
+source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
 ---
 <a id="kernel-startup"></a>
 
@@ -28,11 +28,27 @@ Les étapes qui mènent de la mise sous tension à la boucle principale de votre
 
 ## Un noyau minimal
 
+Un noyau Cosmos est un projet .NET. Vous le créez et le compilez en une ISO amorçable soit avec les commandes `dotnet`, soit avec `cosmos`, le programme en ligne de commande de Cosmos, qui lance ces mêmes commandes `dotnet` pour vous. Les deux partent du modèle Cosmos mis en place par l'[installation](install.md), et créent le noyau dans un dossier qui porte son nom :
+
+| Avec `dotnet` | Avec `cosmos` |
+|---|---|
+| `dotnet new cosmos-kernel-csharp -n MyKernel` | `cosmos new MyKernel` |
+| `cd MyKernel` | `cd MyKernel` |
+| `dotnet publish -r linux-x64 -o output-x64` | `cosmos build -a x64` |
+| `dotnet publish -r linux-arm64 -o output-arm64` | `cosmos build -a arm64` |
+
+> [!NOTE]
+> Pour l'écrire en Visual Basic, consultez [Noyaux en Visual Basic](visual-basic.md).
+
+L'ISO est `output-x64/MyKernel.iso` pour x64 et `output-arm64/MyKernel.iso` pour ARM64. `cosmos run` la démarre dans QEMU, avec `-a arm64` pour celle d'ARM64. Sans `-a`, `cosmos build` compile pour l'architecture de votre machine.
+
+La classe du noyau se trouve dans `Kernel.cs`. Celle du modèle répond à quelques commandes. Le plus petit noyau se contente de répéter ce que vous tapez :
+
 ```csharp
 using System;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
@@ -138,19 +154,6 @@ Chacune des phases de la [chaîne de démarrage](startup-boot-chain.md) journali
 ```
 
 Les lignes qui commencent par `[Drivers]` viennent du [kit de pilotes](drivers.md), la partie de Cosmos qui associe chaque périphérique de la machine à un pilote. Une ligne qui concerne un périphérique commence par son nom, par exemple `pci:0000:00:03.0` pour le périphérique PCI à cette adresse, puis indique ce qui lui est arrivé : un pilote l'a pris en charge (`offer XhciDriver -> bound`), ou un pilote a publié ce qu'il y a trouvé, comme un disque ou un écran.
-
-Par exemple, les deux lignes `sata0` n'apparaissent que si un disque est attaché (`cosmos run --disk disk.img`) : le pilote AHCI a trouvé le disque et l'a publié, et le gestionnaire de stockage l'a enregistré. Si le disque est attaché comme une clé USB (`cosmos run --disk disk.img,usb`), ce sont les pilotes USB qui journalisent les mêmes étapes : le pilote xHCI trouve la clé, puis le pilote de stockage de masse la prend en charge et publie son disque, `usb0` :
-
-```
-[Drivers] pci:0000:00:03.0 XhciDriver: usb 1-1: 46f4:0001 SuperSpeed, 1 interface(s)
-[Drivers] pci:0000:00:03.0 XhciDriver: version 0x100, 64 slots, 8 ports, 32-byte contexts, 0 scratchpad buffers, events via message interrupt, 1 device(s)
-[Drivers] pci:0000:00:03.0 offer XhciDriver -> bound
-[Drivers] usb:1-1:0 UsbMassStorageDriver: usb0 (LUN 0): QEMU QEMU HARDDISK, 524288 blocks of 512 bytes
-[StorageManager] usb0 registered by UsbMassStorageDriver (primary)
-[Drivers] usb:1-1:0 UsbMassStorageDriver published block "usb0" (consumed)
-[Drivers] usb:1-1:0 UsbMassStorageDriver: 1 unit(s), max LUN 0
-[Drivers] usb:1-1:0 offer UsbMassStorageDriver -> bound
-```
 
 Pour un débogage interactif en plus du journal série, consultez [Déboguer avec VSCode et QEMU](debugging.md).
 

@@ -1,5 +1,5 @@
 ---
-source_hash: 96a451cc5e8ec0a8c64254a164ccc46eabf6ce13
+source_hash: b8d0ad0047e4c5b7845f16a00e44a627bef6adca
 ---
 <a id="writing-a-scheduler"></a>
 
@@ -45,7 +45,7 @@ source_hash: 96a451cc5e8ec0a8c64254a164ccc46eabf6ce13
 using Cosmos.Kernel.Core.Scheduler;
 using Sys = Cosmos.Kernel.System;
 
-namespace MyOS;
+namespace MyKernel;
 
 public class Kernel : Sys.Kernel
 {
