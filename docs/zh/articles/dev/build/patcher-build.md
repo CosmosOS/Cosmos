@@ -1,5 +1,5 @@
 ---
-source_hash: 82f12efaa427e7949036a101725101b4b5d78f92
+source_hash: 21e00d8b4a3248716c54896174daebbda0d1cb71
 ---
 <a id="overview"></a>
 
@@ -151,7 +151,7 @@ flowchart TD
 
 ## 详细工作流程
 
-1. **SetupPatcher** 收集输出程序集和引用程序集，解析 plug 引用，并将它们存放在 `$(IntermediateOutputPath)/cosmos` 中。
+1. **SetupPatcher** 收集输出程序集和引用程序集，解析 plug 引用，并将它们存放在 `$(IntermediateOutputPath)/cosmos` 中。对于 NuGet 包，它取用 `lib/` 或 `runtimes/` 下包含实际代码的程序集。包还可能在 `ref/` 下附带另一个程序集，那个只供 C# 编译器读取。
 
 2. **FindPluggedAssembliesTask** 使用 [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) 将 plug 的目标与候选程序集交叉比对，并生成 `AssembliesToPatch`。
 
