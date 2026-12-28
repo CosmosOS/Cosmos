@@ -15,7 +15,7 @@ public class Elf64ProcessLoaderTest
     private const ulong StackTop = 0x70000000;
     private const int StackBytes = 8192;
     private const int FileLimit = 65536;
-    private static readonly byte[] RandomBytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    private static readonly byte[] s_randomBytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
     private static ElfLoadPolicy Policy(ElfMachine machine = ElfMachine.X64) =>
         new(machine, 0x1000, 0x80000000, 4096, 0x100000);
@@ -77,7 +77,7 @@ public class Elf64ProcessLoaderTest
         var target = new TestTarget { BeforeBegin = () => Assert.That(handle.DisposeCount, Is.EqualTo(1)) };
         int opens = 0;
         ElfLoadStatus status = Elf64ProcessLoader.LoadFromPath("/program.bin", FileLimit, Policy(architecture),
-            StackTop, StackBytes, ["program", "argument"], ["LANG=C"], RandomBytes, target,
+            StackTop, StackBytes, ["program", "argument"], ["LANG=C"], s_randomBytes, target,
             path => { opens++; Assert.That(path, Is.EqualTo("/program.bin")); return handle; }, out var result);
 
         Assert.That(status, Is.EqualTo(ElfLoadStatus.Success));
@@ -123,7 +123,7 @@ public class Elf64ProcessLoaderTest
         var handle = new TestFile(Executable());
         var target = new TestTarget { FailAt = failAt };
         Assert.That(Elf64ProcessLoader.LoadFromPath("/hello.elf", FileLimit, Policy(), StackTop, StackBytes,
-            [], [], RandomBytes, target, _ => handle, out var process), Is.EqualTo(ElfLoadStatus.MappingFailed));
+            [], [], s_randomBytes, target, _ => handle, out var process), Is.EqualTo(ElfLoadStatus.MappingFailed));
         Assert.That(process, Is.Null);
         Assert.That(handle.DisposeCount, Is.EqualTo(1));
         Assert.That(target.Rollbacks, Is.EqualTo(1));
@@ -141,7 +141,7 @@ public class Elf64ProcessLoaderTest
     {
         var target = new TestTarget { ThrowAt = 11 };
         Assert.Throws<InvalidOperationException>(() => Elf64ProcessLoader.LoadSnapshot(Executable(), Policy(),
-            StackTop, StackBytes, [], [], RandomBytes, target, out _));
+            StackTop, StackBytes, [], [], s_randomBytes, target, out _));
         Assert.That(target.Rollbacks, Is.EqualTo(1));
         Assert.That(target.Pages, Is.Empty);
         Assert.That(target.EntryPoint, Is.Zero);
@@ -152,7 +152,7 @@ public class Elf64ProcessLoaderTest
     {
         var target = new TestTarget();
         Assert.That(Elf64ProcessLoader.LoadFromPath("/hello.elf", limit, Policy(), stackTop, StackBytes,
-            [], [], RandomBytes, target, _ => file, out var process), Is.EqualTo(expected));
+            [], [], s_randomBytes, target, _ => file, out var process), Is.EqualTo(expected));
         Assert.That(process, Is.Null);
         Assert.That(file.DisposeCount, Is.EqualTo(1));
         Assert.That(target.Calls, Is.Zero);
@@ -164,7 +164,7 @@ public class Elf64ProcessLoaderTest
     {
         var target = new TestTarget();
         Assert.That(Elf64ProcessLoader.LoadFromPath("/missing", FileLimit, Policy(), StackTop, StackBytes,
-            [], [], RandomBytes, target, _ => null, out var process), Is.EqualTo(ElfLoadStatus.FileOpenFailed));
+            [], [], s_randomBytes, target, _ => null, out var process), Is.EqualTo(ElfLoadStatus.FileOpenFailed));
         Assert.That(process, Is.Null);
         Assert.That(target.Calls, Is.Zero);
     }
