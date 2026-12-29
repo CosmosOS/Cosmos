@@ -291,6 +291,11 @@ public class Kernel : Sys.Kernel
     private const uint StraySettleMilliseconds = 50;
     private const uint ReopenedInitialSequence = 90_000;
 
+    // The cells on what the second adapter sends: its gateway's MAC address,
+    // and a host on neither adapter's link (TEST-NET-2).
+    private static readonly byte[] s_secondGatewayMac = [0x52, 0x54, 0x00, 0xDD, 0xEE, 0x01];
+    private static readonly Address4 s_offLinkHost = new(198, 51, 100, 7);
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -437,7 +442,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 101);
+        TR.Start("Network Tests", expectedTests: 103);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -538,6 +543,11 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ResetConnectionReopens", TestTCPResetConnectionReopens);
         TR.Run("TCP_LateFinGetsReset", TestTCPLateFinGetsReset);
         TR.Run("TCP_HandshakeWrongAckGetsReset", TestTCPHandshakeWrongAckGetsReset);
+
+        // A second adapter beside the primary: what leaves by it takes its
+        // own gateway
+        TR.Run("ICMP_SecondAdapterRepliesThroughItsGateway", TestICMPSecondAdapterRepliesThroughItsGateway);
+        TR.Run("IPv4_NextHopOfSendingAdapter", TestIPv4NextHopOfSendingAdapter);
 
         // The receive path's copies: a segment's bytes reach the
         // connection's buffer in one copy, a TCP frame is received in a kept
@@ -6001,6 +6011,152 @@ public class Kernel : Sys.Kernel
             answering.Remove();
             UnregisterSecondAdapter(second);
         }
+    }
+
+    // ==================== The second adapter ====================
+
+    // Puts a host in the ARP cache, as a frame from it does.
+    private static void CacheHost(Address address, MacAddress mac)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            ArpCache.Update(address, mac);
+        }
+    }
+
+    private static void ForgetHosts(params ReadOnlySpan<Address> addresses)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            foreach (Address address in addresses)
+            {
+                ArpCache.Cache?.Remove(address);
+            }
+        }
+    }
+
+    // The address that ends with a given byte on an adapter's /24 network.
+    private static Address4 OnNetworkOf(IPConfig config, byte host)
+    {
+        ReadOnlySpan<byte> own = config.Address.ToBytes();
+        return new Address4(own[0], own[1], own[2], host);
+    }
+
+    private static void TestICMPSecondAdapterRepliesThroughItsGateway()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            // The second adapter has to ask for its gateway: a cell before
+            // may have left another MAC address for it, as the strict DHCP
+            // server's does. The gateway answers at once, since nothing else
+            // comes in while the reply waits for it.
+            ForgetHosts(s_secondGateway);
+            MacAddress gatewayMac = new(s_secondGatewayMac);
+            int asked = 0;
+            second.Taken = frame =>
+            {
+                if (frame[12] == 0x08 && frame[13] == 0x06 && new ArpRequestEthernet(frame).TargetIP.Equals(s_secondGateway))
+                {
+                    asked++;
+                    ArpReplyEthernet reply = new(gatewayMac, s_secondGateway, second.MacAddress, s_secondAddress);
+                    NetworkStack.HandlePacket(reply.RawData, reply.RawData.Length);
+                }
+            };
+
+            IcmpEchoRequest ping = new(s_offLinkHost, s_secondAddress, 1, 1) { SourceMac = gatewayMac };
+            int mark = second.FramesSent;
+            NetworkStack.HandlePacket(ping.RawData, ping.RawData.Length);
+            TimerManager.Wait(StraySettleMilliseconds);
+
+            List<(byte[] Frame, long Time)> sent = second.FramesSince(mark);
+            Assert.True(asked == 1 && sent.Count == 2, "The second adapter should ask for its own gateway once, then reply, asked " + asked + " times in " + sent.Count + " frames");
+            if (sent.Count > 0)
+            {
+                InternetPacket reply = InternetPacket.Parse(sent[^1].Frame);
+                Assert.True(reply.DestinationIP.Equals(s_offLinkHost) && reply.DestinationMac.Equals(gatewayMac),
+                    "The reply should go to " + s_offLinkHost + " through " + gatewayMac + ", went to " + reply.DestinationIP + " through " + reply.DestinationMac);
+            }
+        }
+        finally
+        {
+            second.Taken = null;
+            ForgetHosts(s_secondGateway, s_offLinkHost);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestIPv4NextHopOfSendingAdapter()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        NetworkAdapter adapter = RegisterSecondAdapter(second);
+        IPConfig? primary = NetworkManager.Primary.IPConfig;
+        if (!adapter.IsValid || primary is null)
+        {
+            Assert.Fail("The primary adapter should be configured and the second one registered");
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Address4 primaryNeighbor = OnNetworkOf(primary, 78);
+        try
+        {
+            MacAddress peerMac = new(s_scriptedPeerMac);
+            MacAddress gatewayMac = new(s_secondGatewayMac);
+            CacheHost(s_secondGateway, gatewayMac);
+            CacheHost(s_scriptedPeer, peerMac);
+
+            // A host on the primary's link, whose MAC address the stack knows
+            // from there: off the second adapter's link, so that one reaches
+            // it through its gateway (RFC 1122, section 3.3.1.1).
+            CacheHost(primaryNeighbor, peerMac);
+            CheckLeavesThrough(second, primaryNeighbor, gatewayMac, "A packet to a host on the primary's link");
+            CheckLeavesThrough(second, s_offLinkHost, gatewayMac, "A packet to a host on neither link");
+            CheckLeavesThrough(second, s_scriptedPeer, peerMac, "A packet to a host on the second adapter's link");
+
+            // Without a gateway, the second adapter reaches its link alone:
+            // no ARP request for 0.0.0.0, and nothing sent through the
+            // primary's gateway, which is on another link.
+            IPConfig.Enable(adapter, s_secondAddress, s_secondMask, Address4.Zero);
+            CheckLeavesThrough(second, s_offLinkHost, null, "A packet off the link of an adapter with no gateway");
+            CheckLeavesThrough(second, s_scriptedPeer, peerMac, "A packet on the link of an adapter with no gateway");
+        }
+        finally
+        {
+            ForgetHosts(s_secondGateway, s_scriptedPeer, primaryNeighbor);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    /// <summary>
+    /// Sends an echo request from the second adapter's address, which should
+    /// leave by that adapter alone, to <paramref name="nextHop"/>, or not at
+    /// all when that is <see langword="null"/>.
+    /// </summary>
+    private static void CheckLeavesThrough(RecordingNetworkDevice second, Address destination, MacAddress? nextHop, string packetName)
+    {
+        int mark = second.FramesSent;
+        NetworkStack.Send(new IcmpEchoRequest(s_secondAddress, destination, 1, 1));
+        List<(byte[] Frame, long Time)> sent = second.FramesSince(mark);
+        MacAddress? to = sent.Count == 0 ? null : new EthernetPacket(sent[0].Frame).DestinationMac;
+        bool right = nextHop is null ? sent.Count == 0 : sent.Count == 1 && nextHop.Equals(to);
+        Assert.True(right, packetName + " should " + (nextHop is null ? "not be sent" : "leave once, to " + nextHop) + ", got " + sent.Count + " frames, the first to " + (to?.ToString() ?? "nobody"));
     }
 
     // ==================== TCP accept queue ====================

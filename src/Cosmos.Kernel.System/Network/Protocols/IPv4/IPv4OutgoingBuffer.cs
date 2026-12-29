@@ -8,8 +8,8 @@ namespace Cosmos.Kernel.System.Network.Protocols.IPv4;
 
 /// <summary>
 /// The outgoing IPv4 queue: a broadcast leaves at once, any other packet
-/// waits for ARP to resolve the MAC address of its destination, or of its
-/// gateway when the destination is off the link.
+/// waits for ARP to resolve the MAC address of its destination, or of the
+/// sending device's gateway when the destination is off that device's link.
 /// </summary>
 internal static class IPv4OutgoingBuffer
 {
@@ -19,7 +19,6 @@ internal static class IPv4OutgoingBuffer
         {
             Added,
             ArpSent,
-            RouteArpSent,
             JustSend,
             Done,
             DhcpRequest
@@ -198,25 +197,12 @@ internal static class IPv4OutgoingBuffer
         switch (entry.Status)
         {
             case BufferEntry.EntryStatus.Added:
-                if (!IPConfig.IsLocalAddress(entry.Packet.DestinationIP))
-                {
-                    Address? nextHop = IPConfig.FindRoute(entry.Packet.DestinationIP);
-                    entry.NextHop = nextHop;
-                    if (nextHop is null)
-                    {
-                        return PassOutcome.Left;
-                    }
-
-                    return SendOrResolve(entry, nextHop, BufferEntry.EntryStatus.RouteArpSent);
-                }
-
-                return SendOrResolve(entry, entry.Packet.DestinationIP, BufferEntry.EntryStatus.ArpSent);
+                Address? nextHop = IPConfig.FindNextHop(entry.NIC, entry.Packet.DestinationIP);
+                entry.NextHop = nextHop;
+                return nextHop is null ? PassOutcome.Left : SendOrResolve(entry, nextHop);
             case BufferEntry.EntryStatus.ArpSent:
-                MacAddress? repliedMac = ArpCache.Resolve(entry.Packet.DestinationIP);
+                MacAddress? repliedMac = entry.NextHop is null ? null : ArpCache.Resolve(entry.NextHop);
                 return repliedMac is null ? PassOutcome.Waiting : Transmit(entry, repliedMac);
-            case BufferEntry.EntryStatus.RouteArpSent:
-                MacAddress? routedMac = entry.NextHop is null ? null : ArpCache.Resolve(entry.NextHop);
-                return routedMac is null ? PassOutcome.Waiting : Transmit(entry, routedMac);
             case BufferEntry.EntryStatus.DhcpRequest:
             case BufferEntry.EntryStatus.JustSend:
                 return Transmit(entry, null);
@@ -226,13 +212,13 @@ internal static class IPv4OutgoingBuffer
     }
 
     /// <summary>
-    /// Sends the packet when ARP already knows <paramref name="target"/>,
+    /// Sends the packet when ARP already knows <paramref name="nextHop"/>,
     /// asks for it otherwise. A request the device refuses is asked again
     /// on the next pass.
     /// </summary>
-    private static PassOutcome SendOrResolve(BufferEntry entry, Address target, BufferEntry.EntryStatus asked)
+    private static PassOutcome SendOrResolve(BufferEntry entry, Address nextHop)
     {
-        MacAddress? mac = ArpCache.Resolve(target);
+        MacAddress? mac = ArpCache.Resolve(nextHop);
         if (mac is not null)
         {
             return Transmit(entry, mac);
@@ -243,12 +229,12 @@ internal static class IPv4OutgoingBuffer
             entry.NIC.MacAddress,
             entry.Packet.SourceIP,
             MacAddress.Broadcast,
-            target,
+            nextHop,
             MacAddress.None
         );
         if (entry.NIC.Send(request.RawData, request.RawData.Length))
         {
-            entry.Status = asked;
+            entry.Status = BufferEntry.EntryStatus.ArpSent;
         }
 
         return PassOutcome.Waiting;
@@ -282,8 +268,8 @@ internal static class IPv4OutgoingBuffer
 
     /// <summary>
     /// Hands an ARP reply to the queued entries waiting on it: each one whose
-    /// destination, or next hop, is the reply's sender takes the sender's MAC
-    /// address and leaves on the next pass of <see cref="Send"/>.
+    /// next hop is the reply's sender takes the sender's MAC address and
+    /// leaves on the next pass of <see cref="Send"/>.
     /// </summary>
     /// <param name="arpReply">The ARP reply.</param>
     /// <remarks>Called by the receive path, under the stack's lock.</remarks>
@@ -292,21 +278,10 @@ internal static class IPv4OutgoingBuffer
         for (int e = 0; e < s_queue.Count; e++)
         {
             BufferEntry entry = s_queue[e];
-            if (entry.Status == BufferEntry.EntryStatus.ArpSent)
+            if (entry.Status == BufferEntry.EntryStatus.ArpSent && entry.NextHop?.CompareTo(arpReply.SenderIP) == 0)
             {
-                if (entry.Packet.DestinationIP.CompareTo(arpReply.SenderIP) == 0)
-                {
-                    entry.Packet.DestinationMac = arpReply.SenderMac;
-                    entry.Status = BufferEntry.EntryStatus.JustSend;
-                }
-            }
-            else if (entry.Status == BufferEntry.EntryStatus.RouteArpSent)
-            {
-                if (entry.NextHop?.CompareTo(arpReply.SenderIP) == 0)
-                {
-                    entry.Packet.DestinationMac = arpReply.SenderMac;
-                    entry.Status = BufferEntry.EntryStatus.JustSend;
-                }
+                entry.Packet.DestinationMac = arpReply.SenderMac;
+                entry.Status = BufferEntry.EntryStatus.JustSend;
             }
         }
     }
