@@ -4,6 +4,9 @@
     "Framework": {
       "longName": "framework",
       "shortName": "f"
+    },
+    "Blank": {
+      "longName": "blank"
     }
   }
 }

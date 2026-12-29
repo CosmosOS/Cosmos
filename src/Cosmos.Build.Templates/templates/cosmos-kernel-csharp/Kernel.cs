@@ -1,4 +1,6 @@
+#if (!Blank)
 using System;
+#endif
 using Sys = Cosmos.Kernel.System;
 
 namespace KernelName;
@@ -8,6 +10,20 @@ namespace KernelName;
 /// </summary>
 public class Kernel : Sys.Kernel
 {
+#if (Blank)
+    protected override void OnBoot()
+    {
+        base.OnBoot();
+    }
+
+    protected override void BeforeRun()
+    {
+    }
+
+    protected override void Run()
+    {
+    }
+#else
     protected override void BeforeRun()
     {
         Console.WriteLine("Cosmos booted successfully!");
@@ -45,4 +61,5 @@ public class Kernel : Sys.Kernel
                 break;
         }
     }
+#endif
 }
