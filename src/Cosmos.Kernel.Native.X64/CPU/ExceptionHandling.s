@@ -36,6 +36,8 @@
 
 // ExKind enum
 .equ ExKind_Throw,        1
+.equ ExKind_RethrowFlag,  4
+.equ ExKind_Rethrow,     (ExKind_Throw | ExKind_RethrowFlag)
 
 // Stack size for ExInfo (aligned to 16 bytes)
 .equ STACKSIZEOF_ExInfo,  ((SIZEOF__ExInfo + 15) & ~15)
@@ -58,6 +60,8 @@
 .global RhpThrowEx
 .cfi_startproc
 RhpThrowEx:
+    mov     r8b, ExKind_Throw
+.Lthrow_with_kind:
     // Save the RSP of the throw site (before call pushed return address)
     lea     rax, [rsp + 8]          // rax = original RSP at throw site
     mov     rsi, [rsp]              // rsi = return address (throw site IP)
@@ -101,6 +105,9 @@ RhpThrowEx:
     sub     rsp, STACKSIZEOF_ExInfo
     .cfi_adjust_cfa_offset STACKSIZEOF_ExInfo
 
+    // Set the exception kind
+    mov     byte ptr [rsp + OFFSETOF__ExInfo__m_kind], r8b
+
     // Save exception object temporarily
     mov     rbx, rdi                // rbx = exception object
 
@@ -117,7 +124,6 @@ RhpThrowEx:
     mov     [rsi + OFFSETOF__ExInfo__m_exception], rbx                       // exception object — RhpRethrow reads it back
     mov     byte ptr [rsi + OFFSETOF__ExInfo__m_passNumber], 1               // passNumber = 1
     mov     dword ptr [rsi + OFFSETOF__ExInfo__m_idxCurClause], 0xFFFFFFFF   // idxCurClause = -1
-    mov     byte ptr [rsi + OFFSETOF__ExInfo__m_kind], ExKind_Throw          // kind = Throw
 
     // Link ExInfo into this thread's exception chain
     mov     rdx, [rax]                                                       // rdx = current head
@@ -449,12 +455,12 @@ RhpCallFinallyFunclet:
 // INPUT:  RDI = exception object
 //
 // Called where the compiler rethrows an exception it holds (an async method
-// resuming over one). Upstream sets the rethrow flag of the ExInfo; Cosmos
-// rethrows through the throw path, as RhpRethrow does.
+// resuming over one). Preserve the existing trace just as for a bare rethrow.
 //=============================================================================
 .global RhpThrowExact
 RhpThrowExact:
-    jmp     RhpThrowEx
+    mov     r8b, ExKind_Rethrow
+    jmp     .Lthrow_with_kind
 
 
 //=============================================================================
@@ -478,8 +484,7 @@ RhpRethrow:
     test    rdi, rdi
     jz      .Lhalt
 
-    // Rethrow using normal throw path
-    jmp     RhpThrowEx
+    jmp     RhpThrowExact
 
 .Lhalt:
     int     3
