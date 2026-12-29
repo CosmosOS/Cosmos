@@ -436,12 +436,14 @@ internal partial class TcpConnection
         else if (finAcknowledged)
         {
             Status = Status.FIN_WAIT2;
+            ArmFinWait2Timer();
         }
     }
 
     /// <summary>
     /// Process FIN_WAIT2 Status: our FIN is acknowledged, and the peer's ends
-    /// the connection in TIME_WAIT.
+    /// the connection in TIME_WAIT. Once no socket owns the connection, the
+    /// wait for it is bounded (<see cref="ArmFinWait2Timer"/>).
     /// </summary>
     public void ProcessFinWait2(TcpPacket packet)
     {

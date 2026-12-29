@@ -243,7 +243,8 @@ internal partial class TcpConnection
     /// restart the timer; the window is taken unless an earlier segment set
     /// it from newer numbers; the third duplicate acknowledgment sends the
     /// oldest segment again without waiting for the timeout (RFC 5681,
-    /// section 3.2). Then sends what the window has room for. Under the
+    /// section 3.2), and with nothing in flight any acknowledgment answers
+    /// the window probes. Then sends what the window has room for. Under the
     /// stack's lock.
     /// </summary>
     private void AcknowledgeSent(TcpPacket packet)
@@ -287,7 +288,13 @@ internal partial class TcpConnection
 
             RestartTimer();
         }
-        else if (packet.TcpDataLength == 0 && !packet._syn && !packet._fin && !windowChanged && TCB.SndNxt != TCB.SndUna)
+        else if (TCB.SndNxt == TCB.SndUna)
+        {
+            // Nothing in flight: the peer answers a window probe, or sends
+            // on its own. It is there, so the probes count from zero again.
+            _retransmissions = 0;
+        }
+        else if (packet.TcpDataLength == 0 && !packet._syn && !packet._fin && !windowChanged)
         {
             _duplicateAcknowledgments++;
             if (_duplicateAcknowledgments == DuplicateAcknowledgmentThreshold)

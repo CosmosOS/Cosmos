@@ -66,10 +66,11 @@ internal partial class TcpConnection : IDisposable
     /// Close() already returned but the peer has not finished the FIN
     /// handshake yet. A detached state machine keeps processing packets in
     /// the background and is removed from <see cref="Connections"/> as soon
-    /// as it reaches <see cref="Status.CLOSED"/>. A handshake a listening
-    /// port started that failed is detached too: no socket will own it.
+    /// as it reaches <see cref="Status.CLOSED"/>, which its timer brings
+    /// when the peer goes silent. A handshake a listening port started that
+    /// failed is detached too: no socket will own it.
     /// </summary>
-    public bool Detached { get; set; }
+    public bool Detached { get; private set; }
 
     /// <summary>
     /// Why the connection ended, when it failed rather than closed: the peer
@@ -113,6 +114,17 @@ internal partial class TcpConnection : IDisposable
         }
 
         return tcp;
+    }
+
+    /// <summary>
+    /// Leaves the connection to the stack once its socket closed
+    /// (<see cref="Detached"/>). One that waits in FIN_WAIT2 already gets
+    /// the bound of that wait now. Under the stack's lock.
+    /// </summary>
+    internal void Detach()
+    {
+        Detached = true;
+        ArmFinWait2Timer();
     }
 
     /// <summary>
