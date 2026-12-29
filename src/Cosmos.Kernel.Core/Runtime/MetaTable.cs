@@ -1,5 +1,6 @@
 using System.Runtime;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.GarbageCollector;
 using Internal.Runtime;
@@ -11,11 +12,12 @@ namespace Cosmos.Kernel.Core.Runtime;
 /// </summary>
 internal unsafe class MetaTable
 {
+    private static readonly byte[] s_moduleName = "COSMOS"u8.ToArray();
     [RuntimeExport("RhGetModuleFileName")]
     internal static int RhGetModuleFileName(IntPtr moduleHandle, out byte* moduleName)
     {
-        moduleName = (byte*)0x00;
-        return 0;
+        moduleName = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(s_moduleName));
+        return s_moduleName.Length;
     }
 
     [RuntimeExport("RhHandleGetDependent")]

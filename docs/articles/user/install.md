@@ -18,9 +18,11 @@ A kernel targets .NET 10 or .NET 11: its project sets `<TargetFramework>` to `ne
 
 | To | Do |
 |----|----|
-| Create a .NET 11 kernel | `cosmos new MyKernel` (or `dotnet new cosmos-kernel-csharp`), which targets `net11.0` |
-| Create a .NET 10 kernel | `cosmos new MyKernel -f net10.0` (or `dotnet new cosmos-kernel-csharp -f net10.0`) |
+| Create a kernel for the .NET version of your SDK | `cosmos new MyKernel` (or `dotnet new cosmos-kernel-csharp`) |
+| Create a .NET 10 kernel with the .NET 11 SDK | `cosmos new MyKernel -f net10.0` (or `dotnet new cosmos-kernel-csharp -f net10.0`) |
 | Switch an existing kernel | Change its `<TargetFramework>`, or pick the .NET version in the kernel properties of the IDE extension |
+
+Without `-f`, a new kernel targets `net10.0` when you have the .NET 10 SDK, and `net11.0` when you have the .NET 11 SDK or both.
 
 A kernel created before Cosmos supported .NET 11 targets `net10.0` and builds as it did. Any other target framework stops the build with an error that names the two.
 

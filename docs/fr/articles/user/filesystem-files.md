@@ -1,5 +1,5 @@
 ---
-source_hash: cc98ff4356cfb90da03f82f52c462333edfb1d33
+source_hash: c1ad1d2a49fd05c588bdf3bc8d5af878602f9367
 ---
 <a id="working-with-files"></a>
 
@@ -168,6 +168,23 @@ Console.WriteLine(Path.GetFullPath("sub/../file.txt"));        // /mnt/work/file
 Directory.SetCurrentDirectory("/");
 ```
 
+<a id="temporary-files"></a>
+
+## Fichiers temporaires
+
+`/tmp` accepte des fichiers même quand rien n'est monté. Cosmos le garde en RAM, car `Path.GetTempPath()` pointe là et .NET y met ses propres fichiers temporaires. En .NET 11, par exemple, `ExtractToDirectory` sur une `ZipArchive` avec `overwriteFiles: true` écrit d'abord dans `/tmp` chaque fichier qui en remplace un autre, puis le met à sa place.
+
+```csharp
+string path = Path.GetTempFileName();         // an empty file, such as /tmp/tmpk3XbQ9.tmp
+File.WriteAllText(path, "scratch data");
+Console.WriteLine(File.ReadAllText(path));    // scratch data
+File.Delete(path);
+```
+
+Ces fichiers disparaissent au démarrage suivant. Ensemble, ils peuvent occuper la moitié de la RAM. Au-delà, une écriture échoue avec `IOException` : supprimez donc ceux dont vous n'avez plus besoin.
+
+`/tmp` ne figure pas dans `VfsManager.Mounts` et ne se démonte pas. Un volume que vous montez sur `/tmp` prend sa place jusqu'à ce que vous le démontiez. Un volume monté sur `/` aussi : .NET utilise alors le répertoire `/tmp` de ce volume, que vous devez créer s'il n'existe pas.
+
 <a id="error-handling"></a>
 
 ## Gestion des erreurs
@@ -177,13 +194,14 @@ Un échec lève l'exception que la documentation de `System.IO` prévoit pour lu
 | Ce qui a échoué | Exception |
 |---|---|
 | Ouvrir un fichier qui n'existe pas, dans un répertoire qui existe | `FileNotFoundException` |
-| Tout chemin sous un répertoire absent, ou sous un chemin où rien n'est monté | `DirectoryNotFoundException` |
+| Tout chemin sous un répertoire absent, ou sous un chemin où rien n'est monté, sauf `/tmp` | `DirectoryNotFoundException` |
 | Créer un fichier directement dans la racine, `/` | `IOException` (système de fichiers en lecture seule) |
 | Toute écriture sous un montage en lecture seule : un volume ISO 9660, ou un montage fait avec `MountFlags.ReadOnly` | `IOException` (système de fichiers en lecture seule) |
+| Écrire dans `/tmp` quand ses fichiers occupent déjà la moitié de la RAM | `IOException` (plus de place sur le périphérique) |
 | Supprimer un répertoire non vide sans `recursive: true` | `IOException` |
 | `File.Copy` ou `File.Move` vers un fichier existant sans `overwrite: true` | `IOException` |
 
-Cela vaut même quand rien du tout n'est monté. `Directory.Exists("/")` vaut alors `true` et énumérer `/` donne une liste vide, et tout autre chemin échoue avec l'une des exceptions ci-dessus plutôt que de faire planter le noyau.
+Cela vaut même quand rien du tout n'est monté. `Directory.Exists("/")` vaut alors `true` et énumérer `/` donne seulement `/tmp`, et tout chemin hors de `/tmp` échoue avec l'une des exceptions ci-dessus plutôt que de faire planter le noyau.
 
 <a id="summary"></a>
 
@@ -198,3 +216,4 @@ Cela vaut même quand rien du tout n'est monté. `Directory.Exists("/")` vaut al
 | Copier, déplacer ou supprimer | `File.Copy`, `File.Move`, `File.Delete`, `Directory.Delete` |
 | Lire et écrire par un flux | `FileStream`, `StreamReader`, `StreamWriter` |
 | Changer de répertoire courant | `Directory.SetCurrentDirectory(path)` |
+| Créer un fichier temporaire | `Path.GetTempFileName()` |

@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
+using Cosmos.Kernel.Core.Runtime.GcInfo;
 using Internal.Runtime;
 
 #region Things needed by ILC
@@ -279,14 +280,50 @@ namespace Cosmos.Kernel.Core.Runtime
         [RuntimeExport("RhFindMethodStartAddress")]
         internal static IntPtr RhFindMethodStartAddress(IntPtr ip)
         {
-            return ip;
+            if (MethodGcInfoLookup.TryGetMethodCFI((nuint)ip, out MethodGcInfoLookup.MethodCFIInfo info))
+            {
+                return (nint)info.MethodStart;
+            }
+
+            return IntPtr.Zero;
         }
 
         [RuntimeExport("RhGetCurrentThreadStackTrace")]
-        internal static IntPtr RhGetCurrentThreadStackTrace(int skipFrames, int maxFrames, out int pFrameCount)
+        internal static int RhGetCurrentThreadStackTrace(IntPtr[] ipArray)
         {
-            pFrameCount = 0;
-            return IntPtr.Zero;
+            fixed (IntPtr* pIpArray = ipArray)
+            {
+                nuint pointerInCurrentStackFrame = new(&pIpArray);
+                var iterator = StackFrameIterator.FromCurrentMethod();
+                uint count = 0;
+                bool success = true;
+
+                while (iterator.MoveNext())
+                {
+                    // Skip This method frame.
+                    if (iterator.Current.StackPointer < pointerInCurrentStackFrame)
+                    {
+                        continue;
+                    }
+
+                    if (count < ipArray.Length)
+                    {
+                        pIpArray[count] = new IntPtr((void*)iterator.ControlPC);
+                    }
+                    else
+                    {
+                        // Current Call Stack is greater than requested size. That means this is the first call.
+                        success = false;
+                    }
+
+                    count++;
+                }
+
+                // This Runtime function is called  two times, first time with an empty array to get the numer of frames.
+                // Second time with an array of the size of the returned size.
+                // First call expects the number of frames in negative, and the second one in positive.
+                return success ? (int)count : -(int)count;
+            }
         }
 
         [RuntimeExport("RhpLdelemaRef")]
