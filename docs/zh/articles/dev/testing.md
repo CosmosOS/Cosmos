@@ -1,5 +1,5 @@
 ---
-source_hash: a82fb8899b888fecb2510a10acaea133b731f911
+source_hash: 82be2bb9f5847373c5f36dd75176ca8a474ebc13
 ---
 <a id="testing"></a>
 
@@ -447,7 +447,7 @@ ALL TESTS PASSED
 | `TestPass` | 102 | `[TestNumber: 2 LE][DurationMs: 4 LE]` | 测试通过时发送 |
 | `TestFail` | 103 | `[TestNumber: 2 LE][ErrorMessage: UTF-8]` | 断言失败时发送 |
 | `TestSkip` | 104 | `[TestNumber: 2 LE][SkipReason: UTF-8]` | 测试被显式跳过时发送 |
-| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE]` | 测试套件结束时发送一次 |
+| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE][Skipped: 2 LE]` | 测试套件结束时发送一次 |
 | `ArchitectureInfo` | 106 | `[ArchId: 1][CpuCount: 1]` | 内核启动时发送（架构 ID：1=x86，2=x64，3=ARM32，4=ARM64） |
 | `CoverageData` | 107 | `[HitCount: 2 LE][MethodId: 2 LE]...` | 启用覆盖率构建的内核在套件结束后发送 |
 | `TestDestructiveReached` | 108 | `[TestNumber: 2 LE]` | 由 `TR.RunDestructive` 在执行一个不会返回的操作（重启、关机）之前发送 |
@@ -467,7 +467,7 @@ ALL TESTS PASSED
 → TestPass        (testNumber=2, durationMs=12)
 → TestStart       (testNumber=3, testName="Test_IntegerComparison")
 → TestPass        (testNumber=3, durationMs=10)
-→ TestSuiteEnd    (total=3, passed=3, failed=0)
+→ TestSuiteEnd    (total=3, passed=3, failed=0, skipped=0)
 → [0xDE 0xAD 0xBE 0xEF 0xCA 0xFE 0xBA 0xBE]  ← termination marker
 ```
 
@@ -477,7 +477,11 @@ ALL TESTS PASSED
 
 `tests/Cosmos.TestRunner.Engine/Protocol/UartMessageParser.cs` 读取 QEMU 捕获的原始 UART 日志（`uart-output.log`），逐字节扫描魔数签名，验证命令字节和长度，然后分派给相应的解析辅助函数。
 
-损坏检测：通过检查 `total == passed + failed` 来验证 `TestSuiteEnd` 的负载。如果该不变式不成立（例如定时器中断穿插导致 UART 字节损坏），则忽略结束消息，结果回退为逐个跟踪的计数器。
+损坏检测：通过检查 `total == passed + failed + skipped` 来验证 `TestSuiteEnd` 的负载。如果该不变式不成立（例如定时器中断穿插导致 UART 字节损坏），则忽略结束消息，结果回退为逐个跟踪的计数器。
+
+除 `CoverageData` 外，引擎最多读取 1,024 字节的负载，更长的帧会被当作噪声丢弃。因此 `TestRunner` 会截断过长的失败消息或跳过原因，截断后的文本以 `... (cut)` 结尾。
+
+即使失败消息的帧丢失，本次运行仍会判为失败。当 `TestSuiteEnd` 统计的失败测试数多于日志中的失败数时，引擎会把所有没有结果的测试标记为失败；如果每个测试都有结果，则添加一个 `Lost failure` 条目。
 
 <a id="host-requests"></a>
 

@@ -392,7 +392,7 @@ Test-runner-specific commands occupy the range **100-109**. The original CosmosO
 | `TestPass` | 102 | `[TestNumber: 2 LE][DurationMs: 4 LE]` | Sent when a test passes |
 | `TestFail` | 103 | `[TestNumber: 2 LE][ErrorMessage: UTF-8]` | Sent when an assertion fails |
 | `TestSkip` | 104 | `[TestNumber: 2 LE][SkipReason: UTF-8]` | Sent when a test is explicitly skipped |
-| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE]` | Sent once when the test suite ends |
+| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE][Skipped: 2 LE]` | Sent once when the test suite ends |
 | `ArchitectureInfo` | 106 | `[ArchId: 1][CpuCount: 1]` | Sent on kernel startup (arch IDs: 1=x86, 2=x64, 3=ARM32, 4=ARM64) |
 | `CoverageData` | 107 | `[HitCount: 2 LE][MethodId: 2 LE]...` | Sent after the suite ends by a kernel built with coverage |
 | `TestDestructiveReached` | 108 | `[TestNumber: 2 LE]` | Sent by `TR.RunDestructive` right before an action that never returns (reboot, shutdown) |
@@ -410,7 +410,7 @@ A typical session looks like this:
 → TestPass        (testNumber=2, durationMs=12)
 → TestStart       (testNumber=3, testName="Test_IntegerComparison")
 → TestPass        (testNumber=3, durationMs=10)
-→ TestSuiteEnd    (total=3, passed=3, failed=0)
+→ TestSuiteEnd    (total=3, passed=3, failed=0, skipped=0)
 → [0xDE 0xAD 0xBE 0xEF 0xCA 0xFE 0xBA 0xBE]  ← termination marker
 ```
 
@@ -418,7 +418,11 @@ A typical session looks like this:
 
 `tests/Cosmos.TestRunner.Engine/Protocol/UartMessageParser.cs` reads the raw UART log captured by QEMU (`uart-output.log`), scans byte-by-byte for the magic signature, validates the command byte and length, then dispatches to the appropriate parse helper.
 
-Corruption detection: the `TestSuiteEnd` payload is validated by checking `total == passed + failed`. If this invariant does not hold (e.g. due to a timer-interrupt interleave corrupting UART bytes), the end message is ignored and results fall back to the individually tracked counters.
+Corruption detection: the `TestSuiteEnd` payload is validated by checking `total == passed + failed + skipped`. If this invariant does not hold (e.g. due to a timer-interrupt interleave corrupting UART bytes), the end message is ignored and results fall back to the individually tracked counters.
+
+The engine reads payloads of up to 1,024 bytes, `CoverageData` excepted, and drops a longer frame as noise. `TestRunner` therefore cuts a longer failure message or skip reason, which then ends in `... (cut)`.
+
+A failure whose frame is lost still fails the run. When `TestSuiteEnd` counts more failed tests than the log holds, the engine fails every test that has no result, or adds a `Lost failure` entry when they all have one.
 
 ### Host Requests
 

@@ -28,6 +28,17 @@ namespace Cosmos.TestRunner.Protocol
         /// <summary>Length of the frame magic <see cref="SerialSignature"/> (0x19740807 little-endian) on the wire, in bytes.</summary>
         public const int SerialSignatureLengthBytes = 4;
 
+        // Payload length
+
+        /// <summary>
+        /// Longest payload of any frame but <see cref="Ds2Vs.CoverageData"/>: the
+        /// engine takes a longer length field for noise and drops the frame. The
+        /// kernel side cuts its strings to fit, with MaxPayloadSizeBytes in
+        /// Cosmos.TestRunner.Framework/TestRunner.cs (separate assembly,
+        /// duplicated by design as a wire contract).
+        /// </summary>
+        public const int MaxStandardPayloadBytes = 1024;
+
         // Suite-end marker
 
         /// <summary>
@@ -101,7 +112,7 @@ namespace Cosmos.TestRunner.Protocol
         public const byte TestSkip = 104;
 
         /// <summary>
-        /// Sent when test suite ends. Payload: ushort (total) + ushort (passed) + ushort (failed)
+        /// Sent when test suite ends. Payload: ushort (total) + ushort (passed) + ushort (failed) + ushort (skipped)
         /// </summary>
         public const byte TestSuiteEnd = 105;
 

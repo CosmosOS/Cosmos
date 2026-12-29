@@ -1,5 +1,5 @@
 ---
-source_hash: a82fb8899b888fecb2510a10acaea133b731f911
+source_hash: 82be2bb9f5847373c5f36dd75176ca8a474ebc13
 ---
 <a id="testing"></a>
 
@@ -447,7 +447,7 @@ Les commandes propres à l'exécuteur de tests occupent la plage **100-109**. Le
 | `TestPass` | 102 | `[TestNumber: 2 LE][DurationMs: 4 LE]` | Envoyée lorsqu'un test réussit |
 | `TestFail` | 103 | `[TestNumber: 2 LE][ErrorMessage: UTF-8]` | Envoyée lorsqu'une assertion échoue |
 | `TestSkip` | 104 | `[TestNumber: 2 LE][SkipReason: UTF-8]` | Envoyée lorsqu'un test est explicitement ignoré |
-| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE]` | Envoyée une fois, à la fin de la suite de tests |
+| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE][Skipped: 2 LE]` | Envoyée une fois, à la fin de la suite de tests |
 | `ArchitectureInfo` | 106 | `[ArchId: 1][CpuCount: 1]` | Envoyée au démarrage du noyau (identifiants d'architecture : 1=x86, 2=x64, 3=ARM32, 4=ARM64) |
 | `CoverageData` | 107 | `[HitCount: 2 LE][MethodId: 2 LE]...` | Envoyée après la fin de la suite par un noyau compilé avec la couverture de code |
 | `TestDestructiveReached` | 108 | `[TestNumber: 2 LE]` | Envoyée par `TR.RunDestructive` juste avant une action qui ne revient jamais (redémarrage, arrêt) |
@@ -467,7 +467,7 @@ Une session typique se présente ainsi :
 → TestPass        (testNumber=2, durationMs=12)
 → TestStart       (testNumber=3, testName="Test_IntegerComparison")
 → TestPass        (testNumber=3, durationMs=10)
-→ TestSuiteEnd    (total=3, passed=3, failed=0)
+→ TestSuiteEnd    (total=3, passed=3, failed=0, skipped=0)
 → [0xDE 0xAD 0xBE 0xEF 0xCA 0xFE 0xBA 0xBE]  ← termination marker
 ```
 
@@ -477,7 +477,11 @@ Une session typique se présente ainsi :
 
 `tests/Cosmos.TestRunner.Engine/Protocol/UartMessageParser.cs` lit le journal UART brut capturé par QEMU (`uart-output.log`), y recherche octet par octet la signature magique, valide l'octet de commande et la longueur, puis transmet le message à la fonction d'analyse appropriée.
 
-Détection de corruption : la charge utile de `TestSuiteEnd` est validée en vérifiant `total == passed + failed`. Si cet invariant n'est pas respecté (par exemple parce qu'une interruption de minuteur intercalée a corrompu des octets UART), le message de fin est ignoré et les résultats se rabattent sur les compteurs suivis individuellement.
+Détection de corruption : la charge utile de `TestSuiteEnd` est validée en vérifiant `total == passed + failed + skipped`. Si cet invariant n'est pas respecté (par exemple parce qu'une interruption de minuteur intercalée a corrompu des octets UART), le message de fin est ignoré et les résultats se rabattent sur les compteurs suivis individuellement.
+
+Le moteur lit des charges utiles de 1 024 octets au plus, sauf pour `CoverageData`, et écarte une trame plus longue comme du bruit. `TestRunner` coupe donc un message trop long, qu'il s'agisse d'un échec ou d'un test ignoré, et le termine par `... (cut)`.
+
+Un échec dont la trame s'est perdue fait quand même échouer l'exécution. Quand `TestSuiteEnd` compte plus de tests en échec que le journal n'en contient, le moteur met en échec tous les tests sans résultat, ou ajoute une entrée `Lost failure` s'ils en ont tous un.
 
 <a id="host-requests"></a>
 
