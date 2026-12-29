@@ -10,10 +10,11 @@ typedef unsigned int size_t;
 
 #define NULL (void*)0
 
-// Linker-defined symbols for module section
+// Linker-defined symbols: the address is the value, so each is declared as an
+// array. A pointer would read the bytes stored at that address instead.
 extern void* __Modules_start[];
 extern void* __Modules_end[];
-extern char* __kernel_start;
+extern char __kernel_start[];
 
 // Managed code entry points
 extern void __managed__Startup(void);

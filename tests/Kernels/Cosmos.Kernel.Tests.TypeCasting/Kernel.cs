@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.TestRunner.Framework;
 using StackFrame = System.Diagnostics.StackFrame;
+using StackFrameExtensions = System.Diagnostics.StackFrameExtensions;
 using StackTrace = System.Diagnostics.StackTrace;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
@@ -15,7 +16,7 @@ public class Kernel : Sys.Kernel
     protected override void BeforeRun()
     {
         Log.WriteString("[TypeCasting Tests] Starting test suite\n");
-        TR.Start("TypeCasting Tests", expectedTests: 37);
+        TR.Start("TypeCasting Tests", expectedTests: 39);
 
         // Class hierarchy type checks (RhTypeCast_IsInstanceOfClass)
         TR.Run("IsInstanceOfClass_AnimalIsDog", TestIsInstanceOfClass);
@@ -73,6 +74,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TryCatch_Filter_CatchesItsOwn", TestFilterCatchesItsOwn);
         TR.Run("TryCatch_Filter_ThatThrows_IsFalse", TestFilterThatThrowsIsFalse);
         TR.Run("TryCatch_StackTrace_NamesThrowingCatch", TestStackTraceNamesThrowingCatch);
+        TR.Run("TryCatch_StackTrace_TextNamesMethods", TestStackTraceTextNamesMethods);
+        TR.Run("StackFrame_NativeImageBase_IsKernelStart", TestNativeImageBaseIsKernelStart);
 
         Log.WriteString("[TypeCasting Tests] All tests completed\n");
         TR.Finish();
@@ -1054,6 +1057,34 @@ public class Kernel : Sys.Kernel
         }
 
         Assert.Equal(1, named, "The stack trace must name the method whose catch throws, once");
+    }
+
+    private static void TestStackTraceTextNamesMethods()
+    {
+        // The text leaves out the methods marked as hidden, a mark StackFrame.ToString() does not read
+        string trace = "";
+        try
+        {
+            Throw(new InvalidOperationException("Traced"));
+        }
+        catch (InvalidOperationException ex)
+        {
+            trace = ex.StackTrace ?? "";
+        }
+
+        Assert.True(trace.Contains($"{nameof(Kernel)}.{nameof(Throw)}(", StringComparison.Ordinal), "The stack trace must name the method that threw");
+        Assert.True(trace.Contains(nameof(TestStackTraceTextNamesMethods), StringComparison.Ordinal), "The stack trace must name the method that caught");
+    }
+
+    private static void TestNativeImageBaseIsKernelStart()
+    {
+        // __kernel_start in the linker scripts of both architectures
+        const ulong KernelStart = 0xFFFF_FFFF_8000_0000;
+
+        StackFrame frame = new StackTrace(false).GetFrame(0)!;
+        ulong imageBase = (ulong)StackFrameExtensions.GetNativeImageBase(frame);
+
+        Assert.True(imageBase == KernelStart, $"The image base must be the start of the kernel, not 0x{imageBase:X16}");
     }
 
     private static bool RunFilter(ref bool flag)
