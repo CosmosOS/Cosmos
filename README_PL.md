@@ -25,6 +25,7 @@ Cosmos gen2 kompilował IL C# do asemblera x86 przy pomocy **IL2CPU**, czyli wł
 
 - Kompilacja NativeAOT
 - x64 oraz ARM64
+- Jądra w C# lub [Visual Basic](https://cosmosos.github.io/articles/user/visual-basic.html)
 - Protokół rozruchu [Limine](https://github.com/Limine-Bootloader/Limine)
 - [System wtyczek Cosmosa](https://cosmosos.github.io/articles/dev/plugs.html)
 - Obsługa środowiska uruchomieniowego .NET
@@ -37,9 +38,9 @@ Cosmos gen2 kompilował IL C# do asemblera x86 przy pomocy **IL2CPU**, czyli wł
 - Port szeregowy UART
 - [Podsystem graficzny Cosmos](https://cosmosos.github.io/articles/user/graphics.html)
 - Obsługa wejścia z [klawiatury](https://cosmosos.github.io/articles/user/keyboard.html) i [myszy](https://cosmosos.github.io/articles/user/mouse.html)
-- [Stos sieciowy](https://cosmosos.github.io/articles/user/network.html)
+- [Stos sieciowy](https://cosmosos.github.io/articles/user/network.html), z [HTTP i HTTPS](https://cosmosos.github.io/articles/user/network.html#http-and-https), FTP i Telnet jako pakiety
 - Sterowniki pamięci masowej (AHCI/SATA, NVMe, virtio-blk, pamięć masowa USB) z partycjonowaniem MBR, GPT oraz EBR
-- [System plików FAT12/16/32](https://cosmosos.github.io/articles/user/filesystem.html) w uniksowym VFS (montowanie, superbloki, i-węzły)
+- [System plików FAT12/16/32, ext2 oraz ISO 9660](https://cosmosos.github.io/articles/user/filesystem.html) w uniksowym VFS (montowanie, superbloki, i-węzły, montowanie w trybu tylko do odczytu)
 - Timer / Zegar
 
 ## Dokumentacja
