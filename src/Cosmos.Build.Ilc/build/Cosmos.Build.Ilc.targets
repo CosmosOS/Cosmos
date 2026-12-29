@@ -114,8 +114,10 @@
       <IlcArg Include="--nativelib"/>
       <IlcArg Include="--noinlinetls"/>
       <IlcArg Include="--scanreflection"/>
+      <!-- DWARF 4, the default. With gdwarf-5 ILC writes a version 5 header over the
+           version 4 sections (.debug_ranges, .debug_loc), which a version 5 reader
+           does not look at: gdb then has no value for a local that changes register. -->
       <IlcArg Include="-g"/>
-      <IlcArg Include="--gdwarf-5"/>
       <IlcArg Include="-O"/>
       <!-- Generate map file for debugging symbol resolution -->
       <IlcArg Include="--map:$(IlcIntermediateOutputPath)$(AssemblyName).map.xml"/>
