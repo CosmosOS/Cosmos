@@ -1052,21 +1052,20 @@ public class Canvas
             return;
         }
 
+        int argb = color.ToArgb();
+        int alpha = color.A;
         for (int row = 0; row < rows; row++)
         {
-            int index = (top + row) * Width + left;
-            Span<int> dest = _buffer.AsSpan(index, columns);
-
-            if (color.A == 255)
+            Span<int> target = _buffer.AsSpan(((top + row) * Width) + left, columns);
+            if (alpha == byte.MaxValue)
             {
-                dest.Fill(color.ToArgb());
+                target.Fill(argb);
                 continue;
             }
 
-            for (int i = 0; i < dest.Length; i++)
+            for (int column = 0; column < target.Length; column++)
             {
-                Color to = Color.FromArgb(dest[i]);
-                dest[i] = AlphaBlend(color, to, color.A).ToArgb();
+                target[column] = AlphaBlend(argb, target[column], alpha);
             }
         }
     }
