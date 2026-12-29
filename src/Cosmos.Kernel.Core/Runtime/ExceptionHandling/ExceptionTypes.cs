@@ -57,6 +57,9 @@ internal unsafe struct ExInfo
     /// <summary>The registers at the throw site.</summary>
     [FieldOffset(0x08)] public PAL_LIMITED_CONTEXT* ThrowContext;
 
+    /// <summary>How it was thrown, an <c>ExKind</c> of the native stubs: <c>throw;</c> sets its rethrow flag.</summary>
+    [FieldOffset(0x18)] public byte Kind;
+
     /// <summary>
     /// The clause whose funclet runs for this throw, a catch or a finally, as an index in its
     /// method's clause table; negative when none does, which <c>RhpThrowEx</c> starts it at.

@@ -131,6 +131,9 @@
     <!-- Root architecture-specific HAL assemblies to ensure module initializers run -->
     <IlcArg Condition="'$(DefineConstants)' != '' AND $(DefineConstants.Contains('ARCH_X64'))" Include="--root:Cosmos.Kernel.HAL.X64"/>
     <IlcArg Condition="'$(DefineConstants)' != '' AND $(DefineConstants.Contains('ARCH_ARM64'))" Include="--root:Cosmos.Kernel.HAL.ARM64"/>
+    <!-- StackTrace Support -->
+    <IlcArg Condition= "'$(StackTraceSupport)' != 'false'" Include="--feature:Cosmos.Kernel.Core.Runtime.StackTraceMetadata.IsSupported=true"/>
+    <IlcArg Condition= "'$(StackTraceSupport)' == 'false'" Include="--feature:Cosmos.Kernel.Core.Runtime.StackTraceMetadata.IsSupported=false"/>
   </ItemGroup>
 
   <!-- Plugs -->

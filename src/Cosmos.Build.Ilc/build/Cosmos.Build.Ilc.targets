@@ -127,7 +127,8 @@
            value (frames, lines, none): frames, without the line numbers Cosmos does
            not read. ILC 10 takes no value. -->
       <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND '$(CosmosDotNetVersion)' == '10.0'" Include="--stacktracedata"/>
-      <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND '$(CosmosDotNetVersion)' != '10.0'" Include="--stacktracedata:frames"/>
+      <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND $(StackTraceLineNumberSupport) != 'true' AND '$(CosmosDotNetVersion)' != '10.0'" Include="--stacktracedata:frames"/>
+      <IlcArg Condition="'$(StackTraceSupport)' != 'false' AND $(StackTraceLineNumberSupport) == 'true' AND '$(CosmosDotNetVersion)' != '10.0'" Include="--stacktracedata:lines"/>
 
       <!-- The managed debugging support in libraries is unused - trim it -->
       <IlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false"/>

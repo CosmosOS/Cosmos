@@ -55,6 +55,8 @@
 
 // ExKind enum
 .equ ExKind_Throw,        1
+.equ ExKind_RethrowFlag,  4
+.equ ExKind_Rethrow,     (ExKind_Throw | ExKind_RethrowFlag)
 
 // Stack size for ExInfo (aligned to 16 bytes)
 .equ STACKSIZEOF_ExInfo,  ((SIZEOF__ExInfo + 15) & ~15)
@@ -78,6 +80,8 @@
 .balign 4
 .cfi_startproc
 RhpThrowEx:
+    mov     w11, #ExKind_Throw
+.Lthrow_with_kind:
     // Save the SP of the throw site and LR (return address)
     mov     x9, sp                      // x9 = original SP at throw site
     mov     x10, lr                     // x10 = return address (throw site IP)
@@ -121,6 +125,9 @@ RhpThrowEx:
     sub     sp, sp, #STACKSIZEOF_ExInfo
     .cfi_adjust_cfa_offset STACKSIZEOF_ExInfo
 
+    // Set the exception kind
+    strb    w11, [sp, #OFFSETOF__ExInfo__m_kind]
+
     // x4 = &head of this thread's ExInfo chain. A managed callout, so it may clobber x0-x17 and
     // LR: it runs before the ExInfo is set up through x1. The exception object sits in x19, which
     // it preserves, and the throw site's LR is already in the context.
@@ -136,8 +143,6 @@ RhpThrowEx:
     strb    w2, [x1, #OFFSETOF__ExInfo__m_passNumber]      // passNumber = 1
     mov     w2, #0xFFFFFFFF
     str     w2, [x1, #OFFSETOF__ExInfo__m_idxCurClause]    // idxCurClause = -1
-    mov     w2, #ExKind_Throw
-    strb    w2, [x1, #OFFSETOF__ExInfo__m_kind]            // kind = Throw
 
     // Link ExInfo into this thread's exception chain
     ldr     x3, [x4]                                        // x3 = current head
@@ -428,13 +433,13 @@ RhpCallFinallyFunclet:
 // INPUT:  X0 = exception object
 //
 // Called where the compiler rethrows an exception it holds (an async method
-// resuming over one). Upstream sets the rethrow flag of the ExInfo; Cosmos
-// rethrows through the throw path, as RhpRethrow does.
+// resuming over one). Preserve the existing trace just as for a bare rethrow.
 //=============================================================================
 .global RhpThrowExact
 .balign 4
 RhpThrowExact:
-    b       RhpThrowEx
+    mov     w11, #ExKind_Rethrow
+    b       .Lthrow_with_kind
 
 
 //=============================================================================
@@ -457,8 +462,7 @@ RhpRethrow:
     ldr     x0, [x0, #OFFSETOF__ExInfo__m_exception]
     cbz     x0, .halt
 
-    // Rethrow using normal throw path
-    b       RhpThrowEx
+    b       RhpThrowExact
 
 .halt:
     brk     #0

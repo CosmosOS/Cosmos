@@ -17,6 +17,13 @@ internal static unsafe partial class ExceptionHelper
     // catch, as an interpreter's error raised from nested callbacks is.
     internal const int MAX_STACK_FRAMES = 4096;
 
+    // NativeAOT Exception.RhEHFrameType flags apply to the first recorded managed frame.
+    private const int FirstFrame = 1;
+    private const int FirstRethrowFrame = 2;
+
+    // The flag of ExInfo.Kind that marks a rethrow (ExKind_RethrowFlag in the native stubs).
+    private const byte RethrowFlag = 4;
+
     // Assembly funclet callers - use nint for object reference since P/Invoke doesn't support object.
     [LibraryImport("*", EntryPoint = "RhpCallCatchFunclet")]
     [SuppressGCTransition]
@@ -161,184 +168,126 @@ internal static unsafe partial class ExceptionHelper
     /// again to run the finally funclets of the try regions the exception leaves
     /// (<see cref="RunFinallyFunclets"/>), then transfers to the catch handler via
     /// <see cref="InvokeCatchHandler"/>, which does not return. Returns only when no handler was
-    /// found (or the throw-site frame pointer was missing); the finally funclets do not run then,
+    /// found; the finally funclets do not run then,
     /// as in NativeAOT, which fails fast on an unhandled exception before its second pass.
     /// </summary>
     private static void DispatchExceptionWithContext(Exception ex, nuint throwAddress, nuint throwRbp, nuint throwRsp, ExInfo* pExInfo)
     {
-        // No frame pointer from the throw-site context → can't walk the stack.
-        if (throwRbp == 0)
-        {
-            return;
-        }
+        PAL_LIMITED_CONTEXT* context = pExInfo == null ? null : pExInfo->ThrowContext;
 
-        // REGDISPLAY built from the unwound register state, passed to filter / catch funclets.
-        REGDISPLAY regDisplay = default;
-        REGDISPLAY* pRegDisplay = null;
-
-        // Seed the CFI unwind state from the throw-site context.
-        UnwindState unwindState = default;
-        PAL_LIMITED_CONTEXT* pThrowContext = null;
-        if (pExInfo != null)
-        {
-            pThrowContext = pExInfo->ThrowContext;
-            if (pThrowContext != null)
+        StackFrameIterator frames = context != null
+            ? new StackFrameIterator(context)
+            : new StackFrameIterator(new StackFrame
             {
-                InitUnwindStateFromContext(ref unwindState, pThrowContext);
-            }
+                ReturnAddress = throwAddress,
+                FramePointer = throwRbp,
+                StackPointer = throwRsp
+            });
+
+        int traceFlags = FirstFrame;
+        if (pExInfo != null && (pExInfo->Kind & RethrowFlag) != 0)
+        {
+            traceFlags |= FirstRethrowFrame;
         }
-
-        StackFrame throwFrame;
-        throwFrame.FramePointer = throwRbp;
-        throwFrame.StackPointer = throwRsp;
-        throwFrame.ReturnAddress = throwAddress;
-
-        // Pass 1: walk the frame-pointer chain looking for a handler, unwinding registers as we go.
-        StackFrame catchFrame = default;
-        EHClause catchClause = default;
-        int catchClauseIndex = -1;
-        int catchFrameIndex = -1;
-        bool foundHandler = false;
 
         RunningFunclets runningFunclets = new(pExInfo);
-        nuint tracedFuncletMethod = 0;
-        nuint tracedFuncletFramePointer = 0;
-
-        StackFrame frame = throwFrame;
-        int frameCount = 0;
-        while (frameCount < MAX_STACK_FRAMES && frame.FramePointer != 0)
+        nuint funcletFrame = 0;
+        REGDISPLAY regDisplay = default;
+        while (frames.MoveNext())
         {
-            // Refresh the REGDISPLAY from the current unwind state so a filter can be evaluated.
-            // Filter funclets run on the current frame's establisher, so we pin the frame pointer
-            // and SP to `frame.FramePointer` regardless of what the CFI unwind resolved them to.
-            if (pThrowContext != null)
+            StackFrame frame = frames.Current;
+            if (!runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
+                || !TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
+            {
+                continue;
+            }
+
+            // If there is StackTrace support add the StackFrames to the exception object.
+            if (StackTraceMetadata.IsSupported && frame.StackPointer > funcletFrame)
+            {
+                StackTraceMetadata.AppendExceptionStackFrame(ex, ex, (IntPtr)frame.ReturnAddress, traceFlags);
+                traceFlags = 0;
+
+                // A funclet runs above its dispatcher and the original activation. Skip those
+                // physical frames until the walk passes the establisher on the downward-growing stack.
+                if (clauses.IsFunclet)
+                {
+                    funcletFrame = frame.FramePointer;
+                }
+            }
+
+            if (frame.FramePointer == 0)
+            {
+                continue;
+            }
+
+            // Filters run on the establisher. Pin only the projection, leaving the iterator's
+            // original stack pointer available for the eventual catch and resume.
+            REGDISPLAY* pRegDisplay = default;
+            if (frames.TryGetRegisterDisplay(&regDisplay))
             {
                 pRegDisplay = &regDisplay;
-                ProjectRegDisplay(ref unwindState, pRegDisplay);
                 PinFrameRegister(pRegDisplay, frame.FramePointer);
-                regDisplay.SP = frame.FramePointer;
+                pRegDisplay->SP = frame.FramePointer;
             }
 
-            // Does this frame have a handler covering the call that threw? Not if it is a frame
-            // of a throw whose funclet is running, and not that funclet's clause again.
-            // Probe one byte back into the call: every ReturnAddress here — including frame 0's
-            // throwAddress, captured as RhpThrowEx's return address — points at the instruction
-            // AFTER the call, and clause try-ends are exclusive, so a call ending a try region
-            // would otherwise miss its handler (#387). RyuJIT pads such calls with nop/int3
-            // today, making this adjustment behavior-preserving on the current codegen.
-            if (runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
-                && TryGetFrameClauses(frame.ReturnAddress - 1, lastPassedClause, out FrameClauses clauses))
+            if (!TryFindHandler(ex, ref clauses, out EHClause clause, out int clauseIndex, pRegDisplay))
             {
-                // A funclet shares the frame pointer of its method, whose own frame comes further
-                // up: the method goes into the stack trace once for both.
-                if (clauses.MethodStart != tracedFuncletMethod || frame.FramePointer != tracedFuncletFramePointer)
-                {
-                    AppendToStackTrace(ex, clauses.MethodStart);
-                    if (clauses.IsFunclet)
-                    {
-                        tracedFuncletMethod = clauses.MethodStart;
-                        tracedFuncletFramePointer = frame.FramePointer;
-                    }
-                }
-
-                if (TryFindHandler(ex, ref clauses, out EHClause clause, out int clauseIndex, pRegDisplay))
-                {
-                    if (s_traceThrows)
-                    {
-                        Serial.WriteString("[EH] Handler found at 0x");
-                        Serial.WriteHex((nuint)clause.HandlerAddress);
-                        Serial.WriteString("\n");
-                    }
-
-                    catchFrame = frame;
-                    catchClause = clause;
-                    catchClauseIndex = clauseIndex;
-                    catchFrameIndex = frameCount;
-                    foundHandler = true;
-                    break;
-                }
+                continue;
             }
 
-            // Step to the caller. CFI (the .eh_frame unwinder) is the source of truth: it works
-            // regardless of whether the current method keeps RBP/X29 (RyuJIT omits the frame
-            // pointer on methods with no EH, small frames, no localloc, no address-taken locals —
-            // the managed equivalent of `-fomit-frame-pointer`; tail-called methods don't even
-            // get their own frame). The frame-pointer chain breaks across any such intermediate,
-            // so we drive the walk from CFI and reserve `UnwindOneFrame` for the (defensive)
-            // case where there is no throw context to seed the unwind state with.
-            if (pThrowContext != null)
+            if (s_traceThrows)
             {
-                if (!UnwindToCaller(ref unwindState, ref frame))
-                {
-                    break;   // No CFI for this IP — can't unwind further precisely.
-                }
+                Serial.WriteString("[EH] Handler found at 0x");
+                Serial.WriteHex((nuint)clause.HandlerAddress);
+                Serial.WriteString("\n");
             }
-            else if (!UnwindOneFrame(ref frame))
+
+            if (context != null)
+            {
+                RunFinallyFunclets(context, frame, frames.Index, clauseIndex, pExInfo);
+
+                // Project again from pass 1, undoing the filter's SP override: the native catch
+                // stub resumes the method at the stack pointer of the frame's body.
+                frames.TryGetRegisterDisplay(pRegDisplay);
+                PinFrameRegister(pRegDisplay, frame.FramePointer);
+
+                // The record lasts as long as the catch: RhpCallCatchFunclet unlinks the ExInfo once
+                // the funclet returns.
+                pExInfo->EnterFunclet(frame.StackPointer, clauseIndex);
+            }
+
+            InvokeCatchHandler(ex, ref clause, pExInfo, pRegDisplay);
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Replays the walk through the catching frame. Within that frame only the clauses before
+    /// the selected handler are nested inside its try. A running funclet is skipped in both passes.
+    /// </summary>
+    private static void RunFinallyFunclets(PAL_LIMITED_CONTEXT* pThrowContext, StackFrame targetFrame, int catchFrameIndex, int catchClauseIndex, ExInfo* pExInfo)
+    {
+        StackFrameIterator frames = new(pThrowContext);
+        RunningFunclets runningFunclets = new(pExInfo);
+        REGDISPLAY regDisplay = default;
+        while (frames.MoveNext())
+        {
+            StackFrame frame = frames.Current;
+            bool atCatch = frames.Index == catchFrameIndex;
+            if (atCatch && (frame.StackPointer != targetFrame.StackPointer || frame.FramePointer != targetFrame.FramePointer
+                || frame.ReturnAddress != targetFrame.ReturnAddress))
             {
                 break;
             }
 
-            frameCount++;
-        }
-
-        if (!foundHandler)
-        {
-            return;
-        }
-
-        // Pass 2, from the throw-site context the walk rebuilds each frame's registers from:
-        // without it, the catch below fails fast anyway.
-        if (pThrowContext != null)
-        {
-            RunFinallyFunclets(pThrowContext, throwFrame, catchFrameIndex, catchClauseIndex, pExInfo);
-
-            // Build the REGDISPLAY the catch funclet runs with — and that RhpCallCatchFunclet
-            // resumes the catching method from once the funclet returns. The pass 1 walk that
-            // landed on the catching frame already reconstructed its body register state at the
-            // call that threw, so `unwindState` carries the callee-saved registers and the resume
-            // SP directly — that's what `ProjectRegDisplay` copies in (and, on x64, what it wires
-            // the pRxx pointers to point at). The frame pointer is overridden separately:
-            // `catchFrame.FramePointer` was derived from the same CFI walk, so the two should
-            // agree, but we pin it explicitly to match what the funclet expects to find at
-            // function entry (`push rbp; mov rbp, rsp` semantics on x64; the establisher's X29 on
-            // ARM64).
-            pRegDisplay = &regDisplay;
-            ProjectRegDisplay(ref unwindState, pRegDisplay);
-            PinFrameRegister(pRegDisplay, catchFrame.FramePointer);
-
-            // The record lasts as long as the catch: RhpCallCatchFunclet unlinks the ExInfo once
-            // the funclet returns.
-            pExInfo->EnterFunclet(catchFrame.StackPointer, catchClauseIndex);
-        }
-
-        InvokeCatchHandler(ex, ref catchClause, pExInfo, pRegDisplay);
-        // InvokeCatchHandler jumps to the resume address and does not return.
-    }
-
-    /// <summary>
-    /// The first half of pass 2: walks the frames again from the throw site to the catching frame
-    /// and runs, innermost first, the finally (and fault) funclets of the try regions covering
-    /// each frame's call site — in the catching frame only those listed before the catching
-    /// clause, which are nested inside its try region. The frames and clauses pass 1 went past
-    /// for a running funclet are passed again.
-    /// </summary>
-    private static void RunFinallyFunclets(PAL_LIMITED_CONTEXT* pThrowContext, StackFrame frame, int catchFrameIndex, int catchClauseIndex, ExInfo* pExInfo)
-    {
-        UnwindState unwindState = default;
-        InitUnwindStateFromContext(ref unwindState, pThrowContext);
-
-        RunningFunclets runningFunclets = new(pExInfo);
-        REGDISPLAY regDisplay = default;
-        for (int frameIndex = 0; ; frameIndex++)
-        {
-            if (runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
-                && TryGetFrameClauses(frame.ReturnAddress - 1, lastPassedClause, out FrameClauses clauses))
+            if (frame.FramePointer != 0 && runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
+                && TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
             {
-                // A finally funclet runs on its frame's registers, as a filter does in pass 1.
-                ProjectRegDisplay(ref unwindState, &regDisplay);
+                frames.TryGetRegisterDisplay(&regDisplay);
                 PinFrameRegister(&regDisplay, frame.FramePointer);
 
-                int clauseLimit = frameIndex == catchFrameIndex ? catchClauseIndex : int.MaxValue;
+                int clauseLimit = atCatch ? catchClauseIndex : int.MaxValue;
                 while (clauses.MoveNext(out EHClause clause, out int clauseIndex) && clauseIndex < clauseLimit)
                 {
                     if (clause.ClauseKind == EHClauseKind.EH_CLAUSE_FAULT)
@@ -348,63 +297,14 @@ internal static unsafe partial class ExceptionHelper
                 }
             }
 
-            if (frameIndex == catchFrameIndex || !UnwindToCaller(ref unwindState, ref frame))
+            if (atCatch)
             {
                 return;
             }
         }
-    }
 
-    /// <summary>
-    /// Steps <paramref name="frame"/> to its caller with the CFI unwinder, carrying
-    /// <paramref name="state"/> along. Returns <c>false</c> when no CFI covers the frame's IP.
-    /// </summary>
-    private static bool UnwindToCaller(ref UnwindState state, ref StackFrame frame)
-    {
-        if (!UnwindOneFrameWithCFI(ref state, frame.ReturnAddress))
-        {
-            return false;
-        }
-
-        frame.ReturnAddress = state.ReturnAddress;
-        frame.FramePointer = state.GetRegValue(CfiArch.FramePointerReg);
-        frame.StackPointer = state.StackPointer;
-        return true;
-    }
-
-    /// <summary>
-    /// Steps one frame up the frame-pointer chain: <c>[RBP]</c> holds the caller's saved RBP and
-    /// <c>[RBP+8]</c> the return address. Returns <c>false</c> at the bottom of the chain or on a
-    /// frame pointer / return address that doesn't look valid.
-    /// </summary>
-    private static bool UnwindOneFrame(ref StackFrame frame)
-    {
-        nuint* rbpPtr = (nuint*)frame.FramePointer;
-        if (rbpPtr == null || frame.FramePointer < 0x1000)
-        {
-            Serial.WriteString("[EH] Corrupt frame pointer, stopping stack walk\n");
-            return false;
-        }
-
-        nuint savedRbp = rbpPtr[0];
-        nuint returnAddr = rbpPtr[1];
-
-        // savedRbp == 0 is the bottom of the chain.
-        if (savedRbp == 0)
-        {
-            return false;
-        }
-
-        if (returnAddr == 0 || returnAddr < 0x1000)
-        {
-            Serial.WriteString("[EH] Corrupt return address, stopping stack walk\n");
-            return false;
-        }
-
-        frame.FramePointer = savedRbp;
-        frame.StackPointer = savedRbp + 16;  // approximate RSP after `pop rbp; ret`
-        frame.ReturnAddress = returnAddr;
-        return true;
+        // Never transfer to a catch after silently skipping part of its unwind.
+        FailFast("Exception unwind did not reach the selected catch frame");
     }
 
     /// <summary>
@@ -468,22 +368,6 @@ internal static unsafe partial class ExceptionHelper
 
         state.IsHandlingException = true;
         return accepts;
-    }
-
-    /// <summary>
-    /// Appends the method starting at <paramref name="methodStart"/> to the exception's stack trace,
-    /// when the kernel carries the metadata that names it.
-    /// </summary>
-    private static void AppendToStackTrace(Exception ex, nuint methodStart)
-    {
-        if (StackTraceMetadata.IsSupported
-            && StackTraceMetadata.TryGetMethodNameFromStartAddress(methodStart, out string methodName))
-        {
-            ref string? stackTraceString = ref StackTraceMetadata.GetStackTraceString(ex);
-            stackTraceString = stackTraceString is null
-                ? methodName
-                : $"{stackTraceString}{Environment.NewLine}at {methodName}";
-        }
     }
 
     /// <summary>
@@ -840,10 +724,10 @@ internal static unsafe partial class ExceptionHelper
             Serial.WriteString("Exception: ");
             Serial.WriteString(exception.Message);
             Serial.WriteString("\n");
-            if (exception.StackTrace is not null)
+            if (exception.StackTrace is { } stackTrace)
             {
                 Serial.WriteString("Stack Trace:\n");
-                Serial.WriteString(exception.StackTrace);
+                Serial.WriteString(stackTrace);
                 Serial.WriteString("\n");
             }
         }
