@@ -1026,7 +1026,7 @@ public class Canvas
     }
 
     /// <summary>
-    /// Draws a filled rectangle, as a raw fill of every clipped row: no blending.
+    /// Draws a filled rectangle, as a raw fill of every clipped row.
     /// </summary>
     /// <param name="color">The color to draw the rectangle with.</param>
     /// <param name="xStart">The X coordinate of the top-left corner.</param>
@@ -1045,15 +1045,24 @@ public class Canvas
             height = width;
         }
 
-        if (!ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
+        if (color.A == 0 || !ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
         {
             return;
         }
 
-        int argb = color.ToArgb();
-        for (int row = 0; row < rows; row++)
+        int index = (top * Width) + left;
+        Span<int> dest = _buffer.AsSpan(index, columns);
+
+        if (color.A == 255)
         {
-            Array.Fill(_buffer, argb, (top + row) * Width + left, columns);
+            dest.Fill(color.ToArgb());
+            return;
+        }
+
+        for (int i = 0; i < dest.Length; i++)
+        {
+            Color to = Color.FromArgb(dest[i]);
+            dest[i] = AlphaBlend(color, to, color.A).ToArgb();
         }
     }
 
