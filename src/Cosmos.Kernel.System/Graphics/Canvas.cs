@@ -1052,21 +1052,23 @@ public class Canvas
             return;
         }
 
-        int index = (top * Width) + left;
-        Span<int> dest = _buffer.AsSpan(index, columns);
-
-        if (color.A == 255)
+        for (int row = 0; row < rows; row++)
         {
-            dest.Fill(color.ToArgb());
-            return;
-        }
+            int index = (top + row) * Width + left;
+            Span<int> dest = _buffer.AsSpan(index, columns);
 
-        for (int i = 0; i < dest.Length; i++)
-        {
-            Color to = Color.FromArgb(dest[i]);
-            dest[i] = AlphaBlend(color, to, color.A).ToArgb();
+            if (color.A == 255)
+            {
+                dest.Fill(color.ToArgb());
+                continue;
+            }
+
+            for (int i = 0; i < dest.Length; i++)
+            {
+                Color to = Color.FromArgb(dest[i]);
+                dest[i] = AlphaBlend(color, to, color.A).ToArgb();
+            }
         }
-    }
 
     /// <summary>
     /// Draws a triangle.
