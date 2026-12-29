@@ -192,7 +192,9 @@ internal partial class TcpConnection
     /// </summary>
     private void Output()
     {
-        if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT or Status.FIN_WAIT1 or Status.LAST_ACK) || _finSent)
+        // CLOSING as well: the peer's FIN may arrive after a close and before
+        // the last queued bytes left, and it still reads them.
+        if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT or Status.FIN_WAIT1 or Status.CLOSING or Status.LAST_ACK) || _finSent)
         {
             return;
         }
