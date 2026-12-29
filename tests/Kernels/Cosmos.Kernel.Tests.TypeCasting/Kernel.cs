@@ -13,7 +13,7 @@ public class Kernel : Sys.Kernel
     protected override void BeforeRun()
     {
         Log.WriteString("[TypeCasting Tests] Starting test suite\n");
-        TR.Start("TypeCasting Tests", expectedTests: 34);
+        TR.Start("TypeCasting Tests", expectedTests: 36);
 
         // Class hierarchy type checks (RhTypeCast_IsInstanceOfClass)
         TR.Run("IsInstanceOfClass_AnimalIsDog", TestIsInstanceOfClass);
@@ -68,6 +68,8 @@ public class Kernel : Sys.Kernel
         TR.Run("TryCatch_InsideFinally", TestTryCatchInsideFinally);
         TR.Run("TryFinally_InsideCatch", TestTryFinallyInsideCatch);
         TR.Run("TryCatch_CatchThrows_100Levels", TestCatchThrowsOnEveryLevel);
+        TR.Run("TryCatch_Filter_CatchesItsOwn", TestFilterCatchesItsOwn);
+        TR.Run("TryCatch_Filter_ThatThrows_IsFalse", TestFilterThatThrowsIsFalse);
 
         Log.WriteString("[TypeCasting Tests] All tests completed\n");
         TR.Finish();
@@ -963,6 +965,62 @@ public class Kernel : Sys.Kernel
             catches++;
             throw new CodedException(level);
         }
+    }
+
+    private static void TestFilterCatchesItsOwn()
+    {
+        bool caught = false;
+        try
+        {
+            Throw(new InvalidOperationException("Filtered"));
+        }
+        catch (InvalidOperationException) when (CatchesItsOwn())
+        {
+            caught = true;
+        }
+
+        Assert.True(caught, "A filter must be able to throw and catch while it decides");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CatchesItsOwn()
+    {
+        try
+        {
+            Throw(new ArgumentException("In the filter"));
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void TestFilterThatThrowsIsFalse()
+    {
+        string? caughtBy = null;
+        try
+        {
+            Throw(new InvalidOperationException("Filtered"));
+        }
+        catch (InvalidOperationException) when (ThrowsInsteadOfDeciding())
+        {
+            caughtBy = "Filtered clause";
+        }
+        catch (InvalidOperationException ex)
+        {
+            caughtBy = ex.Message;
+        }
+
+        Assert.Equal("Filtered", caughtBy, "A filter an exception escapes must count as false, and the next clause catch");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ThrowsInsteadOfDeciding()
+    {
+        Throw(new ArgumentException("Escapes the filter"));
+        return true;
     }
 
     private static bool RunFilter(ref bool flag)

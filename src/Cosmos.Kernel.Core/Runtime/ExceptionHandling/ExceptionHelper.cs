@@ -409,10 +409,10 @@ internal static unsafe partial class ExceptionHelper
 
     /// <summary>
     /// Looks for the clause of <paramref name="clauses"/> that catches <paramref name="ex"/>: a typed
-    /// catch, or a <c>when</c>-filter clause whose filter funclet (called via
-    /// <see cref="RhpCallFilterFunclet"/>, against <paramref name="pRegDisplay"/> when non-null)
-    /// returns non-zero. Finally and fault clauses do not catch: pass 2 runs them on the way to the
-    /// catch. <paramref name="clauseIndex"/> is the clause's position in the method's clause table.
+    /// catch, or a <c>when</c>-filter clause whose filter accepts it (<see cref="FilterAccepts"/>,
+    /// against <paramref name="pRegDisplay"/> when non-null). Finally and fault clauses do not catch:
+    /// pass 2 runs them on the way to the catch. <paramref name="clauseIndex"/> is the clause's
+    /// position in the method's clause table.
     /// </summary>
     private static bool TryFindHandler(Exception ex, ref FrameClauses clauses, out EHClause clause, out int clauseIndex, REGDISPLAY* pRegDisplay)
     {
@@ -431,26 +431,43 @@ internal static unsafe partial class ExceptionHelper
                 continue;
             }
 
-            // A `when`-filter clause matches only if its filter funclet returns non-zero, and that
+            // A `when`-filter clause matches only if its filter accepts the exception, and that
             // needs a register context to run the funclet against.
-            if (clause.ClauseKind == EHClauseKind.EH_CLAUSE_FILTER)
+            if (clause.ClauseKind == EHClauseKind.EH_CLAUSE_FILTER
+                && (pRegDisplay == null || clause.FilterAddress == null || !FilterAccepts(ex, clause.FilterAddress, pRegDisplay)))
             {
-                if (pRegDisplay == null || clause.FilterAddress == null)
-                {
-                    continue;
-                }
-
-                nint exceptionPtr = Unsafe.As<Exception, nint>(ref ex);
-                if (RhpCallFilterFunclet(exceptionPtr, clause.FilterAddress, pRegDisplay) == 0)
-                {
-                    continue;
-                }
+                continue;
             }
 
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Runs a filter funclet via <see cref="RhpCallFilterFunclet"/>. An exception that escapes the
+    /// filter ends here and counts as a refusal, as in .NET.
+    /// </summary>
+    private static bool FilterAccepts(Exception ex, byte* filterAddress, REGDISPLAY* pRegDisplay)
+    {
+        // The funclet is program code: an exception thrown while it runs is a dispatch of its own
+        // rather than a recursive one.
+        ref ExceptionDispatchState state = ref State;
+        state.IsHandlingException = false;
+
+        bool accepts;
+        try
+        {
+            accepts = RhpCallFilterFunclet(Unsafe.As<Exception, nint>(ref ex), filterAddress, pRegDisplay) != 0;
+        }
+        catch (Exception)
+        {
+            accepts = false;
+        }
+
+        state.IsHandlingException = true;
+        return accepts;
     }
 
     /// <summary>
