@@ -369,6 +369,26 @@ public class Kernel : Sys.Kernel
     private const ushort CloseStreamPeerPort = 40149;
     private const int CloseBlockedTimeoutMilliseconds = 2000;
 
+    // The cells on the checks a socket's members start with: their ports,
+    // how long an Accept gets on a thread of its own, since one that does
+    // not throw blocks, and how it ended, null while it has not.
+    private const ushort AcceptedSocketListenPort = 6069;
+    private const ushort AcceptedSocketPeerPort = 40150;
+    private const ushort NotListeningPort = 6070;
+    private const ushort NotListeningPeerPort = 40151;
+    private const ushort ClosedSocketPort = 6071;
+    private const ushort ClosedSocketRebindPort = 6072;
+    private const ushort ClosedSocketPeerPort = 40152;
+    private const ushort ClosingSocketListenPort = 6073;
+    private const ushort ClosingSocketPeerPort = 40153;
+    private const ushort PendingListenerPort = 6074;
+    private const int AcceptOutcomeMilliseconds = 500;
+    private const string MustBind = "InvalidOperationException: You must call the Bind method before performing this operation.";
+    private const string MustListen = "InvalidOperationException: You must call the Listen method before performing this operation.";
+    private const string MustStart = "InvalidOperationException: Not listening. You must call the Start() method before calling this method.";
+    private const string SocketDisposed = "ObjectDisposedException";
+    private static string? s_acceptCallOutcome;
+
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
     // -1 for an exception, and the error of a SocketException it threw;
@@ -460,7 +480,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 108);
+        TR.Start("Network Tests", expectedTests: 112);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -627,6 +647,15 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_CloseWakesBlockedReceive", TestTCPCloseWakesBlockedReceive);
         TR.Run("TCP_CloseEndsBlockedSend", TestTCPCloseEndsBlockedSend);
         TR.Run("TCP_CloseEndsBlockedStreamRead", TestTCPCloseEndsBlockedStreamRead);
+
+        // The checks a socket's members start with, as .NET's: Accept on a
+        // socket that does not listen, Pending on a listener not started,
+        // and every member of a closed socket, from the moment its close
+        // starts
+        TR.Run("Socket_AcceptNeedsListen", TestSocketAcceptNeedsListen);
+        TR.Run("TcpListener_PendingNeedsStart", TestTcpListenerPendingNeedsStart);
+        TR.Run("Socket_ClosedMembersThrow", TestSocketClosedMembersThrow);
+        TR.Run("Socket_MembersThrowDuringClose", TestSocketMembersThrowDuringClose);
 
         // The socket plugs' tables, from several threads at once
         TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
@@ -7245,6 +7274,231 @@ public class Kernel : Sys.Kernel
         }
 
         return returned;
+    }
+
+    // ==================== Socket state checks ====================
+
+    /// <summary>How <paramref name="call"/> ended: the exception it threw, with the message of an <see cref="InvalidOperationException"/>, or "no exception".</summary>
+    private static string OutcomeOf(Action call)
+    {
+        try
+        {
+            call();
+            return "no exception";
+        }
+        catch (Exception ex)
+        {
+            return ex switch
+            {
+                ObjectDisposedException => SocketDisposed,
+                InvalidOperationException => "InvalidOperationException: " + ex.Message,
+                SocketException socketException => "SocketException " + (int)socketException.SocketErrorCode,
+                _ => "another exception: " + ex.Message,
+            };
+        }
+    }
+
+    /// <summary>
+    /// How Accept on <paramref name="socket"/> ended, on a thread of its own,
+    /// or "still blocked" after <see cref="AcceptOutcomeMilliseconds"/>.
+    /// </summary>
+    private static string OutcomeOfAccept(Socket socket)
+    {
+        Volatile.Write(ref s_acceptCallOutcome, null);
+        new Thread(() => Volatile.Write(ref s_acceptCallOutcome, OutcomeOf(() => socket.Accept().Close(0)))).Start();
+        long deadline = Stopwatch.GetTimestamp() + (AcceptOutcomeMilliseconds * Stopwatch.Frequency / 1000);
+        while (Volatile.Read(ref s_acceptCallOutcome) is null && Stopwatch.GetTimestamp() < deadline)
+        {
+            Thread.Sleep(1);
+        }
+
+        return Volatile.Read(ref s_acceptCallOutcome) ?? "still blocked";
+    }
+
+    private static void TestSocketAcceptNeedsListen()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, AcceptedSocketListenPort, AcceptedSocketPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Socket unbound = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Socket bound = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        ScriptedTcpPeer peer = PeerOf(second, NotListeningPort, NotListeningPeerPort);
+        try
+        {
+            string onUnbound = OutcomeOfAccept(unbound);
+            Assert.True(onUnbound == MustBind, "Accept on a socket not bound should throw .NET's " + MustBind + ", got " + onUnbound);
+
+            bound.Bind(new IPEndPoint(IPAddress.Any, NotListeningPort));
+            string onBound = OutcomeOfAccept(bound);
+            Assert.True(onBound == MustListen, "Accept on a bound socket without Listen should throw .NET's " + MustListen + ", got " + onBound);
+
+            // The Accept opened no port: a peer that connects to it is refused.
+            List<TcpPacket> answers = peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(answers.Count == 1 && answers[0]._rst,
+                "A SYN to a port nothing listens on should get a reset after the Accept, got " + DescribeAnswers(answers));
+
+            string onAccepted = OutcomeOfAccept(scripted.Accepted);
+            Assert.True(onAccepted == MustListen && scripted.Accepted.Connected,
+                "Accept on an accepted socket should throw .NET's " + MustListen + " and leave it connected, got " + onAccepted
+                + ", connected " + (scripted.Accepted.Connected ? "yes" : "no"));
+        }
+        finally
+        {
+            unbound.Close();
+            bound.Close();
+            peer.Remove();
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTcpListenerPendingNeedsStart()
+    {
+        DotNetTcpListener listener = new(IPAddress.Any, PendingListenerPort);
+        string before = OutcomeOf(() => listener.Pending());
+        listener.Start();
+        string started = OutcomeOf(() => listener.Pending());
+        listener.Stop();
+        string stopped = OutcomeOf(() => listener.Pending());
+        Assert.True(before == MustStart && started == "no exception" && stopped == MustStart,
+            "Pending should throw .NET's " + MustStart + " before Start and after Stop only, got " + before + ", then " + started + ", then " + stopped);
+    }
+
+    private static void TestSocketClosedMembersThrow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? tcp = ListenOnSecondAdapter(second, ClosedSocketPort, 1);
+        if (tcp is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer peer = PeerOf(second, ClosedSocketRebindPort, ClosedSocketPeerPort);
+        try
+        {
+            tcp.Close();
+            Socket udp = new(DotNetAddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            udp.Bind(new IPEndPoint(IPAddress.Any, ClosedSocketPort));
+            udp.Close();
+
+            List<string> differ = [];
+            AddMembersThatDoNotThrow(differ, "TCP", tcp);
+            AddMembersThatDoNotThrow(differ, "UDP", udp);
+            foreach (string member in differ)
+            {
+                Log.WriteString("[Test] Socket_ClosedMembersThrow: " + member + "\n");
+            }
+
+            // The first ones only: the engine drops a message past 1,024
+            // bytes, and the cell would read as passed.
+            Assert.True(differ.Count == 0,
+                "Every member of a closed socket should throw ObjectDisposedException, as .NET's does, but " + differ.Count + " calls do not, the first: "
+                + string.Join("; ", differ.GetRange(0, Math.Min(differ.Count, 3))));
+
+            // What .NET leaves out of the check.
+            string again = OutcomeOf(tcp.Close);
+            Assert.True(!tcp.Connected && again == "no exception",
+                "A closed socket should read as not connected and close again without an exception, connected " + (tcp.Connected ? "yes" : "no") + ", close " + again);
+
+            // The Bind and the Accept above opened no port.
+            List<TcpPacket> answers = peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(answers.Count == 1 && answers[0]._rst,
+                "A SYN to the port a closed socket was bound to again should get a reset, got " + DescribeAnswers(answers));
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    /// <summary>
+    /// Calls the members of <paramref name="socket"/>, which is closed, and
+    /// adds to <paramref name="differ"/> the ones that do not throw
+    /// <see cref="ObjectDisposedException"/>, with what they did.
+    /// </summary>
+    private static void AddMembersThatDoNotThrow(List<string> differ, string kind, Socket socket)
+    {
+        byte[] buffer = new byte[4];
+        global::System.Net.EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+        IPEndPoint local = new(IPAddress.Any, ClosedSocketRebindPort);
+        IPEndPoint remote = new(new IPAddress(s_scriptedPeer.ToBytes()), ClosedSocketPeerPort);
+        (string Name, string Outcome)[] members =
+        [
+            ("Available", OutcomeOf(() => _ = socket.Available)),
+            ("LocalEndPoint", OutcomeOf(() => _ = socket.LocalEndPoint)),
+            ("RemoteEndPoint", OutcomeOf(() => _ = socket.RemoteEndPoint)),
+            ("ReceiveTimeout", OutcomeOf(() => _ = socket.ReceiveTimeout)),
+            ("ReceiveTimeout set", OutcomeOf(() => socket.ReceiveTimeout = 4321)),
+            ("SendTimeout", OutcomeOf(() => _ = socket.SendTimeout)),
+            ("SendTimeout set", OutcomeOf(() => socket.SendTimeout = 4321)),
+            ("Poll", OutcomeOf(() => socket.Poll(0, SelectMode.SelectRead))),
+            ("Listen", OutcomeOf(() => socket.Listen(1))),
+            ("Connect(EndPoint)", OutcomeOf(() => socket.Connect(remote))),
+            ("Connect(IPAddress, int)", OutcomeOf(() => socket.Connect(remote.Address, remote.Port))),
+            ("Send(byte[])", OutcomeOf(() => socket.Send(buffer))),
+            ("Send(byte[]) past the end", OutcomeOf(() => socket.Send(buffer, 3, 4, SocketFlags.None))),
+            ("Send(span)", OutcomeOf(() => socket.Send(buffer.AsSpan()))),
+            ("SendTo", OutcomeOf(() => socket.SendTo(buffer, remote))),
+            ("Receive(byte[])", OutcomeOf(() => socket.Receive(buffer))),
+            ("Receive(byte[]) past the end", OutcomeOf(() => socket.Receive(buffer, 3, 4, SocketFlags.None))),
+            ("Receive(span)", OutcomeOf(() => socket.Receive(buffer.AsSpan()))),
+            ("ReceiveFrom", OutcomeOf(() => socket.ReceiveFrom(buffer, ref from))),
+            ("Bind", OutcomeOf(() => socket.Bind(local))),
+            ("Accept", OutcomeOfAccept(socket)),
+        ];
+        foreach ((string Name, string Outcome) member in members)
+        {
+            if (member.Outcome != SocketDisposed)
+            {
+                differ.Add(kind + " " + member.Name + ", " + member.Outcome);
+            }
+        }
+    }
+
+    private static void TestSocketMembersThrowDuringClose()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ClosingSocketListenPort, ClosingSocketPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Another thread closes the socket, and waits for the peer to
+            // acknowledge its FIN: the socket is closed already.
+            Socket socket = scripted.Accepted;
+            int mark = scripted.Peer.Mark;
+            Volatile.Write(ref s_closeReturned, 0);
+            new Thread(() => CloseBesideReceive(socket)).Start();
+            if (!WaitForFin(scripted.Peer, mark, ClosingSocketPeerPort))
+            {
+                Assert.Fail("Closing the socket should send a FIN to the peer");
+                return;
+            }
+
+            string receive = OutcomeOf(() => socket.Receive(new byte[1]));
+            string send = OutcomeOf(() => socket.Send(new byte[1]));
+            string endPoint = OutcomeOf(() => _ = socket.RemoteEndPoint);
+            bool closing = Volatile.Read(ref s_closeReturned) == 0;
+            scripted.Peer.Send(TcpFlags.ACK, settleMilliseconds: 0);
+            bool closed = WaitCloseReturned();
+            Assert.True(closing && closed, "The close should wait for the acknowledgment of its FIN and end on it, waiting " + (closing ? "yes" : "no") + ", ended " + (closed ? "yes" : "no"));
+            Assert.True(receive == SocketDisposed && send == SocketDisposed && endPoint == SocketDisposed,
+                "A socket another thread is closing should throw ObjectDisposedException, got " + receive + " from Receive, " + send + " from Send, " + endPoint + " from RemoteEndPoint");
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
     }
 
     // ==================== Socket plug tables ====================
