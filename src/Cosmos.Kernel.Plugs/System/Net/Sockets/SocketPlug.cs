@@ -584,7 +584,7 @@ public static class SocketPlug
     /// not acknowledged; the connection sends the rest, and sends again what
     /// the network loses. SendTimeout bounds the wait.
     /// </summary>
-    /// <exception cref="SocketException">The connection failed before every byte was queued: the peer reset it or stopped acknowledging (<see cref="TcpConnection.Error"/>); this end closed it meanwhile (<see cref="SocketError.Shutdown"/>); or SendTimeout passed.</exception>
+    /// <exception cref="SocketException">The connection failed before every byte was queued: the peer reset it or stopped acknowledging (<see cref="TcpConnection.Error"/>); another thread closed the socket meanwhile (<see cref="SocketError.ConnectionAborted"/>, as .NET's throws there); or SendTimeout passed.</exception>
     internal static int SendTcp(Socket aThis, ReadOnlySpan<byte> data)
     {
         int id = GetId(aThis);
@@ -625,7 +625,9 @@ public static class SocketPlug
             int taken = sm.QueueSend(data[queued..]);
             if (taken < 0)
             {
-                throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.Shutdown : sm.Error));
+                // Without an error of its own, only a close of the socket
+                // ends the sending side: the peer's FIN leaves it open.
+                throw new SocketException((int)(sm.Error == SocketError.Success ? SocketError.ConnectionAborted : sm.Error));
             }
 
             queued += taken;
