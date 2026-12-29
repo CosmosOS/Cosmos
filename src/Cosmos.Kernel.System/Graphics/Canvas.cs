@@ -1028,7 +1028,10 @@ public class Canvas
     }
 
     /// <summary>
-    /// Draws a filled rectangle, as a raw fill of every clipped row.
+    /// Draws a filled rectangle: an opaque color replaces the pixels it covers,
+    /// a translucent one is blended over them as
+    /// <see cref="DrawPoint(Color, int, int)"/> does, and one whose alpha is 0
+    /// draws nothing.
     /// </summary>
     /// <param name="color">The color to draw the rectangle with.</param>
     /// <param name="xStart">The X coordinate of the top-left corner.</param>
