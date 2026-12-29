@@ -401,6 +401,14 @@ internal static unsafe partial class ExceptionHelper
             return false;
         }
 
+        return UnwindOneFrameWithCFI(ref state, returnAddress, in cfi);
+    }
+
+    /// <summary>
+    /// Unwinds one frame using the CFI already resolved for <paramref name="returnAddress"/>.
+    /// </summary>
+    internal static bool UnwindOneFrameWithCFI(ref UnwindState state, nuint returnAddress, in MethodGcInfoLookup.MethodCFIInfo cfi)
+    {
         if (!DwarfCfiParser.ParseCIE(cfi.pCIE, out int codeAlignFactor, out int dataAlignFactor,
                                      out byte returnAddressReg, out byte* initialInstructions, out byte* initialInstructionsEnd))
         {

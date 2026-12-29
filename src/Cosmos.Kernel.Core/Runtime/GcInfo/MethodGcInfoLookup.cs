@@ -65,10 +65,24 @@ internal static unsafe class MethodGcInfoLookup
     /// <summary>Resolve <paramref name="ip"/> to its method's GCInfo. Returns false if no managed FDE/LSDA covers it.</summary>
     public static bool TryGetMethodGcInfo(nuint ip, out MethodGcInfo info)
     {
-        info = default;
-
-        if (!TryGetMethodCFI(ip, out MethodCFIInfo cfi) || cfi.pLSDA == null)
+        if (!TryGetMethodCFI(ip, out MethodCFIInfo cfi))
         {
+            info = default;
+            return false;
+        }
+
+        return TryGetMethodGcInfo(ip, in cfi, out info);
+    }
+
+    /// <summary>
+    /// Resolves the GCInfo for the specified instruction pointer using previously resolved CFI data. 
+    /// Returns false if the frame has no LSDA.
+    /// </summary>
+    internal static bool TryGetMethodGcInfo(nuint ip, in MethodCFIInfo cfi, out MethodGcInfo info)
+    {
+        if (cfi.pLSDA == null)
+        {
+            info = default;
             return false;
         }
 
