@@ -1610,13 +1610,12 @@ public class Canvas
     /// <param name="rows">The clipped height in pixels.</param>
     private bool ClipRectangle(int x, int y, int width, int height, out int left, out int top, out int columns, out int rows)
     {
-        left = Math.Max(x, 0);
-        top = Math.Max(y, 0);
-        int right = Math.Min(x + width, Width);
-        int bottom = Math.Min(y + height, Height);
-        columns = right - left;
-        rows = bottom - top;
-        return columns > 0 && rows > 0;
+        bool visible = DirtyRegionGeometry.TryClip(new Rectangle(x, y, width, height), Width, Height, out Rectangle clipped);
+        left = clipped.X;
+        top = clipped.Y;
+        columns = clipped.Width;
+        rows = clipped.Height;
+        return visible;
     }
 
     /// <summary>
