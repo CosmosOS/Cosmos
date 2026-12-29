@@ -278,8 +278,16 @@ namespace Cosmos.Kernel.Core.Runtime
         }
 
         [RuntimeExport("RhFindMethodStartAddress")]
-        internal static IntPtr RhFindMethodStartAddress(IntPtr ip)
+        internal static unsafe IntPtr RhFindMethodStartAddress(IntPtr ip)
         {
+            // In a catch, a finally or a filter, the start of its method rather than of the funclet:
+            // the stack trace metadata names a method by it.
+            if (MethodGcInfoLookup.TryGetMethodLSDA((nuint)ip, out nuint methodStart, out _, out _))
+            {
+                return (nint)methodStart;
+            }
+
+            // Code without an LSDA, the native stubs, has no funclets.
             if (MethodGcInfoLookup.TryGetMethodCFI((nuint)ip, out MethodGcInfoLookup.MethodCFIInfo info))
             {
                 return (nint)info.MethodStart;

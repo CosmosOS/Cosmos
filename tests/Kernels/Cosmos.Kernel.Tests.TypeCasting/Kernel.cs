@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.TestRunner.Framework;
+using StackFrame = System.Diagnostics.StackFrame;
+using StackTrace = System.Diagnostics.StackTrace;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
 
@@ -13,7 +15,7 @@ public class Kernel : Sys.Kernel
     protected override void BeforeRun()
     {
         Log.WriteString("[TypeCasting Tests] Starting test suite\n");
-        TR.Start("TypeCasting Tests", expectedTests: 36);
+        TR.Start("TypeCasting Tests", expectedTests: 37);
 
         // Class hierarchy type checks (RhTypeCast_IsInstanceOfClass)
         TR.Run("IsInstanceOfClass_AnimalIsDog", TestIsInstanceOfClass);
@@ -70,6 +72,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TryCatch_CatchThrows_100Levels", TestCatchThrowsOnEveryLevel);
         TR.Run("TryCatch_Filter_CatchesItsOwn", TestFilterCatchesItsOwn);
         TR.Run("TryCatch_Filter_ThatThrows_IsFalse", TestFilterThatThrowsIsFalse);
+        TR.Run("TryCatch_StackTrace_NamesThrowingCatch", TestStackTraceNamesThrowingCatch);
 
         Log.WriteString("[TypeCasting Tests] All tests completed\n");
         TR.Finish();
@@ -1021,6 +1024,36 @@ public class Kernel : Sys.Kernel
     {
         Throw(new ArgumentException("Escapes the filter"));
         return true;
+    }
+
+    private static void TestStackTraceNamesThrowingCatch()
+    {
+        // A catch is compiled as a function of its own, whose address has no name: the trace must
+        // find its method, and not hold it again for the frame of its body
+        int named = 0;
+        try
+        {
+            try
+            {
+                Throw(new InvalidOperationException("First"));
+            }
+            catch (InvalidOperationException)
+            {
+                Throw(new ArgumentException("From the catch"));
+            }
+        }
+        catch (ArgumentException ex)
+        {
+            foreach (StackFrame frame in new StackTrace(ex).GetFrames())
+            {
+                if (frame.ToString().Contains(nameof(TestStackTraceNamesThrowingCatch), StringComparison.Ordinal))
+                {
+                    named++;
+                }
+            }
+        }
+
+        Assert.Equal(1, named, "The stack trace must name the method whose catch throws, once");
     }
 
     private static bool RunFilter(ref bool flag)
