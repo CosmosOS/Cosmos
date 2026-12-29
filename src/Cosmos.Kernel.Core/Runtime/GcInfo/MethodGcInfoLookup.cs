@@ -26,6 +26,12 @@ internal static unsafe class MethodGcInfoLookup
     public const byte UBF_FUNC_HAS_EHINFO = 0x04;
     public const byte UBF_FUNC_HAS_ASSOCIATED_DATA = 0x10;
 
+    // DWARF exception handling pointer encodings.
+    private const byte DW_EH_PE_udata4 = 0x03;
+    private const byte DW_EH_PE_sdata4 = 0x0B;
+    private const byte DW_EH_PE_pcrel = 0x10;
+    private const byte DW_EH_PE_datarel = 0x30;
+
     /// <summary>Resolved GCInfo location for an instruction pointer.</summary>
     public struct MethodGcInfo
     {
@@ -150,10 +156,7 @@ internal static unsafe class MethodGcInfoLookup
     }
 
     /// <summary>
-    /// Walk <c>.eh_frame</c> and locate the FDE that covers <paramref name="ip"/>. Reports the
-    /// FDE's PC range, LSDA pointer (may be null), CIE pointer, and FDE-instruction range. This is
-    /// the single <c>.eh_frame</c> walker in the kernel; the exception dispatcher's CFI unwinder
-    /// (<c>ExceptionHelper.UnwindOneFrameWithCFI</c>) and the precise GC stack scan both delegate here.
+    /// Finds the FDE containing <paramref name="ip"/>.
     /// </summary>
     internal static bool TryGetMethodCFI(nuint ip, out MethodCFIInfo info)
     {
@@ -161,66 +164,177 @@ internal static unsafe class MethodGcInfoLookup
 
         byte* ehFrameStart = EhFrameNative.GetStart();
         byte* ehFrameEnd = EhFrameNative.GetEnd();
-        if (ehFrameStart == null || ehFrameEnd == null || ehFrameStart >= ehFrameEnd)
+        if (ehFrameStart == null || ehFrameStart >= ehFrameEnd)
         {
             return false;
         }
 
-        byte* p = ehFrameStart;
-        while (p < ehFrameEnd)
+        // If se enabled .eh_frame_hdr generation, then we do a first lookup on the index.
+        if (CosmosFeatures.ExceptionFrameIndexEnabled)
         {
-            uint length = *(uint*)p;
-            if (length == 0 || length == 0xFFFFFFFF)
+            byte* headerEnd;
+            byte* header = EhFrameNative.GetHeader(&headerEnd);
+            // An index miss can also mean an omitted entry or an overlapping range.
+            // Only a decoded FDE covering this IP can finish the lookup early.
+            if (TryFindIndexedRecord(ip, ehFrameStart, ehFrameEnd, header, headerEnd, out byte* candidate) &&
+                TryDecodeFde(candidate, ip, out info))
             {
-                break; // end of section / extended length not supported
-            }
-
-            byte* recordStart = p;
-            byte* recordEnd = p + 4 + length;
-            p += 4;
-
-            uint ciePointer = *(uint*)p;
-            p += 4;
-            if (ciePointer == 0)
-            {
-                p = recordEnd; // a CIE — skip
-                continue;
-            }
-
-            // FDE: PC-begin (sdata4, pc-relative), then PC-range (4 bytes).
-            int pcBeginRel = *(int*)p;
-            nuint pcBegin = (nuint)(p + pcBeginRel);
-            p += 4;
-            uint pcRange = *(uint*)p;
-            p += 4;
-            nuint pcEnd = pcBegin + pcRange;
-
-            if (ip >= pcBegin && ip < pcEnd)
-            {
-                info.MethodStart = pcBegin;
-                info.MethodEnd = pcEnd;
-                // CIE pointer is the offset from the position immediately after the length field
-                // back to the referenced CIE record (per DWARF .eh_frame encoding).
-                info.pCIE = (recordStart + 4) - ciePointer;
-
-                uint augLen = ReadULEB128(ref p);
-                if (augLen > 0)
-                {
-                    int lsdaRel = *(int*)p;
-                    if (lsdaRel != 0)
-                    {
-                        info.pLSDA = p + lsdaRel;
-                    }
-                    p += (int)augLen;
-                }
-
-                info.pFDEInstrs = p;
-                info.pFDEInstrsEnd = recordEnd;
                 return true;
             }
-            p = recordEnd;
         }
+
+        // Fallback to .eh_frame Scan
+        byte* record = ehFrameStart;
+        while (ehFrameEnd - record >= 8)
+        {
+            uint length = *(uint*)record;
+            if (length < 4 || length == uint.MaxValue || length > ehFrameEnd - record - 4)
+            {
+                break;
+            }
+
+            if (IsFde(record, ehFrameStart, length) && TryDecodeFde(record, ip, out info))
+            {
+                return true;
+            }
+            record += 4L + length;
+        }
+
         return false;
+    }
+
+    /// <summary>
+    /// Finds the physical FDE whose start is the last one at or below the IP.
+    /// The caller checks coverage before following any funclet's main-method LSDA.
+    /// </summary>
+    private static bool TryFindIndexedRecord(nuint ip, byte* start, byte* end,
+        byte* header, byte* headerEnd, out byte* record)
+    {
+        record = null;
+
+        // Validate the exception frame header.
+        if (header[0] != 1 ||
+            header[1] != (DW_EH_PE_pcrel | DW_EH_PE_sdata4) ||
+            header[2] != DW_EH_PE_udata4 ||
+            header[3] != (DW_EH_PE_datarel | DW_EH_PE_sdata4))
+        {
+            return false;
+        }
+
+        // Verify that the header references the .eh_frame section.
+        if (header + 4 + *(int*)(header + 4) != start)
+        {
+            return false;
+        }
+
+        byte* table = header + 12;
+        uint count = *(uint*)(header + 8);
+        if (count == 0 || count > (headerEnd - table) / 8)
+        {
+            return false;
+        }
+
+        // Upper bound: the last entry with PC-begin <= ip is the candidate.
+        uint low = 0;
+        uint high = count;
+        while (low < high)
+        {
+            uint mid = low + ((high - low) >> 1);
+            byte* entry = table + 8L * mid;
+            if ((nuint)(header + *(int*)entry) <= ip)
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid;
+            }
+        }
+
+        if (low == 0)
+        {
+            return false;
+        }
+
+        byte* candidate = table + 8L * (low - 1);
+        byte* fde = header + *(int*)(candidate + 4);
+        if (fde < start || fde >= end || end - fde < 8)
+        {
+            return false;
+        }
+
+        uint length = *(uint*)fde;
+        if (length == uint.MaxValue || length > end - fde - 4 || !IsFde(fde, start, length) ||
+            fde + 8 + *(int*)(fde + 8) != header + *(int*)candidate)
+        {
+            return false;
+        }
+
+        record = fde;
+        return true;
+    }
+
+    private static bool IsFde(byte* record, byte* start, uint length)
+    {
+        // CIE offset, initial PC, range and at least one augmentation length byte.
+        uint cieOffset = *(uint*)(record + 4);
+        return length >= 13 && cieOffset > 4 && cieOffset <= record + 4 - start;
+    }
+
+    /// <summary>Decodes a bounded FDE.</summary>
+    private static bool TryDecodeFde(byte* record, nuint ip, out MethodCFIInfo info)
+    {
+        info = default;
+        nuint begin = (nuint)(record + 8 + *(int*)(record + 8));
+        nuint limit = begin + *(uint*)(record + 12);
+        if (ip < begin || ip >= limit)
+        {
+            return false;
+        }
+
+        byte* end = record + 4 + *(uint*)record;
+        byte* p = record + 16;
+        if (!TryReadULEB128(ref p, end, out uint size))
+        {
+            return false;
+        }
+
+        info.MethodStart = begin;
+        info.MethodEnd = limit;
+        info.pCIE = record + 4 - *(uint*)(record + 4);
+        if (size != 0 && *(int*)p != 0)
+        {
+            info.pLSDA = p + *(int*)p;
+        }
+        info.pFDEInstrs = p + size;
+        info.pFDEInstrsEnd = end;
+        return true;
+    }
+
+    /// <summary>
+    /// A boundchecked implementation of <see cref="ReadULEB128"/>
+    /// </summary>
+    /// <returns>
+    /// true if the integer was decoded successfully, false if the encoding is truncated or exceeds 32 bits.
+    /// </returns>
+    private static bool TryReadULEB128(ref byte* p, byte* end, out uint size)
+    {
+        size = 0;
+        for (int shift = 0; ; shift += 7)
+        {
+            if (p >= end || (shift == 28 && *p > 0x0F))
+            {
+                return false;
+            }
+            byte b = *p++;
+            size |= (uint)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0)
+            {
+                break;
+            }
+        }
+
+        return size <= end - p && (size == 0 || size >= sizeof(int));
     }
 
     /// <summary>

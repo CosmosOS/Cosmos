@@ -142,4 +142,12 @@ internal static class CosmosFeatures
     [FeatureSwitchDefinition("Cosmos.Kernel.Core.FinalizerThread.Enabled")]
     public static bool FinalizerThreadEnabled =>
         AppContext.TryGetSwitch("Cosmos.Kernel.Core.FinalizerThread.Enabled", out bool enabled) ? enabled : true;
+
+    /// <summary>
+    /// Enables indexed unwind lookups when the kernel has an <c>.eh_frame_hdr</c> table.
+    /// Set <c>UseExceptionFrameIndex</c> to false to always scan <c>.eh_frame</c>.
+    /// </summary>
+    [FeatureSwitchDefinition("Cosmos.Kernel.Core.ExceptionFrameIndex.Enabled")]
+    public static bool ExceptionFrameIndexEnabled =>
+        AppContext.TryGetSwitch("Cosmos.Kernel.Core.ExceptionFrameIndex.Enabled", out bool enabled) ? enabled : true;
 }

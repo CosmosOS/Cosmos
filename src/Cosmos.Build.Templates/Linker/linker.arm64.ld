@@ -34,21 +34,23 @@ SECTIONS
         __dotnet_eh_table_start = .;
         *(.dotnet_eh_table)
         __dotnet_eh_table_end = .;
+    } :rodata
 
-        /* eh_frame for DWARF CFI - needed to find method boundaries */
-        . = ALIGN(8);
+    /* eh_frame for DWARF CFI - needed to find method boundaries */
+    .eh_frame : ALIGN(8) {
         __eh_frame_start = .;
-        *(.eh_frame .eh_frame.*)
+        KEEP(*(.eh_frame .eh_frame.*))
         __eh_frame_end = .;
+    } :rodata
 
-        /* eh_frame_hdr for fast lookup */
-        . = ALIGN(8);
+    /* eh_frame_hdr for DWARF CFI - for fast lookup of method boundaries */
+    .eh_frame_hdr : ALIGN(8) {
         __eh_frame_hdr_start = .;
         *(.eh_frame_hdr)
         __eh_frame_hdr_end = .;
-
-        __rodata_end = .;
     } :rodata
+
+    __rodata_end = .;
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
