@@ -57,7 +57,7 @@ On x64, `cosmos run` boots your kernel from a CD, and that CD is in the list too
 From this point on, everything under `/mnt` is served by the FAT driver.
 
 > [!NOTE]
-> The root, `/`, is not a volume. It exists with nothing mounted, and enumerating it lists the mount points, but creating a file directly in it fails with `IOException` (read-only file system), since no driver sits there to store the file. Create files under a mount point such as `/mnt`.
+> The root, `/`, is not a volume. It exists with nothing mounted, and enumerating it lists the mount points and `/tmp`, but creating a file directly in it fails with `IOException` (read-only file system), since no driver sits there to store the file. Create files under a mount point such as `/mnt`, or in `/tmp`, which Cosmos keeps in RAM for [temporary files](filesystem-files.md#temporary-files).
 
 ## Try it on a RAM disk
 

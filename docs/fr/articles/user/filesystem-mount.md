@@ -1,5 +1,5 @@
 ---
-source_hash: 3f8f1e9936cd7c61f5ad949e52ff428da627a190
+source_hash: 321ca7ca2cfd3e5d29f49c4e4a8fee4b0fbd1915
 ---
 <a id="mounting-a-filesystem"></a>
 
@@ -64,7 +64,7 @@ Sur x64, `cosmos run` démarre votre noyau depuis un CD, et ce CD figure aussi d
 À partir de là, tout ce qui se trouve sous `/mnt` est servi par le pilote FAT.
 
 > [!NOTE]
-> La racine, `/`, n'est pas un volume. Elle existe même quand rien n'est monté, et l'énumérer liste les points de montage, mais y créer un fichier directement échoue avec `IOException` (système de fichiers en lecture seule), puisqu'aucun pilote ne s'y trouve pour stocker le fichier. Créez les fichiers sous un point de montage comme `/mnt`.
+> La racine, `/`, n'est pas un volume. Elle existe même quand rien n'est monté, et l'énumérer liste les points de montage et `/tmp`, mais y créer un fichier directement échoue avec `IOException` (système de fichiers en lecture seule), puisqu'aucun pilote ne s'y trouve pour stocker le fichier. Créez les fichiers sous un point de montage comme `/mnt`, ou dans `/tmp`, que Cosmos garde en RAM pour les [fichiers temporaires](filesystem-files.md#temporary-files).
 
 <a id="try-it-on-a-ram-disk"></a>
 

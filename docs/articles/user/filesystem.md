@@ -35,7 +35,7 @@ If you find bugs or something abnormal, please [submit an issue](https://github.
 
 Symbolic links cannot be created: `File.CreateSymbolicLink` is refused as "Operation not permitted", which .NET throws as `UnauthorizedAccessException`. The ext2 and ISO 9660 drivers do follow the symbolic links their volumes already hold, but a link's target cannot be read back: `FileSystemInfo.LinkTarget` is null.
 
-Time stamps cannot be set either: `File.SetLastWriteTime` and its siblings are accepted and change nothing. Reading them depends on the volume: the ext2 and ISO 9660 drivers report the ones their volumes hold, while the FAT driver neither stores nor reads them, so every file on a FAT volume reports the Unix epoch, 1970-01-01.
+Time stamps cannot be set either: `File.SetLastWriteTime` and its siblings are accepted and change nothing. Reading them depends on the volume: the ext2 and ISO 9660 drivers report the ones their volumes hold, and a file in `/tmp` the time it was last written, while the FAT driver neither stores nor reads them, so every file on a FAT volume reports the Unix epoch, 1970-01-01.
 
 ## How it works
 

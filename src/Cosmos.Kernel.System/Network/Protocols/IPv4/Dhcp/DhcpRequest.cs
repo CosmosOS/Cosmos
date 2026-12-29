@@ -64,4 +64,60 @@ public class DhcpRequest : DhcpPacket
 
         RawData[297] = 0xff; // End mark
     }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DhcpRequest"/> class as the broadcast answer
+    /// to <paramref name="offer"/>, as RFC 2131, 4.3.2 has a client select one: the offer's
+    /// transaction identifier, the offered address in option 50 and, in option 54, the server
+    /// that made it. A server takes a request that names none for a rebooting client's, and one
+    /// with no lease for that client leaves it unanswered.
+    /// </summary>
+    /// <param name="sourceMac">The MAC address of the sending network device.</param>
+    /// <param name="offer">The DHCPOFFER to take.</param>
+    /// <exception cref="InvalidOperationException">The offer carries no client address.</exception>
+    internal DhcpRequest(MacAddress sourceMac, DhcpPacket offer) : base(sourceMac, (ushort)(offer.Server is null ? 16 : 22)) // 3 (message type) + 6 (requested address) + 6 (server, when the offer named it) + 6 (parameter list) + 1 (end mark) option bytes
+    {
+        Address requestedAddress = offer.Client ?? throw new InvalidOperationException("The DHCP offer carries no client address.");
+        offer.RawData.AsSpan(TransactionIdOffset, TransactionIdLength).CopyTo(RawData.AsSpan(TransactionIdOffset));
+
+        int at = OptionsOffset;
+
+        // Option 53, message type: DHCPREQUEST
+        RawData[at++] = 53;
+        RawData[at++] = 1;
+        RawData[at++] = 3;
+
+        // Option 50, requested IP address
+        at = WriteAddress(at, 50, requestedAddress);
+
+        // Option 54, the server whose offer is taken
+        if (offer.Server is not null)
+        {
+            at = WriteAddress(at, 54, offer.Server);
+        }
+
+        // Option 55, parameter request list: subnet mask, router, domain name, domain name server
+        RawData[at++] = 55;
+        RawData[at++] = 4;
+        RawData[at++] = 1;
+        RawData[at++] = 3;
+        RawData[at++] = 15;
+        RawData[at++] = 6;
+
+        RawData[at] = 0xff; // End mark
+    }
+
+    /// <summary>Writes an option that carries one IPv4 address.</summary>
+    /// <returns>The offset past it.</returns>
+    private int WriteAddress(int at, byte option, Address address)
+    {
+        RawData[at] = option;
+        RawData[at + 1] = 4;
+        for (int i = 0; i < 4; i++)
+        {
+            RawData[at + 2 + i] = address.Parts[i];
+        }
+
+        return at + 6;
+    }
 }
