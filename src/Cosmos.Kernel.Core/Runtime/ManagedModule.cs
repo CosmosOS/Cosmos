@@ -69,7 +69,7 @@ internal static unsafe partial class ManagedModule
         s_pClasslibFunctions[0] = (void*)(delegate*<ExceptionIDs, Exception>)&ExceptionHelper.GetRuntimeException;
         s_pClasslibFunctions[1] = null; // FailFast - not implemented yet
         s_pClasslibFunctions[2] = null; // ThreadEntryPoint - not implemented yet
-        s_pClasslibFunctions[3] = null; // AppendExceptionStackFrame - not implemented yet
+        s_pClasslibFunctions[3] = null; // ExceptionHelper calls AppendExceptionStackFrame directly
         s_pClasslibFunctions[4] = null; // ResolveDispatch - RhpCidResolve calls CoreLib's directly
         s_pClasslibFunctions[5] = (void*)(delegate*<MethodTable*>)&GetSystemArrayEEType; // GetSystemArrayEEType
         s_pClasslibFunctions[6] = null; // OnFirstChance - not implemented yet
