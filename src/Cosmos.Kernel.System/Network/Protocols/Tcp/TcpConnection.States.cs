@@ -204,16 +204,16 @@ internal partial class TcpConnection
     }
 
     /// <summary>
-    /// Answers a segment of a connection this end does not have with a
-    /// reset, made from the segment alone (RFC 9293, section 3.10.7.1): at
-    /// the sequence number it acknowledges or, without the ACK flag, at 0,
-    /// acknowledging all it holds, a SYN and a FIN counted for one each. A
-    /// reset gets none. It goes straight back to the MAC address the segment
-    /// came from, as an ICMPv6 echo reply does: any host can send such a
-    /// segment, and the receive path would hold the stack's lock while it
-    /// waited for ARP or Neighbor Discovery. A reset the device refuses is
-    /// not sent again: the peer's next segment gets another. Under the
-    /// stack's lock.
+    /// Answers a segment of a connection this end does not have, or a wrong
+    /// acknowledgment during a handshake, with a reset, made from the segment
+    /// alone (RFC 9293, sections 3.5.2 and 3.10.7.1): at the sequence number
+    /// it acknowledges or, without the ACK flag, at 0, acknowledging all it
+    /// holds, a SYN and a FIN counted for one each. A reset gets none. It
+    /// goes straight back to the MAC address the segment came from, as an
+    /// ICMPv6 echo reply does: any host can send such a segment, and the
+    /// receive path would hold the stack's lock while it waited for ARP or
+    /// Neighbor Discovery. A reset the device refuses is not sent again: the
+    /// peer's next segment gets another. Under the stack's lock.
     /// </summary>
     private static void SendReset(TcpPacket packet)
     {
@@ -275,7 +275,7 @@ internal partial class TcpConnection
             }
             else
             {
-                SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
+                SendReset(packet);
             }
         }
     }
@@ -305,7 +305,7 @@ internal partial class TcpConnection
 
         if (packet._ack && !acknowledgesSyn)
         {
-            SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
+            SendReset(packet);
             Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
             return;
         }

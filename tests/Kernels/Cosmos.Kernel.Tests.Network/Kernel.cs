@@ -281,6 +281,10 @@ public class Kernel : Sys.Kernel
     private const ushort ReopenedPeerPort = 40139;
     private const ushort LateFinListenPort = 6061;
     private const ushort LateFinPeerPort = 40140;
+    private const ushort WrongAckListenPort = 6062;
+    private const ushort WrongAckPeerPort = 40141;
+    private const ushort WrongAckLocalPort = 6063;
+    private const ushort WrongAckAnsweringPeerPort = 40142;
     private static readonly Address6 s_strayPeer6 = Address6.Parse("fe80::77:9")!;
     private const uint StraySequence = 9000;
     private const uint StrayAcknowledgment = 5000;
@@ -433,7 +437,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 100);
+        TR.Start("Network Tests", expectedTests: 101);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -524,15 +528,16 @@ public class Kernel : Sys.Kernel
 
         // Segments no connection takes: the reset each gets on a port
         // nothing holds, over IPv4 and IPv6, on a connection that ended and
-        // after one left the table, the silence kept for the ones to or from
-        // more than one host, and a new connection between the ends of one
-        // that ended
+        // after one left the table, and for a wrong acknowledgment during a
+        // handshake, the silence kept for the ones to or from more than one
+        // host, and a new connection between the ends of one that ended
         TR.Run("TCP_ClosedPortResets", TestTCPClosedPortResets);
         TR.Run("TCP_ClosedPortResetsIPv6", TestTCPClosedPortResetsIPv6);
         TR.Run("TCP_MisaddressedSegmentsDropped", TestTCPMisaddressedSegmentsDropped);
         TR.Run("TCP_ResetConnectionAnswersReset", TestTCPResetConnectionAnswersReset);
         TR.Run("TCP_ResetConnectionReopens", TestTCPResetConnectionReopens);
         TR.Run("TCP_LateFinGetsReset", TestTCPLateFinGetsReset);
+        TR.Run("TCP_HandshakeWrongAckGetsReset", TestTCPHandshakeWrongAckGetsReset);
 
         // The receive path's copies: a segment's bytes reach the
         // connection's buffer in one copy, a TCP frame is received in a kept
@@ -5948,6 +5953,53 @@ public class Kernel : Sys.Kernel
         {
             TcpConnection.FinWait2TimeoutMs = finWait2Timeout;
             CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPHandshakeWrongAckGetsReset()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, WrongAckListenPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer opening = PeerOf(second, WrongAckListenPort, WrongAckPeerPort);
+        ScriptedTcpPeer answering = PeerOf(second, WrongAckLocalPort, WrongAckAnsweringPeerPort);
+        try
+        {
+            // SYN_RECEIVED: the peer acknowledges a number our SYN|ACK never
+            // had, gets a reset, and the handshake waits for the right one.
+            List<TcpPacket> handshake = opening.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(handshake), "The SYN should get a SYN|ACK, got " + DescribeAnswers(handshake));
+            if (!IsSynAck(handshake))
+            {
+                return;
+            }
+
+            uint next = opening.NextSequence;
+            uint ours = handshake[0].SequenceNumber + 1;
+            CheckReset(opening.SendAt(TcpFlags.ACK, next, ours + 100), "A wrong acknowledgment of our SYN|ACK", ours + 100);
+            Assert.True(opening.Find()?.Status == Status.SYN_RECEIVED, "The handshake should go on after it, status " + StatusName(opening.Find()));
+            opening.SendAt(TcpFlags.ACK, next, ours);
+            Assert.True(opening.Find()?.Status == Status.ESTABLISHED, "The right acknowledgment should establish the connection, status " + StatusName(opening.Find()));
+
+            // SYN_SENT: the same for the SYN|ACK that answers our SYN.
+            OpenToScriptedPeer(WrongAckLocalPort, WrongAckAnsweringPeerPort);
+            ours = OpenedInitialSequence + 1;
+            CheckReset(answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours + 100), "A SYN|ACK with a wrong acknowledgment", ours + 100);
+            Assert.True(answering.Find()?.Status == Status.SYN_SENT, "The connect should go on after it, status " + StatusName(answering.Find()));
+            answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours);
+            Assert.True(answering.Find()?.Status == Status.ESTABLISHED, "The right SYN|ACK should establish the connection, status " + StatusName(answering.Find()));
+        }
+        finally
+        {
+            listener.Close();
+            opening.Remove();
+            answering.Remove();
+            UnregisterSecondAdapter(second);
         }
     }
 
