@@ -33,7 +33,7 @@ A [`SchedulerThread`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Ke
 | `TotalRuntime` | Accumulated CPU time, charged to the current thread by the active policy |
 | `AllocContext` | The thread's [TLAB](gc-concepts/tlab.md) (see [the GC article](garbage-collector.md#alloccontext-tlab)) |
 | `_threadStaticStorage` | The backing store for `[ThreadStatic]` fields, handed to CoreLib by ref |
-| `_exceptionDispatchState` | The exception dispatcher's state for the thread, which throws, unwinds and catches on its own stack: the head of its ExInfo chain, its guard against a throw from inside a dispatch, and the funclets running on it. `ExceptionHelper.State` reads it by ref, and the boot code uses the dispatcher's own before it is a scheduler thread (valentinbreiz/nativeaot-patcher#440) |
+| `_exceptionDispatchState` | The exception dispatcher's state for the thread, which throws, unwinds and catches on its own stack: the head of its ExInfo chain, which holds the throws in flight and the funclet running for each, and its guard against a throw from inside a dispatch. `ExceptionHelper.State` reads it by ref, and the boot code uses the dispatcher's own before it is a scheduler thread (valentinbreiz/nativeaot-patcher#440) |
 | `SchedulerData` | A single `object?` slot the active scheduler attaches its bookkeeping to (inherited from `SchedulerExtensible`) |
 
 Two flags change behavior elsewhere:

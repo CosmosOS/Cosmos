@@ -118,7 +118,7 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             // Use our exception handling infrastructure
-            ExceptionHelper.ThrowExceptionWithContext(ex, throwAddress, throwFp, throwSp, pExInfo);
+            ExceptionHelper.ThrowExceptionWithContext(ex, throwAddress, throwFp, throwSp, (ExInfo*)pExInfo);
         }
 
         [RuntimeExport("RhpAssignRef")]
