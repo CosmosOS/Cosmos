@@ -1069,6 +1069,7 @@ public class Canvas
                 dest[i] = AlphaBlend(color, to, color.A).ToArgb();
             }
         }
+    }
 
     /// <summary>
     /// Draws a triangle.
