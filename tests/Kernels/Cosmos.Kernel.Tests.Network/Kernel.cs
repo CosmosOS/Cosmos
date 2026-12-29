@@ -360,6 +360,15 @@ public class Kernel : Sys.Kernel
     private const ushort CloseReceiveListenPort = 6035;
     private const ushort CloseReceivePeerPort = 40054;
 
+    // The cells on a send and a stream's read another thread's close ends:
+    // their ports, the send cell's peers connecting from consecutive ones,
+    // and what bounds the blocked call when the close does not end it.
+    private const ushort CloseSendListenPort = 6067;
+    private const ushort CloseSendPeerPort = 40147;
+    private const ushort CloseStreamListenPort = 6068;
+    private const ushort CloseStreamPeerPort = 40149;
+    private const int CloseBlockedTimeoutMilliseconds = 2000;
+
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
     // -1 for an exception, and the error of a SocketException it threw;
@@ -451,7 +460,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 106);
+        TR.Start("Network Tests", expectedTests: 108);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -610,11 +619,14 @@ public class Kernel : Sys.Kernel
         // Socket waits that end on the segment they wait for, against a
         // scripted peer: a receive and a Poll on bytes, a close on the
         // acknowledgment of its FIN, a blocked receive that leaves the CPU
-        // to the other threads, and one a close on another thread ends
+        // to the other threads, and a receive, a send and a stream's read
+        // that a close on another thread ends
         TR.Run("TCP_ReceiveWakesOnSegment", TestTCPReceiveWakesOnSegment);
         TR.Run("TCP_CloseWakesOnAck", TestTCPCloseWakesOnAck);
         TR.Run("TCP_BlockedReceiveLendsTheCpu", TestTCPBlockedReceiveLendsTheCpu);
         TR.Run("TCP_CloseWakesBlockedReceive", TestTCPCloseWakesBlockedReceive);
+        TR.Run("TCP_CloseEndsBlockedSend", TestTCPCloseEndsBlockedSend);
+        TR.Run("TCP_CloseEndsBlockedStreamRead", TestTCPCloseEndsBlockedStreamRead);
 
         // The socket plugs' tables, from several threads at once
         TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
@@ -6978,6 +6990,158 @@ public class Kernel : Sys.Kernel
 
             UnregisterSecondAdapter(second);
         }
+    }
+
+    private static void TestTCPCloseEndsBlockedSend()
+    {
+        // On a connection both ends hold open, then on one whose peer closed
+        // its side and still reads.
+        SocketError? open = CloseUnderBlockedSend(CloseSendPeerPort, peerClosed: false);
+        SocketError? peerClosed = CloseUnderBlockedSend(CloseSendPeerPort + 1, peerClosed: true);
+        if (open is null || peerClosed is null)
+        {
+            return;
+        }
+
+        Log.WriteString("[Test] TCP_CloseEndsBlockedSend: error " + (int)open + ", " + (int)peerClosed + " once the peer closed its side\n");
+        Assert.True(open == SocketError.ConnectionAborted && peerClosed == SocketError.ConnectionAborted,
+            "A send a close on another thread ends should throw " + (int)SocketError.ConnectionAborted + " (ConnectionAborted), as .NET's does, got "
+            + (int)open + ", and " + (int)peerClosed + " once the peer closed its side");
+    }
+
+    /// <summary>
+    /// Has another thread send one byte more than the send buffer holds to a
+    /// peer whose window is shut, which blocks it, then closes the socket.
+    /// </summary>
+    /// <returns>The error the send threw, or <see langword="null"/> once the cell failed.</returns>
+    private static SocketError? CloseUnderBlockedSend(ushort peerPort, bool peerClosed)
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, CloseSendListenPort, peerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return null;
+        }
+
+        try
+        {
+            scripted.Peer.Send(peerClosed ? TcpFlags.FIN | TcpFlags.ACK : TcpFlags.ACK, window: 0, settleMilliseconds: 0);
+            TcpConnection connection = scripted.Peer.Connection;
+            Socket socket = scripted.Accepted;
+            socket.SendTimeout = CloseBlockedTimeoutMilliseconds;
+            Volatile.Write(ref s_wakeReturned, 0);
+            Volatile.Write(ref s_wakeError, 0);
+            new Thread(() => SendAndReport(socket, new byte[TcpConnection.SendBufferSize + 1])).Start();
+
+            // The buffer is full while one byte is left to queue: the send
+            // waits for room.
+            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+            while (connection.SendSpace > 0 && Stopwatch.GetTimestamp() < deadline)
+            {
+                Thread.Sleep(1);
+            }
+
+            Thread.Sleep(WakeSettleMilliseconds);
+            Status expected = peerClosed ? Status.CLOSE_WAIT : Status.ESTABLISHED;
+            if (connection.SendSpace > 0 || connection.Status != expected || Volatile.Read(ref s_wakeReturned) != 0)
+            {
+                Assert.Fail("The send should block on a full buffer, " + connection.SendSpace + " bytes free, status " + StatusName(connection)
+                    + ", error " + Volatile.Read(ref s_wakeError));
+                return null;
+            }
+
+            socket.Close(0);
+            if (WaitWakeReturned(Stopwatch.GetTimestamp()) == 0)
+            {
+                Assert.Fail("The send should end on the close, still waiting 2 seconds later");
+                return null;
+            }
+
+            return (SocketError)Volatile.Read(ref s_wakeError);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    /// <summary>
+    /// Sends <paramref name="data"/>, and reports the error the send threw
+    /// in <see cref="s_wakeError"/>, 0 for none, and when it ended in
+    /// <see cref="s_wakeReturned"/>.
+    /// </summary>
+    private static void SendAndReport(Socket socket, byte[] data)
+    {
+        SocketError error = SendError(socket, data);
+        Volatile.Write(ref s_wakeError, (int)error);
+        Volatile.Write(ref s_wakeReturned, Stopwatch.GetTimestamp());
+    }
+
+    private static void TestTCPCloseEndsBlockedStreamRead()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, CloseStreamListenPort, CloseStreamPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // Another thread blocks in the stream's Read, then the stream is
+            // closed, its socket with it: the read should throw, where a 0
+            // would say the peer ended the stream.
+            NetworkStream stream = new(scripted.Accepted, ownsSocket: true);
+            stream.ReadTimeout = CloseBlockedTimeoutMilliseconds;
+            Volatile.Write(ref s_wakeReturned, 0);
+            Volatile.Write(ref s_wakeBytes, 0);
+            Volatile.Write(ref s_wakeError, 0);
+            new Thread(() => ReadStreamAndReport(stream)).Start();
+            Thread.Sleep(WakeSettleMilliseconds);
+            if (Volatile.Read(ref s_wakeReturned) != 0)
+            {
+                Assert.Fail("The read should block while the peer sends nothing, read " + Volatile.Read(ref s_wakeBytes) + ", error " + Volatile.Read(ref s_wakeError));
+                return;
+            }
+
+            stream.Close(0);
+            long returned = WaitWakeReturned(Stopwatch.GetTimestamp());
+            int read = Volatile.Read(ref s_wakeBytes);
+            int error = Volatile.Read(ref s_wakeError);
+            Assert.True(returned != 0 && read == -1 && error == (int)SocketError.ConnectionAborted,
+                "A stream's read a close on another thread ends should throw IOException around " + (int)SocketError.ConnectionAborted
+                + " (ConnectionAborted), as .NET's does, "
+                + (returned == 0 ? "still waiting 2 seconds later" : read < 0 ? "got error " + error : "read " + read));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    /// <summary>
+    /// Reads from <paramref name="stream"/>, and reports what it read in
+    /// <see cref="s_wakeBytes"/>, -1 for an <see cref="IOException"/>, whose
+    /// socket error goes in <see cref="s_wakeError"/>, and when the read
+    /// ended in <see cref="s_wakeReturned"/>.
+    /// </summary>
+    private static void ReadStreamAndReport(NetworkStream stream)
+    {
+        int read;
+        try
+        {
+            read = stream.Read(new byte[16], 0, 16);
+        }
+        catch (IOException e)
+        {
+            Volatile.Write(ref s_wakeError, e.InnerException is SocketException inner ? (int)inner.SocketErrorCode : 0);
+            read = -1;
+        }
+
+        Volatile.Write(ref s_wakeBytes, read);
+        Volatile.Write(ref s_wakeReturned, Stopwatch.GetTimestamp());
     }
 
     /// <summary>Counts in a loop for <paramref name="milliseconds"/>.</summary>
