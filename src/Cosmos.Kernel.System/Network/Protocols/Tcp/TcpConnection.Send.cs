@@ -458,20 +458,6 @@ internal partial class TcpConnection
     private ushort MaximumSegmentSize => LocalEndPoint.Address is Address6 ? MaximumSegmentSizeIPv6 : MaximumSegmentSizeIPv4;
 
     /// <summary>
-    /// Sends a segment without data at the given sequence number, an answer
-    /// such as a reset. Moves nothing on.
-    /// </summary>
-    internal void SendEmptyPacket(TcpFlags flag, uint sequenceNumber)
-    {
-        using (NetworkStackLock.Enter())
-        {
-            TransmitControl(flag, sequenceNumber);
-        }
-
-        NetworkStack.Update();
-    }
-
-    /// <summary>
     /// Queues a segment without data at <paramref name="sequenceNumber"/>; a
     /// SYN carries the maximum segment size option. Moves nothing on, so it
     /// sends a segment again as well as for the first time. Under the stack's

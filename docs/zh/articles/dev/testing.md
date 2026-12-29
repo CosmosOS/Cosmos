@@ -1,5 +1,5 @@
 ---
-source_hash: bc852f106b5d8ee2bc14d4a45fb2eef6cd3605c5
+source_hash: a82fb8899b888fecb2510a10acaea133b731f911
 ---
 <a id="testing"></a>
 
@@ -496,7 +496,7 @@ ALL TESTS PASSED
 | `key-press <qcode>` | 按下并释放一个由 QEMU QKeyCode 名称（`a`、`ret`、`spc`……）指定的键；QEMU 在默认的 100 毫秒按住时间后释放它 |
 | `mouse-move <dx> <dy>` | 以设备单位将指针移动 `dx`、`dy`，作为一个带两个相对事件的 `input-send-event` 发送 |
 | `mouse-button <left or middle or right> <down or up>` | 按下或释放一个指针按键 |
-| `tcp-connect` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，并执行 `TEST_FROM_HOST` 回显交换；Network 套件的 `TCP_ServerAccept` 在 `listener.Start()` 之后立即发送该请求，使 SYN 在监听器已启动时发出（端口 5558 是一个 `hostfwd`，slirp 在主机端立即接受连接，并按照自己的重传节奏交付给客户机，先隔 6 秒，再隔 12 秒：按时钟发起的连接会错过启动较晚的监听器，#3361） |
+| `tcp-connect` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，并执行 `TEST_FROM_HOST` 回显交换；Network 套件的 `TCP_ServerAccept` 在 `listener.Start()` 之后立即发送该请求，使 SYN 在监听器已启动时发出（端口 5558 是一个 `hostfwd`，无论客户机是否在监听，slirp 都会在主机端立即接受连接，而内核会拒绝发往无人监听端口的 SYN：按时钟发起的连接会错过启动较晚的监听器，#3361） |
 | `tcp-halfclose` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，发送 `HALF_CLOSE_REQUEST`，关闭自己的发送方向，并读取应答直到内核关闭连接；Network 套件的 `TCP_ServerHalfClose` 在 `listener.Start()` 之后立即发送该请求，原因与 `tcp-connect` 相同 |
 
 没有任何回复。测试自行等待变化发生，并且必须在 10 秒内看到它：超过这个时间没有协议消息，引擎就会认为内核已卡死。键盘请求不带索引：一个配置方案最多有一个 `usb-kbd` 键盘；PCI 请求按索引指向配置方案中的可热插拔磁盘（`virtio-blk` 磁盘上的 `"hotplug": true`）。每个单元格都带监视器启动 QEMU；运行中无法执行的请求会被报告并丢弃（`[Monitor] usb-kbd-unplug failed: the profile attaches no USB keyboard`），客户机中的测试会因超时而失败。Storage 套件的 `UsbHotPlug_*` 和 `PciHotPlug_*` 测试，以及 Drivers 套件的 `Usb_Keyboard_*`、`Usb_Mouse_*`、`Ps2_*` 和 `Pci_HotPlug_*` 测试就是示例。

@@ -4,8 +4,9 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
 /// <summary>
 /// The connection table: every live connection, the lookup of the one a
-/// segment's four-tuple names, the delivery of a received segment to it, the
-/// removal of a connection, and the dynamic ports.
+/// segment's four-tuple names, the delivery of a received segment to it or
+/// the reset that answers one nothing takes, the removal of a connection, and
+/// the dynamic ports.
 /// </summary>
 internal partial class TcpConnection
 {
@@ -66,22 +67,39 @@ internal partial class TcpConnection
     }
 
     /// <summary>
-    /// Gets a TCP connection object that matches the specified local and remote ports and addresses.
+    /// Gets the connection between the specified local and remote ports and
+    /// addresses, or the port's listener when there is none. One in CLOSED,
+    /// which its socket still holds, comes second to a live one: a peer may
+    /// open a new connection between the same ends before that socket closes.
     /// Called by the receive path, under the stack's lock.
     /// </summary>
     internal static TcpConnection? GetConnection(ushort localPort, ushort remotePort, Address localIp, Address remoteIp)
     {
+        TcpConnection? closed = null;
         for (int i = 0; i < Connections.Count; i++)
         {
             TcpConnection connection = Connections[i];
             if (connection.Equals(localPort, remotePort, localIp, remoteIp))
             {
-                return connection;
+                if (connection.Status != Status.CLOSED)
+                {
+                    return connection;
+                }
+
+                closed ??= connection;
             }
         }
 
         // A listener answers for any remote end, so it is only picked once no
-        // established connection matched.
+        // connection between the two ends matched.
+        return closed ?? GetListener(localPort);
+    }
+
+    /// <summary>
+    /// Gets the connection in LISTEN on a local port. Under the stack's lock.
+    /// </summary>
+    private static TcpConnection? GetListener(ushort localPort)
+    {
         for (int i = 0; i < Connections.Count; i++)
         {
             TcpConnection connection = Connections[i];
@@ -99,10 +117,21 @@ internal partial class TcpConnection
     /// SYN that opens a new connection between the ends of one in TIME_WAIT,
     /// past that one's sequence numbers, ends it and goes to the listener,
     /// and the new connection's sequence numbers start past the old one's
-    /// (RFC 1122, section 4.2.2.13). Under the stack's lock.
+    /// (RFC 1122, section 4.2.2.13). A segment that no connection and no
+    /// listener takes gets a reset (<see cref="SendReset"/>). Under the
+    /// stack's lock.
     /// </summary>
     internal static void Deliver(TcpPacket packet)
     {
+        // The IP handlers also hand over what was sent to a broadcast address
+        // or to a solicited-node group. A segment sent to more than one host,
+        // or from an address that is not one host's, is dropped without an
+        // answer, on a port that listens too (RFC 9293, section 3.9.2.3).
+        if (!NetworkStack.AddressMap.ContainsKey(packet.DestinationIP) || !IsHostAddress(packet.SourceIP))
+        {
+            return;
+        }
+
         TcpConnection? connection = GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
         if (connection is { Status: Status.TIME_WAIT } && packet._syn && !packet._ack
             && !SequenceBefore(packet.SequenceNumber, connection.TCB.RcvNxt))
@@ -122,7 +151,37 @@ internal partial class TcpConnection
             connection = GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
         }
 
-        connection?.ReceiveData(packet);
+        if (connection is { Status: Status.CLOSED })
+        {
+            // The connection ended, and its socket holds it for what it
+            // received before. The peer has none any more: its segment is
+            // the listener's, if the port has one, a SYN that opens a new
+            // connection between the same ends included.
+            connection = GetListener(packet.DestinationPort);
+        }
+
+        if (connection is null)
+        {
+            SendReset(packet);
+            return;
+        }
+
+        connection.ReceiveData(packet);
+    }
+
+    /// <summary>
+    /// Whether an address can be the one of a single host: not the
+    /// unspecified address, a multicast group or the limited broadcast
+    /// address.
+    /// </summary>
+    private static bool IsHostAddress(Address address)
+    {
+        return address switch
+        {
+            Address4 address4 => !address4.IsZero && !address4.IsBroadcastAddress && !address4.IsMulticast,
+            Address6 address6 => !address6.IsZero && !address6.IsMulticast,
+            _ => false,
+        };
     }
 
     /// <summary>

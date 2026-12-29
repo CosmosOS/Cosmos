@@ -1,5 +1,5 @@
 ---
-source_hash: dc2b2e1a16c7fcd6df57224e2ed97cd6c9d43c19
+source_hash: 62571fd3c144e9990f92e8179b5309d4b7df6a35
 ---
 <a id="network"></a>
 
@@ -310,9 +310,9 @@ listener.Stop();
 
 Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`. Le flux d'un client accepté attend et échoue comme celui d'un client ([Client TCP](#tcp-client)), les rôles des deux bouts étant inversés.
 
-Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
+Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. Celui qui se connecte à un port que personne n'écoute est refusé aussitôt. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
 
-Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte.
+Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte. C'est QEMU qui accepte cette connexion : tant que rien n'écoute sur le port de l'invité, le client se connecte, puis voit la connexion se fermer aussitôt.
 
 Pour un shell interactif sur le réseau, le `TelnetServer` du paquet [Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet) donne à chaque client sa propre session de console ([Sessions de console et Telnet](sessions.md)).
 

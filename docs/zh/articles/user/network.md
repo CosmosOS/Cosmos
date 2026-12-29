@@ -1,5 +1,5 @@
 ---
-source_hash: dc2b2e1a16c7fcd6df57224e2ed97cd6c9d43c19
+source_hash: 62571fd3c144e9990f92e8179b5309d4b7df6a35
 ---
 <a id="network"></a>
 
@@ -310,9 +310,9 @@ listener.Stop();
 
 有些客户端在发送请求后会关闭自己的发送方向，然后等待应答。读取完请求后 `Read` 返回 0，而 `Write` 仍然可以发送应答：调用 `Close` 时连接才会结束。已接受的客户端的流在等待和失败方面与客户端的流相同（[TCP 客户端](#tcp-client)），只是两端的角色互换。
 
-一个监听端口可以同时应答多个客户端。每个客户端的握手都会打开一个独立的连接，按客户端到达的顺序等待 `AcceptTcpClient` 将其返回，在此之前保留其客户端发送的数据。`Start(backlog)` 设置端口最多保留多少个连接（包括正在握手的连接），上限为 64（`Start()` 请求的就是上限）。如果客户端到达时端口已保留了这么多连接，它不会得到应答，其协议栈会在一秒或更久之后重试。`Stop` 会重置无人接受的连接，而在另一个线程中阻塞的 `AcceptTcpClient` 会抛出 `SocketException`。
+一个监听端口可以同时应答多个客户端。每个客户端的握手都会打开一个独立的连接，按客户端到达的顺序等待 `AcceptTcpClient` 将其返回，在此之前保留其客户端发送的数据。`Start(backlog)` 设置端口最多保留多少个连接（包括正在握手的连接），上限为 64（`Start()` 请求的就是上限）。如果客户端到达时端口已保留了这么多连接，它不会得到应答，其协议栈会在一秒或更久之后重试。如果客户端连接的端口上没有监听器，连接会立即被拒绝。`Stop` 会重置无人接受的连接，而在另一个线程中阻塞的 `AcceptTcpClient` 会抛出 `SocketException`。
 
-要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。
+要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。这个连接由 QEMU 自己接受，因此当客户机的端口上还没有监听器时，客户端会先连接成功，随后连接立即被关闭。
 
 如果需要通过网络使用交互式 shell，[Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet) 包中的 `TelnetServer` 会为每个客户端提供一个独立的控制台会话（[控制台会话与 Telnet](sessions.md)）。
 

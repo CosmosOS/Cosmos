@@ -267,6 +267,30 @@ public class Kernel : Sys.Kernel
     private const uint WrappingInitialSequence = 0xFFFF_F000;
     private const uint OpenedInitialSequence = 3000;
 
+    // The cells on segments no connection takes: their ports, the peer over
+    // IPv6, the numbers a stray segment carries and how long its answer gets,
+    // and where the peer that connects again starts, past its first
+    // connection.
+    private const ushort ClosedPort = 6057;
+    private const ushort ClosedPortPeerPort = 40136;
+    private const ushort StrayPeerPort = 40137;
+    private const ushort MisaddressedListenPort = 6058;
+    private const ushort ResetConnectionListenPort = 6059;
+    private const ushort ResetConnectionPeerPort = 40138;
+    private const ushort ReopenedListenPort = 6060;
+    private const ushort ReopenedPeerPort = 40139;
+    private const ushort LateFinListenPort = 6061;
+    private const ushort LateFinPeerPort = 40140;
+    private const ushort WrongAckListenPort = 6062;
+    private const ushort WrongAckPeerPort = 40141;
+    private const ushort WrongAckLocalPort = 6063;
+    private const ushort WrongAckAnsweringPeerPort = 40142;
+    private static readonly Address6 s_strayPeer6 = Address6.Parse("fe80::77:9")!;
+    private const uint StraySequence = 9000;
+    private const uint StrayAcknowledgment = 5000;
+    private const uint StraySettleMilliseconds = 50;
+    private const uint ReopenedInitialSequence = 90_000;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -362,10 +386,10 @@ public class Kernel : Sys.Kernel
 
     // The host request TCP_ServerAccept sends once its listener is up: the
     // engine's TcpTestServer then connects to TcpServerPort and runs the echo
-    // exchange. Port 5558 is a QEMU hostfwd, so a connect the engine made on
-    // its own clock was accepted by slirp before the guest listened and
-    // reached it as a SYN on slirp's retransmit schedule, 6 then 12 s apart,
-    // which misses a listener that comes up late (#3361).
+    // exchange. Port 5558 is a QEMU hostfwd, so slirp accepts a connect the
+    // engine makes on its own clock whether or not the guest listens, and
+    // the stack refuses the SYN that reaches a port nobody listens on yet
+    // (#3361).
     private const string TcpConnectRequest = "tcp-connect";
 
     // How long TCP_ServerAccept waits for the engine's connection after the
@@ -413,7 +437,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 94);
+        TR.Start("Network Tests", expectedTests: 101);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -501,6 +525,19 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ResetSendBufferGoesBack", TestTCPResetSendBufferGoesBack);
         TR.Run("TCP_SendBufferHasOneOwner", TestTCPSendBufferHasOneOwner);
         TR.Run("TCP_SendStreamAcrossBorrowedBuffers", TestTCPSendStreamAcrossBorrowedBuffers);
+
+        // Segments no connection takes: the reset each gets on a port
+        // nothing holds, over IPv4 and IPv6, on a connection that ended and
+        // after one left the table, and for a wrong acknowledgment during a
+        // handshake, the silence kept for the ones to or from more than one
+        // host, and a new connection between the ends of one that ended
+        TR.Run("TCP_ClosedPortResets", TestTCPClosedPortResets);
+        TR.Run("TCP_ClosedPortResetsIPv6", TestTCPClosedPortResetsIPv6);
+        TR.Run("TCP_MisaddressedSegmentsDropped", TestTCPMisaddressedSegmentsDropped);
+        TR.Run("TCP_ResetConnectionAnswersReset", TestTCPResetConnectionAnswersReset);
+        TR.Run("TCP_ResetConnectionReopens", TestTCPResetConnectionReopens);
+        TR.Run("TCP_LateFinGetsReset", TestTCPLateFinGetsReset);
+        TR.Run("TCP_HandshakeWrongAckGetsReset", TestTCPHandshakeWrongAckGetsReset);
 
         // The receive path's copies: a segment's bytes reach the
         // connection's buffer in one copy, a TCP frame is received in a kept
@@ -3479,7 +3516,7 @@ public class Kernel : Sys.Kernel
         List<string> parts = [];
         foreach (TcpPacket answer in answers)
         {
-            parts.Add(answer.GetFlags() + " ack " + answer.AckNumber + " len " + answer.TcpDataLength);
+            parts.Add(answer.GetFlags() + " seq " + answer.SequenceNumber + " ack " + answer.AckNumber + " len " + answer.TcpDataLength);
         }
 
         return parts.Count == 0 ? "nothing" : string.Join(", ", parts);
@@ -5610,6 +5647,358 @@ public class Kernel : Sys.Kernel
         finally
         {
             peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // ==================== TCP segments nothing takes ====================
+
+    /// <summary>
+    /// Checks the one answer a stray segment gets: a reset without a payload,
+    /// at 0 and acknowledging <paramref name="acknowledgment"/> when the
+    /// segment had no ACK flag, at the number it acknowledged otherwise
+    /// (RFC 9293, section 3.10.7.1).
+    /// </summary>
+    private static void CheckReset(List<TcpPacket> answers, string segmentName, uint sequence, uint? acknowledgment = null)
+    {
+        TcpFlags flags = acknowledgment is null ? TcpFlags.RST : TcpFlags.RST | TcpFlags.ACK;
+        bool reset = answers.Count == 1 && answers[0].FlagBits == (byte)flags && answers[0].TcpDataLength == 0
+            && answers[0].SequenceNumber == sequence && answers[0].AckNumber == (acknowledgment ?? 0);
+        Assert.True(reset, segmentName + " should get one " + (acknowledgment is null ? "RST" : "RST|ACK") + " seq " + sequence + " ack " + (acknowledgment ?? 0) + ", got " + DescribeAnswers(answers));
+    }
+
+    /// <summary>
+    /// Hands a segment from the scripted peer's MAC address to the stack's
+    /// receive entry point, where the IP handlers decide whether it is for
+    /// this machine: <see cref="ScriptedTcpPeer"/> goes past them, and speaks
+    /// IPv4 only.
+    /// </summary>
+    /// <returns>The TCP segments the second adapter sent in answer, over either version.</returns>
+    private static List<TcpPacket> AnswersToFrame(RecordingNetworkDevice device, TcpPacket segment)
+    {
+        segment.Network.SourceMac = new MacAddress(s_scriptedPeerMac);
+        int mark = device.FramesSent;
+        NetworkStack.HandlePacket(segment.RawData, segment.RawData.Length);
+        TimerManager.Wait(StraySettleMilliseconds);
+
+        List<TcpPacket> answers = [];
+        foreach ((byte[] Frame, long Time) sent in device.FramesSince(mark))
+        {
+            // False for a TCP segment alone.
+            if (!NetworkStack.MayKeepFrame(sent.Frame))
+            {
+                answers.Add(new TcpPacket(sent.Frame));
+            }
+        }
+
+        return answers;
+    }
+
+    private static TcpPacket StraySegment(Address source, Address destination, ushort port, TcpFlags flags, uint acknowledgment = 0)
+    {
+        return new TcpPacket(source, destination, StrayPeerPort, port, StraySequence, acknowledgment, 20, (byte)flags, ScriptedPeerWindow, 0);
+    }
+
+    private static void TestTCPClosedPortResets()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        ScriptedTcpPeer peer = PeerOf(second, ClosedPort, ClosedPortPeerPort);
+        try
+        {
+            // With the ACK flag, the reset is at the acknowledged number: the
+            // late segments of a connection this end no longer has.
+            byte[] data = Encoding.ASCII.GetBytes("DATA");
+            CheckReset(peer.SendAt(TcpFlags.ACK, StraySequence, StrayAcknowledgment), "An acknowledgment", StrayAcknowledgment);
+            CheckReset(peer.SendAt(TcpFlags.PSH | TcpFlags.ACK, StraySequence, StrayAcknowledgment, data), "A segment with data", StrayAcknowledgment);
+            CheckReset(peer.SendAt(TcpFlags.FIN | TcpFlags.ACK, StraySequence, StrayAcknowledgment), "A FIN|ACK", StrayAcknowledgment);
+
+            // Without it, the reset acknowledges what the segment holds: the
+            // bytes, a SYN and a FIN for one each, and not the options.
+            uint syn = peer.NextSequence;
+            CheckReset(peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize), "A SYN", 0, syn + 1);
+            CheckReset(peer.Repeat(), "The same SYN sent again", 0, syn + 1);
+            CheckReset(peer.SendAt(TcpFlags.FIN | TcpFlags.PSH, StraySequence, 0, data), "A FIN with data and no ACK flag", 0, StraySequence + (uint)data.Length + 1);
+
+            // Two ends that answered each other's resets would never stop.
+            List<TcpPacket> reset = peer.SendAt(TcpFlags.RST, StraySequence, 0);
+            List<TcpPacket> resetAck = peer.SendAt(TcpFlags.RST | TcpFlags.ACK, StraySequence, StrayAcknowledgment);
+            Assert.True(reset.Count == 0 && resetAck.Count == 0,
+                "A reset should get no answer, a RST got " + DescribeAnswers(reset) + " and a RST|ACK " + DescribeAnswers(resetAck));
+        }
+        finally
+        {
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPClosedPortResetsIPv6()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            if (linkLocal is null)
+            {
+                Assert.Fail("The second adapter should carry a link-local address");
+                return;
+            }
+
+            // The stack never resolved this peer. The reset goes back to the
+            // MAC address the SYN came from, without a solicitation: its
+            // answer could not come in while the receive path waited for it,
+            // the stack's lock held.
+            int mark = second.FramesSent;
+            List<TcpPacket> answers = AnswersToFrame(second, StraySegment(s_strayPeer6, linkLocal, ClosedPort, TcpFlags.SYN));
+            int frames = second.FramesSent - mark;
+            CheckReset(answers, "A SYN over IPv6", 0, StraySequence + 1);
+            Assert.True(frames == 1 && answers.Count == 1 && answers[0].Network.DestinationMac.Equals(new MacAddress(s_scriptedPeerMac)),
+                "The reset should be the one frame sent, to the MAC address of the segment, got " + frames + " frames");
+
+            CheckReset(AnswersToFrame(second, StraySegment(s_strayPeer6, linkLocal, ClosedPort, TcpFlags.FIN | TcpFlags.ACK, StrayAcknowledgment)),
+                "A FIN|ACK over IPv6", StrayAcknowledgment);
+        }
+        finally
+        {
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPMisaddressedSegmentsDropped()
+    {
+        // A backlog of 1: a single handshake a misaddressed SYN opened would
+        // leave the last SYN of the cell without its SYN|ACK.
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, MisaddressedListenPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Address4 group = new(224, 0, 0, 251);
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            if (linkLocal is null)
+            {
+                Assert.Fail("The second adapter should carry a link-local address");
+                return;
+            }
+
+            // Sent to more than one host, or from an address that is not one
+            // host's (RFC 9293, section 3.9.2.3).
+            (Address Source, Address Destination)[] misaddressed =
+            [
+                (s_scriptedPeer, new Address4(192, 168, 77, 255)),
+                (s_scriptedPeer, Address4.Broadcast),
+                (s_strayPeer6, linkLocal.ToSolicitedNodeMulticast()),
+                (Address4.Broadcast, s_secondAddress),
+                (group, s_secondAddress),
+                (Address4.Zero, s_secondAddress),
+            ];
+            ushort[] ports = [ClosedPort, MisaddressedListenPort];
+            foreach (ushort port in ports)
+            {
+                foreach ((Address Source, Address Destination) ends in misaddressed)
+                {
+                    List<TcpPacket> answers = AnswersToFrame(second, StraySegment(ends.Source, ends.Destination, port, TcpFlags.SYN));
+                    Assert.True(answers.Count == 0, "A SYN from " + ends.Source + " to " + ends.Destination + " on the "
+                        + (port == ClosedPort ? "closed" : "listening") + " port should get no answer, got " + DescribeAnswers(answers));
+                }
+            }
+
+            // The same segment between two hosts is answered on both ports.
+            CheckReset(AnswersToFrame(second, StraySegment(s_scriptedPeer, s_secondAddress, ClosedPort, TcpFlags.SYN)),
+                "A SYN to the adapter's own address", 0, StraySequence + 1);
+            List<TcpPacket> opened = AnswersToFrame(second, StraySegment(s_scriptedPeer, s_secondAddress, MisaddressedListenPort, TcpFlags.SYN));
+            Assert.True(IsSynAck(opened), "The misaddressed SYNs should have opened nothing on the listening port, the next SYN got " + DescribeAnswers(opened));
+        }
+        finally
+        {
+            listener.Close();
+            using (NetworkStackLock.Enter())
+            {
+                ArpCache.Cache?.Remove(s_scriptedPeer);
+                ArpCache.Cache?.Remove(Address4.Broadcast);
+                ArpCache.Cache?.Remove(group);
+            }
+
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestTCPResetConnectionAnswersReset()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ResetConnectionListenPort, ResetConnectionPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The peer resets the connection, whose socket still holds it in
+            // CLOSED, and nothing listens on the port any more.
+            scripted.Listener.Close();
+            uint next = scripted.Peer.NextSequence;
+            uint ours = scripted.Peer.Connection.TCB.SndNxt;
+            List<TcpPacket> reset = scripted.Peer.SendAt(TcpFlags.RST | TcpFlags.ACK, next, ours);
+            Assert.True(reset.Count == 0 && scripted.Peer.Find()?.Status == Status.CLOSED,
+                "The peer's reset should leave the connection in CLOSED without an answer, status " + StatusName(scripted.Peer.Find()) + ", answered " + DescribeAnswers(reset));
+
+            CheckReset(scripted.Peer.SendAt(TcpFlags.PSH | TcpFlags.ACK, next, ours, Encoding.ASCII.GetBytes("DATA")), "Data on a connection in CLOSED", ours);
+            CheckReset(scripted.Peer.SendAt(TcpFlags.SYN, next, 0), "A SYN on a connection in CLOSED, with no listener,", 0, next + 1);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPResetConnectionReopens()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ReopenedListenPort, ReopenedPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Socket? reopened = null;
+        try
+        {
+            // The peer resets the connection and connects again from the same
+            // port before the first socket closes. The port listens, so the
+            // SYN is the listener's: refused, or dropped until that socket
+            // closes, it would shut out a client the port has room for.
+            scripted.Peer.SendAt(TcpFlags.RST | TcpFlags.ACK, scripted.Peer.NextSequence, scripted.Peer.Connection.TCB.SndNxt);
+            ScriptedTcpPeer again = new(second, s_secondAddress, s_scriptedPeer, new MacAddress(s_scriptedPeerMac), ReopenedListenPort, ReopenedPeerPort, ReopenedInitialSequence, listen: false);
+            List<TcpPacket> answers = again.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(answers), "A SYN between the ends of a connection in CLOSED should get the listener's SYN|ACK, got " + DescribeAnswers(answers));
+            if (!IsSynAck(answers))
+            {
+                return;
+            }
+
+            again.Send(TcpFlags.ACK);
+            if (!scripted.Listener.Poll(1_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The new connection should wait for Accept, status " + StatusName(again.Find()));
+                return;
+            }
+
+            // The first socket closes: its connection leaves the table, and
+            // the new one between the same ends stays.
+            reopened = scripted.Listener.Accept();
+            scripted.Accepted.Close(0);
+            again.Send(TcpFlags.PSH | TcpFlags.ACK, Encoding.ASCII.GetBytes("AGAIN"));
+            string read = Encoding.ASCII.GetString(ReadBytes(reopened, 5));
+            Assert.True(read == "AGAIN", "The new connection should carry the peer's bytes once the first socket closed, read '" + read + "', status " + StatusName(again.Find()));
+        }
+        finally
+        {
+            reopened?.Close(0);
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPLateFinGetsReset()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, LateFinListenPort, LateFinPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        int finWait2Timeout = TcpConnection.FinWait2TimeoutMs;
+        try
+        {
+            // The socket closes, the peer acknowledges our FIN and keeps its
+            // side open past the bound of FIN_WAIT2, then closes. Its FIN
+            // finds no connection: unanswered, it would be sent again until
+            // the peer's own timeout.
+            TcpConnection.FinWait2TimeoutMs = ShortFinWait2Milliseconds;
+            scripted.Listener.Close();
+            uint ours = scripted.Peer.Connection.TCB.SndNxt;
+            scripted.Accepted.Close(0);
+            scripted.Peer.Send(TcpFlags.ACK);
+            Assert.True(WaitForRemoval(scripted.Peer), "The connection should leave the table at the end of FIN_WAIT2, status " + StatusName(scripted.Peer.Find()));
+
+            CheckReset(scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK), "A FIN after the connection left the table", ours + 1);
+        }
+        finally
+        {
+            TcpConnection.FinWait2TimeoutMs = finWait2Timeout;
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPHandshakeWrongAckGetsReset()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, WrongAckListenPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer opening = PeerOf(second, WrongAckListenPort, WrongAckPeerPort);
+        ScriptedTcpPeer answering = PeerOf(second, WrongAckLocalPort, WrongAckAnsweringPeerPort);
+        try
+        {
+            // SYN_RECEIVED: the peer acknowledges a number our SYN|ACK never
+            // had, gets a reset, and the handshake waits for the right one.
+            List<TcpPacket> handshake = opening.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(handshake), "The SYN should get a SYN|ACK, got " + DescribeAnswers(handshake));
+            if (!IsSynAck(handshake))
+            {
+                return;
+            }
+
+            uint next = opening.NextSequence;
+            uint ours = handshake[0].SequenceNumber + 1;
+            CheckReset(opening.SendAt(TcpFlags.ACK, next, ours + 100), "A wrong acknowledgment of our SYN|ACK", ours + 100);
+            Assert.True(opening.Find()?.Status == Status.SYN_RECEIVED, "The handshake should go on after it, status " + StatusName(opening.Find()));
+            opening.SendAt(TcpFlags.ACK, next, ours);
+            Assert.True(opening.Find()?.Status == Status.ESTABLISHED, "The right acknowledgment should establish the connection, status " + StatusName(opening.Find()));
+
+            // SYN_SENT: the same for the SYN|ACK that answers our SYN.
+            OpenToScriptedPeer(WrongAckLocalPort, WrongAckAnsweringPeerPort);
+            ours = OpenedInitialSequence + 1;
+            CheckReset(answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours + 100), "A SYN|ACK with a wrong acknowledgment", ours + 100);
+            Assert.True(answering.Find()?.Status == Status.SYN_SENT, "The connect should go on after it, status " + StatusName(answering.Find()));
+            answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours);
+            Assert.True(answering.Find()?.Status == Status.ESTABLISHED, "The right SYN|ACK should establish the connection, status " + StatusName(answering.Find()));
+        }
+        finally
+        {
+            listener.Close();
+            opening.Remove();
+            answering.Remove();
             UnregisterSecondAdapter(second);
         }
     }
