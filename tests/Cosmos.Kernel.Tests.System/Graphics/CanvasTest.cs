@@ -89,7 +89,7 @@ public class CanvasTest
         public void BlendsColorsWithExistingPixels()
         {
             Canvas canvas = new(64, 48);
-            
+
             Color src = canvas.GetPointColor(10, 10);
             Color dest = Color.FromArgb(128, Color.Red);
 
