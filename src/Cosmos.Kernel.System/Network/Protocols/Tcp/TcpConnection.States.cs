@@ -31,7 +31,9 @@ internal partial class TcpConnection
     private const int MaximumTimeWaitConnections = 64;
 
     /// <summary>
-    /// Handles incoming TCP packets according to the current connection status.
+    /// Handles incoming TCP packets according to the current connection
+    /// status, which is not CLOSED: <see cref="Deliver"/> answers for a
+    /// connection that ended.
     /// </summary>
     internal void ReceiveData(TcpPacket packet)
     {
@@ -62,12 +64,6 @@ internal partial class TcpConnection
         else if (Status == Status.SYN_SENT)
         {
             ProcessSynSent(packet);
-        }
-        else if (Status == Status.CLOSED)
-        {
-            // Connection is closed - just ignore all packets
-            // Don't send RST as the connection state may be invalid
-            return;
         }
         else if (Status == Status.TIME_WAIT)
         {
@@ -181,10 +177,9 @@ internal partial class TcpConnection
         {
             // An acknowledgment of nothing this listener sent: a late segment
             // of a connection that ended, a FIN the peer sends again
-            // included. It gets a reset, at the acknowledged sequence number,
-            // so the peer drops its side. The listener keeps listening.
-            new TcpPacket(packet.DestinationIP, packet.SourceIP, packet.DestinationPort, packet.SourcePort,
-                packet.AckNumber, 0, 20, (byte)TcpFlags.RST, 0, 0).Network.Enqueue();
+            // included. It gets a reset, so the peer drops its side. The
+            // listener keeps listening.
+            SendReset(packet);
         }
         else if (packet._syn && !packet._fin)
         {
@@ -199,13 +194,50 @@ internal partial class TcpConnection
             }
 
             // The listener stays in LISTEN: the SYN opens a connection of
-            // its own, which the port holds until a socket accepts it.
-            Address localAddress = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
-            TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, localAddress, packet.SourceIP);
+            // its own, which the port holds until a socket accepts it. Its
+            // local address is the one the SYN was sent to (RFC 9293,
+            // section 3.9.1.1), so the answer leaves by the adapter that has
+            // it, and the peer's next segment finds the connection.
+            TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
             connection._listener = this;
             _children.Add(connection);
             connection.OpenPassive(packet);
         }
+    }
+
+    /// <summary>
+    /// Answers a segment of a connection this end does not have, or a wrong
+    /// acknowledgment during a handshake, with a reset, made from the segment
+    /// alone (RFC 9293, sections 3.5.2 and 3.10.7.1): at the sequence number
+    /// it acknowledges or, without the ACK flag, at 0, acknowledging all it
+    /// holds, a SYN and a FIN counted for one each. A reset gets none. It
+    /// goes straight back to the MAC address the segment came from, as an
+    /// ICMPv6 echo reply does: any host can send such a segment, and the
+    /// receive path would hold the stack's lock while it waited for ARP or
+    /// Neighbor Discovery. A reset the device refuses is not sent again: the
+    /// peer's next segment gets another. Under the stack's lock.
+    /// </summary>
+    private static void SendReset(TcpPacket packet)
+    {
+        if (packet._rst || !NetworkStack.AddressMap.TryGetValue(packet.DestinationIP, out INetworkDevice? device))
+        {
+            return;
+        }
+
+        uint sequenceNumber = packet.AckNumber;
+        uint acknowledgment = 0;
+        TcpFlags flags = TcpFlags.RST;
+        if (!packet._ack)
+        {
+            sequenceNumber = 0;
+            acknowledgment = packet.SequenceNumber + packet.TcpDataLength + (packet._syn ? 1u : 0u) + (packet._fin ? 1u : 0u);
+            flags |= TcpFlags.ACK;
+        }
+
+        TcpPacket reset = new(packet.DestinationIP, packet.SourceIP, packet.DestinationPort, packet.SourcePort,
+            sequenceNumber, acknowledgment, 20, (byte)flags, 0, 0);
+        reset.Network.DestinationMac = packet.Network.SourceMac;
+        device.Send(reset.RawData, reset.RawData.Length);
     }
 
     /// <summary>
@@ -245,7 +277,7 @@ internal partial class TcpConnection
             }
             else
             {
-                SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
+                SendReset(packet);
             }
         }
     }
@@ -275,7 +307,7 @@ internal partial class TcpConnection
 
         if (packet._ack && !acknowledgesSyn)
         {
-            SendEmptyPacket(TcpFlags.RST, packet.AckNumber);
+            SendReset(packet);
             Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
             return;
         }
