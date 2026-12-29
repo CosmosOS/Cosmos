@@ -1,5 +1,5 @@
 ---
-source_hash: 21e00d8b4a3248716c54896174daebbda0d1cb71
+source_hash: 66c8d00161e796c67b8ef65be62d838faf018360
 ---
 <a id="overview"></a>
 
@@ -180,7 +180,7 @@ flowchart TD
 ## Sorties
 
 - Assembly applicatif patché : `$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll`, la sortie principale du projet après application des plugs.
-- Assemblies de référence pour ILC : `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patchés là où des plugs s'appliquent ; sinon copiés sans modification pour la résolution.
+- Assemblies de référence pour ILC : `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patchés là où des plugs s'appliquent ; sinon copiés sans modification pour la résolution. Un assembly qui a un PDB l'a aussi à côté de lui ici : ILC n'écrit aucune information de débogage pour une méthode dont il ne trouve pas les symboles.
 - Clés de cache : `$(IntermediateOutputPath)/cosmos/.patcher-hash`, une ligne par sortie patchée, avec la clé des entrées à partir desquelles elle a été patchée.
 - Les répertoires intermédiaires sont créés à la demande sous `$(IntermediateOutputPath)/cosmos/`.
 
