@@ -194,9 +194,11 @@ internal partial class TcpConnection
             }
 
             // The listener stays in LISTEN: the SYN opens a connection of
-            // its own, which the port holds until a socket accepts it.
-            Address localAddress = IPConfig.FindNetwork(packet.SourceIP) ?? throw new Exception("Address can not be null");
-            TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, localAddress, packet.SourceIP);
+            // its own, which the port holds until a socket accepts it. Its
+            // local address is the one the SYN was sent to (RFC 9293,
+            // section 3.9.1.1), so the answer leaves by the adapter that has
+            // it, and the peer's next segment finds the connection.
+            TcpConnection connection = CreateConnection(LocalEndPoint.Port, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
             connection._listener = this;
             _children.Add(connection);
             connection.OpenPassive(packet);
