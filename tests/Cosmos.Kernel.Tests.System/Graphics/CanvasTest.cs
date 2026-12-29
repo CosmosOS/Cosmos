@@ -104,5 +104,22 @@ public class CanvasTest
             Assert.That(canvas.GetRawPointColor(10, 5), Is.EqualTo(translucentArgb));
             Assert.That(canvas.GetRawPointColor(15, 5), Is.EqualTo(emptyArgb));
         }
+
+        // A new canvas is transparent, and there a raw fill and a blend leave
+        // the same pixel. Over an opaque background they differ.
+        [Test]
+        public void BlendsOverAnOpaqueCanvasAsDrawPointDoes()
+        {
+            Color translucent = Color.FromArgb(128, Color.Red);
+            Canvas canvas = new(64, 48);
+            canvas.Clear(Color.Blue);
+            canvas.DrawPoint(translucent, 0, 0);
+
+            canvas.DrawFilledRectangle(translucent, 10, 5, 5, 5);
+            canvas.DrawFilledRectangle(Color.Transparent, 20, 5, 5, 5);
+
+            Assert.That(canvas.GetRawPointColor(10, 5), Is.EqualTo(canvas.GetRawPointColor(0, 0)));
+            Assert.That(canvas.GetRawPointColor(20, 5), Is.EqualTo(Color.Blue.ToArgb()));
+        }
     }
 }
