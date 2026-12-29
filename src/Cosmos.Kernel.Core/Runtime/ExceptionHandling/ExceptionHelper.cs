@@ -92,7 +92,7 @@ internal static unsafe partial class ExceptionHelper
 
     /// <summary>
     /// Seed an <see cref="UnwindState"/> from a <see cref="REGDISPLAY"/> and an instruction pointer,
-    /// ready for <see cref="UnwindOneFrameWithCFI"/>. All register rules start as <c>SameValue</c>.
+    /// ready for <see cref="UnwindOneFrameWithCFI(ref UnwindState, nuint)"/>. All register rules start as <c>SameValue</c>.
     /// </summary>
     internal static partial void SeedUnwindStateFromRegDisplay(ref UnwindState s, REGDISPLAY* rd, nuint ip);
 
