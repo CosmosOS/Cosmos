@@ -25,4 +25,8 @@
     <ItemGroup>
       <Folder Include="Memory\" />
     </ItemGroup>
+    <ItemGroup>
+        <None Update="Graphics/Fonts/Fixtures/DejaVuSans-Test.ttf" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>

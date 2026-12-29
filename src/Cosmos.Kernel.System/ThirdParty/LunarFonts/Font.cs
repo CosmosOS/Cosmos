@@ -1,4 +1,5 @@
-﻿using System;
+﻿#nullable enable annotations
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -187,7 +188,7 @@ namespace LunarLabs.Fonts
 
         private ushort ReadU16(uint offset)
         {
-            if (offset >= _data.Length)
+            if ((ulong)offset + 2 > (ulong)_data.Length)
                 return 0;
             else
                 return (ushort)((_data[offset] << 8) + _data[offset + 1]);
@@ -195,7 +196,7 @@ namespace LunarLabs.Fonts
 
         private short ReadS16(uint offset)
         {
-            if (offset >= _data.Length)
+            if ((ulong)offset + 2 > (ulong)_data.Length)
                 return 0;
             else
                 return (short)((_data[offset] << 8) + _data[offset + 1]);
@@ -203,7 +204,7 @@ namespace LunarLabs.Fonts
 
         private uint ReadU32(uint offset)
         {
-            if (offset >= _data.Length)
+            if ((ulong)offset + 4 > (ulong)_data.Length)
                 return 0;
             else
                 return (uint)((_data[offset] << 24) + (_data[offset + 1] << 16) + (_data[offset + 2] << 8) + _data[offset + 3]);
@@ -211,7 +212,7 @@ namespace LunarLabs.Fonts
 
         private int ReadS32(uint offset)
         {
-            if (offset >= _data.Length)
+            if ((ulong)offset + 4 > (ulong)_data.Length)
                 return 0;
             else
                 return (int)((_data[offset] << 24) + (_data[offset + 1] << 16) + (_data[offset + 2] << 8) + _data[offset + 3]);
@@ -219,7 +220,7 @@ namespace LunarLabs.Fonts
 
         private bool HasTag(uint offset, string tag)
         {
-            if (offset >= _data.Length)
+            if ((ulong)offset + 4 > (ulong)_data.Length)
                 return false;
             else
             {
@@ -437,99 +438,78 @@ namespace LunarLabs.Fonts
                     return 0;
                 }
 
-                // standard mapping for windows fonts: binary search collection of ranges
+                // Windows Unicode BMP mapping. Find the first segment whose
+                // endCode is at least the requested character.
                 case 4:
                 {
-                    var segcount = ReadU16(_indexMap + 6) >> 1;
-                    var searchRange = ReadU16(_indexMap + 8) >> 1;
-                    var entrySelector = ReadU16(_indexMap + 10);
-                    var rangeShift = ReadU16(_indexMap + 12) >> 1;
-
-                    // do a binary search of the segments
-                    var endCount = _indexMap + 14;
-                    var search = endCount;
-
-                    if (unicodeCodepoint > 0xFFFF)
-                    {
+                    uint segmentCount = (uint)(ReadU16(_indexMap + 6) >> 1);
+                    if (segmentCount == 0)
                         return 0;
+
+                    uint endCodes = _indexMap + 14;
+                    uint startCodes = endCodes + segmentCount * 2 + 2;
+                    uint deltas = startCodes + segmentCount * 2;
+                    uint rangeOffsets = deltas + segmentCount * 2;
+                    uint low = 0;
+                    uint high = segmentCount;
+
+                    while (low < high)
+                    {
+                        uint mid = low + (high - low) / 2;
+                        if (ReadU16(endCodes + mid * 2) < unicodeCodepoint)
+                            low = mid + 1;
+                        else
+                            high = mid;
                     }
 
-                    // they lie from endCount .. endCount + segCount
-                    // but searchRange is the nearest power of two, so...
-                    if (unicodeCodepoint >= ReadU16((uint)(search + rangeShift * 2)))
-                    {
-                        search = (uint)(search + rangeShift * 2);
-                    }
-
-                    // now decrement to bias correctly to find smallest
-                    search -= 2;
-
-                    while (entrySelector != 0)
-                    {
-                        //stbtt_uint16 start, end;
-                        searchRange = searchRange >> 1;
-                        var startValue2 = ReadU16((uint)(search + 2 + segcount * 2 + 2));
-                        var endValue2 = ReadU16(search + 2);
-                        startValue2 = ReadU16((uint)(search + searchRange * 2 + segcount * 2 + 2));
-                        endValue2 = ReadU16((uint)(search + searchRange * 2));
-
-                        if (unicodeCodepoint > endValue2)
-                        {
-                            search = (uint)(search + searchRange * 2);
-                        }
-
-                        entrySelector--;
-                    }
-
-
-                    search += 2;
-
-                    var item = (ushort)((search - endCount) >> 1);
-
-                    //STBTT_assert(unicode_codepoint <= ttUSHORT(data + endCount + 2*item));
-                    var startValue = ReadU16((uint)(_indexMap + 14 + segcount * 2 + 2 + 2 * item));
-                    var endValue = ReadU16((uint)(_indexMap + 14 + 2 + 2 * item));
-                    if (unicodeCodepoint < startValue)
-                    {
-                        //IntToString(unicode_codepoint); //BOO
+                    if (low == segmentCount)
                         return 0;
-                    }
 
-                    var offset = ReadU16((uint)(_indexMap + 14 + segcount * 6 + 2 + 2 * item));
+                    ushort start = ReadU16(startCodes + low * 2);
+                    if (unicodeCodepoint < start)
+                        return 0;
+
+                    short delta = ReadS16(deltas + low * 2);
+                    uint rangeAddress = rangeOffsets + low * 2;
+                    ushort offset = ReadU16(rangeAddress);
                     if (offset == 0)
-                    {
-                        var n = ReadS16((uint)(_indexMap + 14 + segcount * 4 + 2 + 2 * item));
-                        return (ushort)(unicodeCodepoint + n);
-                    }
+                        return unchecked((ushort)(unicodeCodepoint + delta));
 
-                    return ReadU16((uint)(offset + (unicodeCodepoint - startValue) * 2 + _indexMap + 14 + segcount * 6 + 2 + 2 * item));
+                    ushort glyph = ReadU16(rangeAddress + offset + (uint)(unicodeCodepoint - start) * 2);
+                    // A zero glyph is missing, regardless of the segment delta.
+                    return glyph == 0 ? (ushort)0 : unchecked((ushort)(glyph + delta));
                 }
 
+                // Format 12 stores a 32-bit group count at byte 12.
+                // The current public API takes char, so only BMP codepoints
+                // are reachable here even when the font has a full Unicode map.
                 case 12:
                 {
-                    int ngroups = ReadU16(_indexMap + 6);
-                    int low = 0;
-                    int high = ngroups;
+                    uint groupCount = ReadU32(_indexMap + 12);
+                    uint length = ReadU32(_indexMap + 4);
+                    if (length < 16 || groupCount > (length - 16) / 12 ||
+                        _indexMap > (uint)_data.Length || length > (uint)_data.Length - _indexMap)
+                        return 0;
 
-                    // Binary search the right group.
-                    while (low <= high)
+                    uint low = 0;
+                    uint high = groupCount;
+                    while (low < high)
                     {
-                        var mid = low + ((high - low) >> 1); // rounds down, so low <= mid < high
-                        var start_char = ReadU32((uint)(_indexMap + 16 + mid * 12));
-                        var end_char = ReadU32((uint)(_indexMap + 16 + mid * 12 + 4));
-                        if (unicodeCodepoint < start_char)
-                            high = mid - 1;
+                        uint mid = low + (high - low) / 2;
+                        uint address = _indexMap + 16 + mid * 12;
+                        uint startChar = ReadU32(address);
+                        uint endChar = ReadU32(address + 4);
+                        if (unicodeCodepoint < startChar)
+                            high = mid;
+                        else if (unicodeCodepoint > endChar)
+                            low = mid + 1;
                         else
-                            if (unicodeCodepoint > end_char)
-                                low = mid + 1;
-                            else
-                            {
-                                uint start_glyph = ReadU32((uint)(_indexMap + 16 + mid * 12 + 8));
-                                return (ushort)(start_glyph + unicodeCodepoint - start_char);
-                            }
+                        {
+                            uint glyph = ReadU32(address + 8) + unicodeCodepoint - startChar;
+                            return glyph <= ushort.MaxValue ? (ushort)glyph : (ushort)0;
+                        }
                     }
-
-                    return 0; // not found
+                    return 0;
                 }
 
                 // TODO
