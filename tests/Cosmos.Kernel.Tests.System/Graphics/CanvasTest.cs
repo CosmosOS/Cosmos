@@ -90,14 +90,16 @@ public class CanvasTest
         {
             Canvas canvas = new(64, 48);
             
-            Color color = Color.FromArgb(128, Color.Red);
-            int colorArgb = color.ToArgb();
+            Color src = canvas.GetPointColor(10, 10);
+            Color dest = Color.FromArgb(128, Color.Red);
 
-            canvas.DrawFilledRectangle(color, 10, 10, int.MaxValue, int.MaxValue);
+            int blended = Canvas.AlphaBlend(dest, src, dest.A).ToArgb();
 
-            Assert.That(canvas.GetBuffer()!.Count(pixel => pixel == colorArgb), Is.EqualTo(54 * 38));
-            Assert.That(canvas.GetRawPointColor(10, 10), Is.EqualTo(colorArgb));
-            Assert.That(canvas.GetRawPointColor(63, 67), Is.EqualTo(colorArgb));
+            canvas.DrawFilledRectangle(dest, 10, 10, int.MaxValue, int.MaxValue);
+
+            Assert.That(canvas.GetBuffer()!.Count(pixel => pixel == blended), Is.EqualTo(54 * 38));
+            Assert.That(canvas.GetRawPointColor(10, 10), Is.EqualTo(blended));
+            Assert.That(canvas.GetRawPointColor(63, 47), Is.EqualTo(blended));
         }
     }
 }
