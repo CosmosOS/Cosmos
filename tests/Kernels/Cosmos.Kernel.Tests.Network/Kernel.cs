@@ -102,6 +102,24 @@ public class Kernel : Sys.Kernel
     private const ushort RepeatedResetListenPort = 6034;
     private const ushort RepeatedResetPeerPort = 40053;
 
+    // The cells on a socket that closes with bytes still queued: their
+    // ports, named after when the peer's FIN arrives, the window the peer
+    // offers, what the socket sends, three windows' worth, so two thirds
+    // queue when it closes, how long each of the peer's segments gets for
+    // its answers, and how long a shut window gets for its first probe.
+    private const ushort FinWhileQueuedListenPort = 6049;
+    private const ushort FinWhileQueuedPeerPort = 40128;
+    private const ushort FinThenShutWindowListenPort = 6050;
+    private const ushort FinThenShutWindowPeerPort = 40129;
+    private const ushort FinAfterOursListenPort = 6051;
+    private const ushort FinAfterOursPeerPort = 40130;
+    private const ushort FinBeforeCloseListenPort = 6052;
+    private const ushort FinBeforeClosePeerPort = 40131;
+    private const ushort QueuedCloseWindow = 1000;
+    private const int QueuedCloseBytes = 3 * QueuedCloseWindow;
+    private const uint QueuedCloseSettleMilliseconds = 100;
+    private const int WindowProbeWaitMilliseconds = 2000;
+
     // How long the scripted peer's first segment waits for answers in the
     // cells where it crosses one of ours: far less than the retransmission
     // timeout, so ours is not sent again before the peer's next segment.
@@ -377,7 +395,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 86);
+        TR.Start("Network Tests", expectedTests: 90);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -432,14 +450,19 @@ public class Kernel : Sys.Kernel
 
         // TCP reliability against a scripted peer, connected to a socket in
         // all but the last three: retransmission, the peer's window and
-        // segment size, TIME_WAIT, segments the peer sends again, a frame
-        // the driver refuses, and stray segments on a listening port
+        // segment size, TIME_WAIT, a close with bytes still queued, segments
+        // the peer sends again, a frame the driver refuses, and stray
+        // segments on a listening port
         TR.Run("TCP_RetransmitsLostSegment", TestTCPRetransmitsLostSegment);
         TR.Run("TCP_FastRetransmit", TestTCPFastRetransmit);
         TR.Run("TCP_RespectsPeerWindow", TestTCPRespectsPeerWindow);
         TR.Run("TCP_SegmentsAtPeerMss", TestTCPSegmentsAtPeerMss);
         TR.Run("TCP_TimeWaitAcksRepeatedFin", TestTCPTimeWaitAcksRepeatedFin);
         TR.Run("TCP_TimeWaitReopenStartsPastOldSequence", TestTCPTimeWaitReopenStartsPastOldSequence);
+        TR.Run("TCP_CrossedFinSendsQueuedBytes", TestTCPCrossedFinSendsQueuedBytes);
+        TR.Run("TCP_CrossedFinWaitsForShutWindow", TestTCPCrossedFinWaitsForShutWindow);
+        TR.Run("TCP_CloseSendsQueuedBytes", TestTCPCloseSendsQueuedBytes);
+        TR.Run("TCP_LastAckSendsQueuedBytes", TestTCPLastAckSendsQueuedBytes);
         TR.Run("TCP_CrossedFinTakesAck", TestTCPCrossedFinTakesAck);
         TR.Run("TCP_RepeatedDataTakesAck", TestTCPRepeatedDataTakesAck);
         TR.Run("TCP_CloseWaitAcksRepeatedFin", TestTCPCloseWaitAcksRepeatedFin);
@@ -2736,6 +2759,219 @@ public class Kernel : Sys.Kernel
 
             Assert.True(sent.Count == 3 && sent[0].Segment.TcpDataLength == 1000 && sent[1].Segment.TcpDataLength == 1000 && sent[2].Segment.TcpDataLength == 500,
                 "2500 bytes to a peer announcing 1000 should leave as 1000, 1000 and 500, left as " + sizes.ToString().TrimEnd());
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    /// <summary>
+    /// Sends <paramref name="data"/>, more than the peer's window of
+    /// <see cref="QueuedCloseWindow"/> bytes takes, and waits until that
+    /// window's worth left: the rest queues.
+    /// </summary>
+    private static void SendPastWindow(Socket socket, ScriptedTcpPeer peer, int mark, byte[] data)
+    {
+        int taken = socket.Send(data);
+        int left = StreamEnd(WaitForStreamEnd(peer, mark, QueuedCloseWindow, 1000));
+        Assert.True(taken == data.Length && left == QueuedCloseWindow,
+            "The socket should take " + data.Length + " bytes and " + QueuedCloseWindow + " leave, took " + taken + " and " + left + " left");
+    }
+
+    /// <summary>
+    /// Checks that the second adapter sent <paramref name="data"/> whole from
+    /// frame <paramref name="mark"/> on, then a FIN after its last byte.
+    /// </summary>
+    private static void AssertStreamThenFin(ScriptedTcpPeer peer, int mark, byte[] data)
+    {
+        List<(TcpPacket Segment, long Time)> segments = DataSegmentsSince(peer, mark);
+        uint start = segments.Count > 0 ? segments[0].Segment.SequenceNumber : 0;
+        byte[] received = new byte[data.Length];
+        int filled = 0;
+        foreach ((TcpPacket Segment, long Time) sent in segments)
+        {
+            int offset = (int)(sent.Segment.SequenceNumber - start);
+            ReadOnlySpan<byte> payload = sent.Segment.TcpData;
+            if (offset >= 0 && offset <= filled && offset + payload.Length <= received.Length)
+            {
+                payload.CopyTo(received.AsSpan(offset));
+                filled = Math.Max(filled, offset + payload.Length);
+            }
+        }
+
+        bool finSent = false;
+        foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+        {
+            finSent |= sent.Segment._fin && sent.Segment.SequenceNumber == start + (uint)data.Length;
+        }
+
+        Assert.True(filled == data.Length && received.AsSpan().SequenceEqual(data),
+            "The peer should get the " + data.Length + " bytes the socket sent before it closed, in order; got " + filled);
+        Assert.True(finSent, "Our FIN should follow the last byte the socket sent");
+    }
+
+    private static void TestTCPCrossedFinSendsQueuedBytes()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FinWhileQueuedListenPort, FinWhileQueuedPeerPort, QueuedCloseWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = ReceivePattern(QueuedCloseBytes, 15);
+            int mark = scripted.Peer.Mark;
+            SendPastWindow(scripted.Accepted, scripted.Peer, mark, data);
+            scripted.Accepted.Close(0);
+
+            // The peer ends its own stream and still reads ours: its FIN
+            // arrives while two thirds of the bytes queue, and lets one of
+            // them out.
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            TcpConnection? connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.CLOSING, "The peer's FIN should cross ours, still queued, and leave the connection in CLOSING, status " + StatusName(connection));
+
+            // Its next acknowledgment lets the last third out, our FIN
+            // behind it, and the one after covers that FIN.
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            connection = scripted.Peer.Find();
+            AssertStreamThenFin(scripted.Peer, mark, data);
+            Assert.True(connection?.Status == Status.TIME_WAIT, "The acknowledgment of our FIN should move the connection to TIME_WAIT, status " + StatusName(connection));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPCrossedFinWaitsForShutWindow()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FinThenShutWindowListenPort, FinThenShutWindowPeerPort, QueuedCloseWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = ReceivePattern(QueuedCloseBytes, 16);
+            int mark = scripted.Peer.Mark;
+            SendPastWindow(scripted.Accepted, scripted.Peer, mark, data);
+            scripted.Accepted.Close(0);
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+
+            // The peer acknowledges all it got and shuts its window: nothing
+            // is in flight, and the last third still waits with our FIN.
+            uint probeSequence = scripted.Peer.Connection.TCB.SndNxt - 1;
+            int shut = scripted.Peer.Mark;
+            scripted.Peer.Send(TcpFlags.ACK, window: 0, settleMilliseconds: 0);
+            TcpConnection? connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.CLOSING, "An acknowledgment that shuts the window on queued bytes should leave the connection in CLOSING, status " + StatusName(connection));
+
+            // The timer probes the window, at the last acknowledged byte.
+            bool probed = false;
+            long deadline = Stopwatch.GetTimestamp() + (WindowProbeWaitMilliseconds * Stopwatch.Frequency / 1000);
+            while (!probed && Stopwatch.GetTimestamp() < deadline)
+            {
+                TimerManager.Wait(50);
+                foreach ((TcpPacket Segment, long Time) sent in scripted.Peer.SegmentsSince(shut))
+                {
+                    probed |= sent.Segment.TcpDataLength == 0 && sent.Segment.SequenceNumber == probeSequence;
+                }
+            }
+
+            Assert.True(probed, "The shut window should be probed within " + WindowProbeWaitMilliseconds + " ms in CLOSING");
+
+            // The peer's answer opens it: the last third leaves, our FIN
+            // behind it, and the next acknowledgment covers that FIN.
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            connection = scripted.Peer.Find();
+            AssertStreamThenFin(scripted.Peer, mark, data);
+            Assert.True(connection?.Status == Status.TIME_WAIT, "The acknowledgment of our FIN should move the connection to TIME_WAIT, status " + StatusName(connection));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPCloseSendsQueuedBytes()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FinAfterOursListenPort, FinAfterOursPeerPort, QueuedCloseWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = ReceivePattern(QueuedCloseBytes, 17);
+            int mark = scripted.Peer.Mark;
+            SendPastWindow(scripted.Accepted, scripted.Peer, mark, data);
+            scripted.Accepted.Close(0);
+
+            // The peer reads to the end before it closes: two
+            // acknowledgments let the bytes and our FIN out, a third covers
+            // that FIN.
+            for (int i = 0; i < 3; i++)
+            {
+                scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            }
+
+            TcpConnection? connection = scripted.Peer.Find();
+            AssertStreamThenFin(scripted.Peer, mark, data);
+            Assert.True(connection?.Status == Status.FIN_WAIT2, "The acknowledgment of our FIN should move the connection to FIN_WAIT2, status " + StatusName(connection));
+
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.TIME_WAIT, "The peer's FIN should then move the connection to TIME_WAIT, status " + StatusName(connection));
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestTCPLastAckSendsQueuedBytes()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, FinBeforeCloseListenPort, FinBeforeClosePeerPort, QueuedCloseWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            byte[] data = ReceivePattern(QueuedCloseBytes, 18);
+            int mark = scripted.Peer.Mark;
+            SendPastWindow(scripted.Accepted, scripted.Peer, mark, data);
+
+            // The peer ends its stream first, which lets a second third out,
+            // and the socket closes with the last one queued.
+            scripted.Peer.Send(TcpFlags.FIN | TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            scripted.Accepted.Close(0);
+            TcpConnection? connection = scripted.Peer.Find();
+            Assert.True(connection?.Status == Status.LAST_ACK, "Closing the socket after the peer's FIN should leave the connection in LAST_ACK, status " + StatusName(connection));
+
+            // One acknowledgment lets the last third and our FIN out, the
+            // next covers that FIN: the connection ends and leaves the table.
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            scripted.Peer.Send(TcpFlags.ACK, window: QueuedCloseWindow, settleMilliseconds: QueuedCloseSettleMilliseconds);
+            connection = scripted.Peer.Find();
+            AssertStreamThenFin(scripted.Peer, mark, data);
+            Assert.True(connection is null, "The acknowledgment of our FIN should end the connection, status " + StatusName(connection));
         }
         finally
         {

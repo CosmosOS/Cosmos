@@ -502,9 +502,11 @@ internal partial class TcpConnection
     }
 
     /// <summary>
-    /// Process CLOSING Status: both FINs crossed, and the acknowledgment of
-    /// ours moves on to TIME_WAIT, from the peer's FIN sent again as well
-    /// (<see cref="IsRepeat"/>).
+    /// Process CLOSING Status: the peer's FIN came before the acknowledgment
+    /// of ours, which moves on to TIME_WAIT, from the peer's FIN sent again
+    /// as well (<see cref="IsRepeat"/>). Our FIN may not have left yet,
+    /// behind bytes still queued: an acknowledgment of those bytes lets more
+    /// of them out and ends nothing.
     /// </summary>
     public void ProcessClosing(TcpPacket packet)
     {
@@ -516,7 +518,7 @@ internal partial class TcpConnection
         {
             AcknowledgeSent(packet);
             AcknowledgeRepeat(packet);
-            if (TCB.SndUna == TCB.SndNxt)
+            if (_finSent && TCB.SndUna == TCB.SndNxt)
             {
                 EnterTimeWait();
             }
