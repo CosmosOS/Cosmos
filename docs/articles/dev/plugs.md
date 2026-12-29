@@ -20,7 +20,7 @@ Names the target type, either as `typeof(...)` when the type is publicly reachab
 
 ### `[PlugMember]`
 
-Replaces the target member that matches the plug member's name and signature. A string argument overrides the name matching, which is how constructors and property accessors are addressed: `[PlugMember(".ctor")]`, `[PlugMember("get_Address")]`. Signatures must match the target member exactly, with one addition for instance members described below; a mismatch means the patcher cannot wire the member up. See [PlugMemberAttribute.cs](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.API/Attributes/PlugMemberAttribute.cs).
+Replaces the target member that matches the plug member's name and signature. A string argument overrides the name matching, which is how constructors and property accessors are addressed: `[PlugMember(".ctor")]`, `[PlugMember("get_Client")]`. Signatures must match the target member exactly, with one addition for instance members described below; a mismatch means the patcher cannot wire the member up. See [PlugMemberAttribute.cs](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.API/Attributes/PlugMemberAttribute.cs).
 
 ### `[PlatformSpecific]`
 
@@ -33,32 +33,31 @@ Filters a plug class or member to specific architectures at patch time: `[Platfo
 Plug classes are static, so an instance member is plugged by a static method whose first parameter is the target instance, conventionally named `aThis`. The patcher rewires `this` references onto that parameter:
 
 ```csharp
-using System.Net;
+using System.Net.Sockets;
 using Cosmos.Build.API.Attributes;
 
-namespace Cosmos.Kernel.Plugs.System.Net;
+namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
 
-[Plug(typeof(IPEndPoint))]
-public static class IPEndPointPlug
+[Plug(typeof(TcpClient))]
+public static class TcpClientPlug
 {
     [PlugMember(".ctor")]
-    public static void Ctor(IPEndPoint aThis, IPAddress address, int port)
+    public static void Ctor(TcpClient aThis, string hostname, int port)
     {
         // runs in place of the target constructor
     }
 
-    [PlugMember("get_Address")]
-    public static IPAddress? get_Address(IPEndPoint aThis)
+    [PlugMember("get_Client")]
+    public static Socket? get_Client(TcpClient aThis)
     {
         // runs in place of the property getter
         return null;
     }
 
     [PlugMember]
-    public static long Seek(IPEndPoint aThis, long offset)
+    public static void Connect(TcpClient aThis, string hostname, int port)
     {
         // instance method: name and remaining signature match the target
-        return 0;
     }
 
     [PlugMember]
@@ -76,7 +75,7 @@ public static class IPEndPointPlug
 
 Gen2's `[Expose]` (inject new private members into the target type) and `[FieldAccess]` (bind a plug-method parameter to a private field of the target) are not implemented in the gen3 patcher; porting them is tracked in [#458](https://github.com/valentinbreiz/nativeaot-patcher/issues/458). Until then a plug has two options:
 
-- **Side storage.** Keep per-instance state in the plug class itself, keyed by the instance ([IPEndPointPlug.cs](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Plugs/System/Net/IPEndPointPlug.cs) does this with dictionaries). This replaces the target's state entirely rather than reading it, so every member that touches the state must be plugged.
+- **Side storage.** Keep per-instance state in the plug class itself, keyed by the instance ([TcpClientPlug.cs](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Plugs/System/Net/Sockets/TcpClientPlug.cs) does this with a `PlugTable` per value). This replaces the target's state entirely rather than reading it, so every member that touches the state must be plugged: one left out reads the fields .NET declares, which the plugged constructors never set. Before plugging a type, check that it does not already work without a plug, as `IPAddress` and `IPEndPoint` do.
 - **`[UnsafeAccessor]` / `[UnsafeAccessorType]`.** The runtime's accessor mechanism reaches private and internal members directly. It is the unsupported escape hatch of the [public API policy](public-api.md); see [Accessing internals](accessing-internals.md) for what it can and cannot do (notably: it cannot byref-return a field whose type is itself inaccessible).
 
 ---
