@@ -62,13 +62,4 @@ internal static unsafe partial class ExceptionHelper
     {
         regDisplay->FP = framePointer;
     }
-
-    private static partial void PinPass2RegDisplay(REGDISPLAY* regDisplay, nuint framePointer)
-    {
-        // NOTE: SP is set to the frame pointer here, not the CFA — RhpCallCatchFunclet's resume
-        // tail assumes SP == FP in the handler frame. x64 uses the CFA instead (PR #351); aligning
-        // ARM64 is a known follow-up (catch handlers in methods with a non-trivial frame).
-        regDisplay->FP = framePointer;
-        regDisplay->SP = framePointer;
-    }
 }

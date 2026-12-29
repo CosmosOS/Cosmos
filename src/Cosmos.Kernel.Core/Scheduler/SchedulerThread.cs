@@ -131,8 +131,8 @@ public sealed unsafe class SchedulerThread : SchedulerExtensible
     private object[][]? _threadStaticStorage;
 
     /// <summary>
-    /// The exception dispatcher's state for this thread: the chain of its in-flight throws, its
-    /// dispatch guard and the funclets running on it, handed out by reference through
+    /// The exception dispatcher's state for this thread: the chain of its in-flight throws and its
+    /// dispatch guard, handed out by reference through
     /// <see cref="GetExceptionDispatchState"/>. The boot code, before it is a scheduler thread,
     /// uses the dispatcher's own.
     /// </summary>

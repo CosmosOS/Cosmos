@@ -21,6 +21,12 @@
         { "choice": "net10.0", "description": ".NET 10" }
       ]
     },
+    "Blank": {
+      "type": "parameter",
+      "description": "Create the kernel with empty methods instead of the sample shell.",
+      "datatype": "bool",
+      "defaultValue": "false"
+    },
     "SdkVersion": {
       "type": "bind",
       "binding": "host:dotnet-cli-version"

@@ -192,7 +192,9 @@ internal partial class TcpConnection
     /// </summary>
     private void Output()
     {
-        if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT or Status.FIN_WAIT1 or Status.LAST_ACK) || _finSent)
+        // CLOSING as well: the peer's FIN may arrive after a close and before
+        // the last queued bytes left, and it still reads them.
+        if (Status is not (Status.ESTABLISHED or Status.CLOSE_WAIT or Status.FIN_WAIT1 or Status.CLOSING or Status.LAST_ACK) || _finSent)
         {
             return;
         }
@@ -241,7 +243,8 @@ internal partial class TcpConnection
     /// restart the timer; the window is taken unless an earlier segment set
     /// it from newer numbers; the third duplicate acknowledgment sends the
     /// oldest segment again without waiting for the timeout (RFC 5681,
-    /// section 3.2). Then sends what the window has room for. Under the
+    /// section 3.2), and with nothing in flight any acknowledgment answers
+    /// the window probes. Then sends what the window has room for. Under the
     /// stack's lock.
     /// </summary>
     private void AcknowledgeSent(TcpPacket packet)
@@ -285,7 +288,13 @@ internal partial class TcpConnection
 
             RestartTimer();
         }
-        else if (packet.TcpDataLength == 0 && !packet._syn && !packet._fin && !windowChanged && TCB.SndNxt != TCB.SndUna)
+        else if (TCB.SndNxt == TCB.SndUna)
+        {
+            // Nothing in flight: the peer answers a window probe, or sends
+            // on its own. It is there, so the probes count from zero again.
+            _retransmissions = 0;
+        }
+        else if (packet.TcpDataLength == 0 && !packet._syn && !packet._fin && !windowChanged)
         {
             _duplicateAcknowledgments++;
             if (_duplicateAcknowledgments == DuplicateAcknowledgmentThreshold)

@@ -952,7 +952,8 @@ public static class SocketPlug
             // Unless CLOSED already, detached: when the peer has not
             // acknowledged our FIN yet, or holds its half open, the
             // connection finishes in the background, its FIN sent again
-            // until acknowledged, and TcpConnection reaps it on CLOSED.
+            // until acknowledged and the peer's awaited for a minute, and
+            // TcpConnection reaps it on CLOSED.
             RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
@@ -993,7 +994,7 @@ public static class SocketPlug
             }
             else
             {
-                sm.Detached = true;
+                sm.Detach();
             }
 
             return closed;

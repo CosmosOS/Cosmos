@@ -6,6 +6,17 @@ Imports Sys = Cosmos.Kernel.System
 Public Class Kernel
     Inherits Sys.Kernel
 
+#If (Blank)
+    Protected Overrides Sub OnBoot()
+        MyBase.OnBoot()
+    End Sub
+
+    Protected Overrides Sub BeforeRun()
+    End Sub
+
+    Protected Overrides Sub Run()
+    End Sub
+#Else
     Protected Overrides Sub BeforeRun()
         Console.WriteLine("Cosmos booted successfully!")
         Console.WriteLine("Type a command to get it executed.")
@@ -37,4 +48,5 @@ Public Class Kernel
                 Console.WriteLine($"""{input}"" is not a command")
         End Select
     End Sub
+#End If
 End Class
