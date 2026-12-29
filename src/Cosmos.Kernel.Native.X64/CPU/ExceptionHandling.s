@@ -21,6 +21,7 @@
 .equ OFFSETOF__ExInfo__m_kind,        0x18
 .equ OFFSETOF__ExInfo__m_passNumber,  0x19
 .equ OFFSETOF__ExInfo__m_idxCurClause, 0x1c
+// From 0x20 on the fields are the managed dispatcher's (ExInfo, in ExceptionTypes.cs)
 
 // REGDISPLAY offsets
 .equ OFFSETOF__REGDISPLAY__SP,        0x78

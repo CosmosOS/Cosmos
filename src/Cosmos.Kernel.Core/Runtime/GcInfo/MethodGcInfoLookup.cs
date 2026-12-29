@@ -7,7 +7,7 @@
 // (dotnet/runtime/src/coreclr/nativeaot/Runtime/unix/UnixNativeCodeManager.cpp). See issue #346.
 //
 // This is the single .eh_frame / LSDA-header parser in the kernel:
-// - ExceptionHelper.TryGetMethodLSDA delegates here (handler lookup).
+// - The exception dispatcher uses TryGetMethodLSDA (handler lookup).
 // - ExceptionHelper.UnwindOneFrameWithCFI delegates here (CFI unwinding — needs the CIE + FDE
 //   instruction range, returned via TryGetMethodCFI).
 // - The precise GC stack scan uses TryGetMethodGcInfo.
@@ -72,25 +72,9 @@ internal static unsafe class MethodGcInfoLookup
             return false;
         }
 
-        byte* p = cfi.pLSDA;
-        byte unwindBlockFlags = *p++;
-
-        byte* pMainLsda;
-        nuint methodStartAddress;
-        if ((unwindBlockFlags & UBF_FUNC_KIND_MASK) != UBF_FUNC_KIND_ROOT)
-        {
-            // Funclet: refers to the main function's blob, with its own start-delta.
-            pMainLsda = p + *(int*)p;
-            p += sizeof(int);
-            methodStartAddress = cfi.MethodStart - (nuint)(nint)(*(int*)p);
-            info.IsFunclet = true;
-            info.IsFilter = (unwindBlockFlags & UBF_FUNC_KIND_MASK) == UBF_FUNC_KIND_FILTER;
-        }
-        else
-        {
-            pMainLsda = cfi.pLSDA;
-            methodStartAddress = cfi.MethodStart;
-        }
+        byte* pMainLsda = GetMainLSDA(cfi, out nuint methodStartAddress, out byte funcKind);
+        info.IsFunclet = funcKind != UBF_FUNC_KIND_ROOT;
+        info.IsFilter = funcKind == UBF_FUNC_KIND_FILTER;
 
         // GetCodeOffset: skip optional associated-data / EH-info pointers at the main LSDA, then the GCInfo blob follows.
         byte* mp = pMainLsda;
@@ -112,20 +96,43 @@ internal static unsafe class MethodGcInfoLookup
     }
 
     /// <summary>
-    /// Resolve <paramref name="ip"/> to its method's FDE PC-begin and LSDA pointer. Mirrors the
-    /// behaviour the exception handler relies on (<c>ExceptionHelper.TryGetMethodLSDA</c> delegates here).
+    /// Resolve <paramref name="ip"/> to its method's start and LSDA. Inside a funclet these are
+    /// still the method's, the only LSDA with the EH clauses, whose offsets count from that start:
+    /// those of a <c>try</c> written in a <c>catch</c> or a <c>finally</c> are there too.
     /// </summary>
-    public static bool TryGetMethodLSDA(nuint ip, out nuint methodStart, out byte* pLSDA)
+    public static bool TryGetMethodLSDA(nuint ip, out nuint methodStart, out byte* pLSDA, out bool isFunclet)
     {
         methodStart = 0;
         pLSDA = null;
+        isFunclet = false;
         if (!TryGetMethodCFI(ip, out MethodCFIInfo cfi) || cfi.pLSDA == null)
         {
             return false;
         }
-        methodStart = cfi.MethodStart;
-        pLSDA = cfi.pLSDA;
+        pLSDA = GetMainLSDA(cfi, out methodStart, out byte funcKind);
+        isFunclet = funcKind != UBF_FUNC_KIND_ROOT;
         return true;
+    }
+
+    /// <summary>
+    /// The LSDA of the main method body that <paramref name="cfi"/> belongs to: its own, or for a
+    /// funclet the one it refers to, with the main body's start.
+    /// </summary>
+    private static byte* GetMainLSDA(in MethodCFIInfo cfi, out nuint mainStart, out byte funcKind)
+    {
+        byte* p = cfi.pLSDA;
+        funcKind = (byte)(*p++ & UBF_FUNC_KIND_MASK);
+        if (funcKind == UBF_FUNC_KIND_ROOT)
+        {
+            mainStart = cfi.MethodStart;
+            return cfi.pLSDA;
+        }
+
+        // Funclet: refers to the main function's blob, with its own start-delta.
+        byte* pMainLsda = p + *(int*)p;
+        p += sizeof(int);
+        mainStart = cfi.MethodStart - (nuint)(nint)(*(int*)p);
+        return pMainLsda;
     }
 
     /// <summary>

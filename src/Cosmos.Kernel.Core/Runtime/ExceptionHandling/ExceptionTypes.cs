@@ -42,6 +42,51 @@ internal unsafe struct EHClause
 }
 
 /// <summary>
+/// The record of one throw, in flight until the catch that takes it is over. <c>RhpThrowEx</c>
+/// builds it on the stack of the thread that throws and links it in front of the thread's chain
+/// (<see cref="ExceptionDispatchState.ExInfoHead"/>); <c>RhpCallCatchFunclet</c> unlinks those of the
+/// frames it unwinds, once the funclet has returned.
+/// </summary>
+/// <remarks>The offsets are those of <c>CPU/ExceptionHandling.s</c> in both native packages.</remarks>
+[StructLayout(LayoutKind.Explicit, Size = 0x190)]
+internal unsafe struct ExInfo
+{
+    /// <summary>The throw before this one on the thread, further up the stack.</summary>
+    [FieldOffset(0x00)] public ExInfo* Previous;
+
+    /// <summary>The registers at the throw site.</summary>
+    [FieldOffset(0x08)] public PAL_LIMITED_CONTEXT* ThrowContext;
+
+    /// <summary>
+    /// The clause whose funclet runs for this throw, a catch or a finally, as an index in its
+    /// method's clause table; negative when none does, which <c>RhpThrowEx</c> starts it at.
+    /// </summary>
+    [FieldOffset(0x1c)] public int FuncletClauseIndex;
+
+    /// <summary>
+    /// The stack pointer of the frame that funclet runs for. Only the dispatcher uses this slot, and
+    /// it holds nothing while <see cref="FuncletClauseIndex"/> is negative.
+    /// </summary>
+    [FieldOffset(0x20)] public nuint FuncletFrameSP;
+
+    /// <summary>
+    /// Records the funclet about to run, so an exception thrown while it does is dispatched past the
+    /// frames and clauses this throw went past.
+    /// </summary>
+    public void EnterFunclet(nuint frameSP, int clauseIndex)
+    {
+        FuncletFrameSP = frameSP;
+        FuncletClauseIndex = clauseIndex;
+    }
+
+    /// <summary>Drops the record of a finally funclet that returned to the dispatcher.</summary>
+    public void LeaveFunclet()
+    {
+        FuncletClauseIndex = -1;
+    }
+}
+
+/// <summary>
 /// Stack frame information for the frame-pointer chain walker.
 /// </summary>
 internal unsafe struct StackFrame

@@ -19,6 +19,7 @@
 .equ OFFSETOF__ExInfo__m_kind,        0x18
 .equ OFFSETOF__ExInfo__m_passNumber,  0x19
 .equ OFFSETOF__ExInfo__m_idxCurClause, 0x1c
+// From 0x20 on the fields are the managed dispatcher's (ExInfo, in ExceptionTypes.cs)
 
 // PAL_LIMITED_CONTEXT offsets for ARM64
 .equ SIZEOF__PAL_LIMITED_CONTEXT,     0x70
@@ -241,8 +242,8 @@ RhpCallCatchFunclet:
     // Reload REGDISPLAY* from stack (x2 may have been clobbered)
     ldr     x2, [sp, #0x70]             // REGDISPLAY*
 
-    // Get resume SP from REGDISPLAY (this is the handler frame's FP)
-    ldr     x11, [x2, #OFFSETOF__REGDISPLAY__SP]   // x11 = handler frame's FP
+    // Get resume SP from REGDISPLAY: the catching frame's body SP, from the CFI unwind
+    ldr     x11, [x2, #OFFSETOF__REGDISPLAY__SP]
 
     // Pop ExInfo entries that are below the resume SP
 .pop_exinfo_loop:
@@ -257,12 +258,13 @@ RhpCallCatchFunclet:
 .pop_exinfo_done:
     // Resume execution after the catch block
     // x9 contains the resume address returned by the funclet
-    // x11 contains the handler frame's FP (from REGDISPLAY.SP)
+    // x11 contains the catching frame's body SP (from REGDISPLAY.SP)
 
-    // Restore handler's Frame Pointer
-    mov     x29, x11
+    // Restore the frame pointer. It is not the SP: they differ in a method with a non-trivial
+    // frame, and in a funclet, which has its method's frame pointer over a stack of its own.
+    ldr     x29, [x2, #OFFSETOF__REGDISPLAY__FP]
 
-    // Restore handler's Stack Pointer (assuming SP == FP in handler frame)
+    // Restore the stack pointer
     mov     sp, x11
 
     // Jump to the resume address

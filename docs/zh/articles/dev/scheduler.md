@@ -1,5 +1,5 @@
 ---
-source_hash: f329f14883e7416827e98c8c815f99396b777711
+source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
 ---
 <a id="overview"></a>
 
@@ -42,7 +42,7 @@ source_hash: f329f14883e7416827e98c8c815f99396b777711
 | `TotalRuntime` | 累计 CPU 时间，由当前生效的策略记到当前线程上 |
 | `AllocContext` | 线程的 [TLAB](gc-concepts/tlab.md)（见 [GC 文章](garbage-collector.md#alloccontext-tlab)） |
 | `_threadStaticStorage` | `[ThreadStatic]` 字段的后备存储，以引用方式交给 CoreLib |
-| `_exceptionDispatchState` | 该线程的异常分派器状态，线程在自己的栈上抛出、展开和捕获异常：其 ExInfo 链的头部、防止在分派过程中再次抛出的保护，以及在其上运行的 funclet。`ExceptionHelper.State` 以引用方式读取它，启动代码在成为调度器线程之前使用分派器自身的状态（valentinbreiz/nativeaot-patcher#440） |
+| `_exceptionDispatchState` | 该线程的异常分派器状态，线程在自己的栈上抛出、展开和捕获异常：其 ExInfo 链的头部（该链记录正在进行的各次抛出，以及为每次抛出运行的 funclet），以及防止在分派过程中再次抛出的保护。`ExceptionHelper.State` 以引用方式读取它，启动代码在成为调度器线程之前使用分派器自身的状态（valentinbreiz/nativeaot-patcher#440） |
 | `SchedulerData` | 一个 `object?` 槽，当前生效的调度器把自己的簿记信息挂在上面（继承自 `SchedulerExtensible`） |
 
 有两个标志会改变其他地方的行为：

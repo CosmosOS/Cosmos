@@ -1,5 +1,5 @@
 ---
-source_hash: f329f14883e7416827e98c8c815f99396b777711
+source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
 ---
 <a id="overview"></a>
 
@@ -42,7 +42,7 @@ Un [`SchedulerThread`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.K
 | `TotalRuntime` | Temps CPU cumulé, imputé au thread courant par la politique active |
 | `AllocContext` | Le [TLAB](gc-concepts/tlab.md) du thread (voir [l'article sur le GC](garbage-collector.md#alloccontext-tlab)) |
 | `_threadStaticStorage` | Le stockage des champs `[ThreadStatic]`, transmis à CoreLib par référence |
-| `_exceptionDispatchState` | L'état du répartiteur d'exceptions pour ce thread, qui lance, déroule et intercepte ses exceptions sur sa propre pile : la tête de sa chaîne ExInfo, sa garde contre un lancement depuis l'intérieur d'une répartition, et les funclets qui s'exécutent dessus. `ExceptionHelper.State` le lit par référence, et le code de démarrage utilise l'état propre du répartiteur tant qu'il n'est pas encore un thread de l'ordonnanceur (valentinbreiz/nativeaot-patcher#440) |
+| `_exceptionDispatchState` | L'état du répartiteur d'exceptions pour ce thread, qui lance, déroule et intercepte ses exceptions sur sa propre pile : la tête de sa chaîne ExInfo, qui contient les lancements en cours et le funclet qui s'exécute pour chacun, et sa garde contre un lancement depuis l'intérieur d'une répartition. `ExceptionHelper.State` le lit par référence, et le code de démarrage utilise l'état propre du répartiteur tant qu'il n'est pas encore un thread de l'ordonnanceur (valentinbreiz/nativeaot-patcher#440) |
 | `SchedulerData` | Un unique emplacement `object?` auquel l'ordonnanceur actif rattache sa comptabilité (hérité de `SchedulerExtensible`) |
 
 Deux drapeaux modifient le comportement ailleurs :
