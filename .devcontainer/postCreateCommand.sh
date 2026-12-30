@@ -141,15 +141,16 @@ echo "Kernel target frameworks: ${KERNEL_TFMS[*]}"
 
 # Stage the builds of one architecture, one folder per target framework
 # (artifacts/multiarch/<project>/<arch>/<tfm>/), which Directory.MultiArch.targets
-# packs as runtimes/linux-<arch>/lib/<tfm>/.
+# packs as runtimes/linux-<arch>/lib/<tfm>/. The PDB goes with the assembly: ILC
+# reads it to describe the assembly's code to the debugger.
 stage_multiarch() {
     local arch=$1
     for proj in "${MULTIARCH_PROJECTS[@]}"; do
         for tfm in "${KERNEL_TFMS[@]}"; do
             local dest="artifacts/multiarch/$proj/$arch/$tfm"
             mkdir -p "$dest"
-            cp "artifacts/bin/$proj/release_${tfm}_linux-${arch}/$proj.dll" "$dest/" 2>/dev/null || \
-            cp "artifacts/bin/$proj/release_${tfm}/$proj.dll" "$dest/" 2>/dev/null || \
+            cp "artifacts/bin/$proj/release_${tfm}_linux-${arch}/$proj".{dll,pdb} "$dest/" 2>/dev/null || \
+            cp "artifacts/bin/$proj/release_${tfm}/$proj".{dll,pdb} "$dest/" 2>/dev/null || \
             { echo "ERROR: no $tfm build of $proj for $arch" >&2; exit 1; }
         done
     done

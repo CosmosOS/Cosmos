@@ -1,5 +1,5 @@
 ---
-source_hash: c5e5b86ae0209b98991eecb8a95d6271452fbd46
+source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
 ---
 <a id="overview"></a>
 
@@ -42,7 +42,7 @@ source_hash: c5e5b86ae0209b98991eecb8a95d6271452fbd46
 | `TotalRuntime` | 累计 CPU 时间，由当前生效的策略记到当前线程上 |
 | `AllocContext` | 线程的 [TLAB](gc-concepts/tlab.md)（见 [GC 文章](garbage-collector.md#alloccontext-tlab)） |
 | `_threadStaticStorage` | `[ThreadStatic]` 字段的后备存储，以引用方式交给 CoreLib |
-| `_exceptionDispatchState` | 该线程的异常分派器状态，线程在自己的栈上抛出、展开和捕获异常：其 ExInfo 链的头部、防止在分派过程中再次抛出的保护，以及在其上运行的 funclet。`ExceptionHelper.State` 以引用方式读取它，启动代码在成为调度器线程之前使用分派器自身的状态（valentinbreiz/nativeaot-patcher#440） |
+| `_exceptionDispatchState` | 该线程的异常分派器状态，线程在自己的栈上抛出、展开和捕获异常：其 ExInfo 链的头部（该链记录正在进行的各次抛出，以及为每次抛出运行的 funclet），以及防止在分派过程中再次抛出的保护。`ExceptionHelper.State` 以引用方式读取它，启动代码在成为调度器线程之前使用分派器自身的状态（valentinbreiz/nativeaot-patcher#440） |
 | `SchedulerData` | 一个 `object?` 槽，当前生效的调度器把自己的簿记信息挂在上面（继承自 `SchedulerExtensible`） |
 
 有两个标志会改变其他地方的行为：
@@ -162,7 +162,7 @@ stateDiagram-v2
 | 架构 | 调度器节拍 | 软件定时器（[定时器与闹钟](#timers-and-alarms)） |
 |--------------|----------------|------------------------------|
 | x64 | LAPIC 定时器，向量 239，周期性，10 ms | IRQ 0 上的 PIT，一次性，每次中断后重新设置，10 ms |
-| ARM64 | Generic Timer，INTID 30，每次中断后重新设置，10 ms | 同一个中断，在调度器节拍之前分派 |
+| ARM64 | Generic Timer，INTID 30（设备树另行指定时除外），每次中断后重新设置，10 ms | 同一个中断，在调度器节拍之前分派 |
 
 两种情况下，处理程序都把*配置的*间隔作为 `elapsedNs` 传入，而不是实际测得的经过时间，并且自己计算保存的上下文的地址：托管 IRQ 入口收到一个指向通用寄存器块的指针，处理程序减去 SIMD 保存区（x64 上 256 字节，ARM64 上 512 字节）以得到 `ThreadContext` 的基址。被抢占线程的 `StackPointer` 中保存的就是这个地址。
 
@@ -227,7 +227,7 @@ sequenceDiagram
 | 架构 | 重新调度中断 |
 |--------------|----------------------|
 | x64 | Local APIC 自 IPI，向量 `0xF0` |
-| ARM64 | SGI 8，在 GICv3 上通过 `ICC_SGI1R_EL1`，在 GICv2 上通过 `GICD_SGIR` |
+| ARM64 | SGI 7，在 GICv3 上通过 `ICC_SGI1R_EL1`，在 GICv2 上通过 `GICD_SGIR` |
 
 随后 `Park` 等待状态离开 `Blocked` 或 `Sleeping`：当一次唤醒使线程就绪、且调度器再次运行了它时就会如此；如果唤醒在切换之前就已到达，则会立即如此。以前改用停机的做法，每当有线程阻塞，都会让 CPU 在该节拍剩余的时间里空闲。在控制器能够触发该中断之前就挂起的线程仍然会停机；空闲线程则从不挂起（见下文的原语），而是在检查条件变量的间隙停机。
 

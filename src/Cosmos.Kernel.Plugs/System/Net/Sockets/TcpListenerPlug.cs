@@ -105,9 +105,9 @@ public static class TcpListenerPlug
     public static bool Pending(TcpListener aThis)
     {
         int id = GetId(aThis);
-        if (!s_serverSockets.TryGetValue(id, out var socket))
+        if (!s_serverSockets.TryGetValue(id, out var socket) || SocketPlug.FindListener(socket) is null)
         {
-            throw new InvalidOperationException("TcpListener not started");
+            throw new InvalidOperationException("Not listening. You must call the Start() method before calling this method.");
         }
 
         return socket.Poll(0, SelectMode.SelectRead);

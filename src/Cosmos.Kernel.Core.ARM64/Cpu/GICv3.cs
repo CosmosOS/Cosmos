@@ -142,8 +142,8 @@ public static class GICv3
     public static bool IsInitialized => s_initialized;
 
     /// <summary>
-    /// Whether GICD/GICR MMIO is accessible. False on devices where
-    /// the GIC bus doesn't respond (e.g., Qualcomm wearable SoCs).
+    /// Whether the kernel drives the GICD/GICR registers. False when they
+    /// could not be mapped or the firmware names no redistributor.
     /// </summary>
     public static bool IsMmioAvailable => s_mmioAvailable;
 
@@ -181,8 +181,9 @@ public static class GICv3
     /// distributor. We must NOT disable it entirely — only configure NS Group 1.
     /// </summary>
     /// <param name="sysregOnly">If true, skip all GICD/GICR MMIO and only configure
-    /// the CPU interface via ICC_* system registers. Use this on platforms where
-    /// GIC MMIO causes a bus hang (e.g., Qualcomm wearable SoCs).</param>
+    /// the CPU interface via ICC_* system registers. For registers that could not be
+    /// mapped, or a firmware that names no redistributor: interrupts then arrive only
+    /// if the firmware left the distributor and the redistributor enabled.</param>
     public static void Initialize(bool sysregOnly = false)
     {
         Serial.Write("[GIC] Initializing GICv3...\n");
@@ -291,9 +292,9 @@ public static class GICv3
     }
 
     /// <summary>
-    /// System-register-only initialization for platforms where GICD/GICR MMIO
-    /// is inaccessible (bus hang). Relies on firmware having already configured
-    /// the distributor and redistributor (common on Android/WearOS devices).
+    /// System-register-only initialization, for when GICD/GICR MMIO cannot be
+    /// used. Relies on firmware having left the distributor and the
+    /// redistributor configured, which EDK2 does not.
     /// Only the CPU interface (ICC_* registers) is touched.
     /// </summary>
     private static void InitializeSysregOnly()
@@ -301,7 +302,7 @@ public static class GICv3
         Serial.Write("[GIC] Sysreg-only init: trusting firmware GIC config\n");
 
         // The CPU interface is fully system-register-based in GICv3.
-        // Firmware already configured:
+        // Firmware is trusted to have configured:
         //   - GICD: enabled, ARE_NS set, Group 1 NS enabled
         //   - GICR: awake, PPIs/SGIs configured
         // We just need to set up the CPU interface for our EL1 context.

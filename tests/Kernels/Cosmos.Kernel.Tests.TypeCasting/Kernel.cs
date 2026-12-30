@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.TestRunner.Framework;
+using StackFrame = System.Diagnostics.StackFrame;
+using StackFrameExtensions = System.Diagnostics.StackFrameExtensions;
+using StackTrace = System.Diagnostics.StackTrace;
 using Sys = Cosmos.Kernel.System;
 using TR = Cosmos.TestRunner.Framework.TestRunner;
 
@@ -13,7 +16,7 @@ public class Kernel : Sys.Kernel
     protected override void BeforeRun()
     {
         Log.WriteString("[TypeCasting Tests] Starting test suite\n");
-        TR.Start("TypeCasting Tests", expectedTests: 26);
+        TR.Start("TypeCasting Tests", expectedTests: 39);
 
         // Class hierarchy type checks (RhTypeCast_IsInstanceOfClass)
         TR.Run("IsInstanceOfClass_AnimalIsDog", TestIsInstanceOfClass);
@@ -60,6 +63,19 @@ public class Kernel : Sys.Kernel
         TR.Run("TryCatch_TypedClauseSkipsOtherTypes", TestTypedClauseSkipsOtherTypes);
         TR.Run("TryCatch_TypedClauseSkipsToCaller", TestTypedClauseSkipsToCaller);
         TR.Run("TryCatch_DeepThrow", TestDeepThrow);
+        TR.Run("TryCatch_BareCatchThrowsCustom", TestBareCatchThrowsCustom);
+        TR.Run("TryCatch_InsideCatch", TestTryCatchInsideCatch);
+        TR.Run("TryCatch_InsideCatch_ThenRethrow", TestTryCatchInsideCatchThenRethrow);
+        TR.Run("TryCatch_InsideCatch_ThrowsToEnclosingTry", TestNestedCatchThrowsToEnclosingTry);
+        TR.Run("TryCatch_InsideCatch_NonTrivialFrame", TestTryCatchInsideCatchNonTrivialFrame);
+        TR.Run("TryCatch_InsideFinally", TestTryCatchInsideFinally);
+        TR.Run("TryFinally_InsideCatch", TestTryFinallyInsideCatch);
+        TR.Run("TryCatch_CatchThrows_100Levels", TestCatchThrowsOnEveryLevel);
+        TR.Run("TryCatch_Filter_CatchesItsOwn", TestFilterCatchesItsOwn);
+        TR.Run("TryCatch_Filter_ThatThrows_IsFalse", TestFilterThatThrowsIsFalse);
+        TR.Run("TryCatch_StackTrace_NamesThrowingCatch", TestStackTraceNamesThrowingCatch);
+        TR.Run("TryCatch_StackTrace_TextNamesMethods", TestStackTraceTextNamesMethods);
+        TR.Run("StackFrame_NativeImageBase_IsKernelStart", TestNativeImageBaseIsKernelStart);
 
         Log.WriteString("[TypeCasting Tests] All tests completed\n");
         TR.Finish();
@@ -608,6 +624,467 @@ public class Kernel : Sys.Kernel
         }
 
         return Recurse(depth - 1) + 1;
+    }
+
+    private static void TestBareCatchThrowsCustom()
+    {
+        // #3406: the shape of a failed connection, `catch { throw new MyException(...); }`, over and
+        // over; the new exception once went back into the catch that threw it
+        const int Rounds = 100;
+        int caught = 0;
+        int codes = 0;
+        for (int i = 0; i < Rounds; i++)
+        {
+            try
+            {
+                ThrowCustomFromBareCatch(i);
+            }
+            catch (CodedException ex)
+            {
+                caught++;
+                codes += ex.Code;
+            }
+        }
+
+        Assert.Equal(Rounds, caught, "The caller must catch the exception each catch throws, once");
+        Assert.Equal(Rounds * (Rounds - 1) / 2, codes, "The caught exception must be the one the catch threw");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowCustomFromBareCatch(int code)
+    {
+        try
+        {
+            Throw(new InvalidOperationException("Refused"));
+        }
+        catch
+        {
+            throw new CodedException(code);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Throw(Exception exception)
+    {
+        throw exception;
+    }
+
+    private static void TestTryCatchInsideCatch()
+    {
+        // #3406: the clauses of a try written in a catch belong to the frame of the catch's funclet
+        string? inlineMessage = null;
+        string? calleeMessage = null;
+        string? outerMessage = null;
+        bool resumed = false;
+        try
+        {
+            Throw(new InvalidOperationException("Outer"));
+        }
+        catch (InvalidOperationException outer)
+        {
+            try
+            {
+                throw new ArgumentException("Inline");
+            }
+            catch (ArgumentException inner)
+            {
+                inlineMessage = inner.Message;
+            }
+
+            try
+            {
+                Throw(new ArgumentException("Callee"));
+            }
+            catch (InvalidOperationException)
+            {
+                calleeMessage = "Wrong clause";
+            }
+            catch (ArgumentException inner)
+            {
+                calleeMessage = inner.Message;
+            }
+
+            outerMessage = outer.Message;
+        }
+
+        resumed = true;
+
+        Assert.Equal("Inline", inlineMessage, "The try inside the catch must catch what its body throws");
+        Assert.Equal("Callee", calleeMessage, "The try inside the catch must catch what its callee throws, by type");
+        Assert.Equal("Outer", outerMessage, "The outer catch must go on after the inner one, with its exception");
+        Assert.True(resumed, "The method must resume after the outer catch");
+    }
+
+    private static void TestTryCatchInsideCatchThenRethrow()
+    {
+        string? caughtMessage = null;
+        bool caughtInner = false;
+        try
+        {
+            try
+            {
+                Throw(new InvalidOperationException("First"));
+            }
+            catch (InvalidOperationException)
+            {
+                try
+                {
+                    Throw(new ArgumentException("Second"));
+                }
+                catch (ArgumentException)
+                {
+                    caughtInner = true;
+                }
+
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            caughtMessage = ex.Message;
+        }
+
+        Assert.True(caughtInner, "The try inside the catch must catch the second exception");
+        Assert.Equal("First", caughtMessage, "A throw; after it must rethrow the exception of its own catch");
+    }
+
+    private static void TestNestedCatchThrowsToEnclosingTry()
+    {
+        // The enclosing try is inside the outer catch: its clauses are listed between the one whose
+        // catch throws and the one whose catch it is in
+        int step = 0;
+        int innerCatchStep = 0;
+        int finallyStep = 0;
+        int enclosingCatchStep = 0;
+        int outerCatchEndStep = 0;
+        try
+        {
+            Throw(new InvalidOperationException("Outer"));
+        }
+        catch (InvalidOperationException)
+        {
+            try
+            {
+                try
+                {
+                    Throw(new ArgumentException("Inner"));
+                }
+                catch (ArgumentException)
+                {
+                    innerCatchStep = ++step;
+                    throw new CodedException(1);
+                }
+                finally
+                {
+                    finallyStep = ++step;
+                }
+            }
+            catch (CodedException)
+            {
+                enclosingCatchStep = ++step;
+            }
+
+            outerCatchEndStep = ++step;
+        }
+
+        Assert.Equal(1, innerCatchStep, "The inner catch must run first");
+        Assert.Equal(2, finallyStep, "Its finally must run as the exception it throws leaves it");
+        Assert.Equal(3, enclosingCatchStep, "The try around it, in the same outer catch, must catch that exception");
+        Assert.Equal(4, outerCatchEndStep, "The outer catch must then run to its end");
+    }
+
+    private static void TestTryCatchInsideCatchNonTrivialFrame()
+    {
+        // The catching method resumes at the stack pointer of its body, which a stackalloc and
+        // arguments passed on the stack move away from its frame pointer
+        Assert.Equal(1000 + 1000 + 78 + 45, CatchOverStackAlloc(10),
+            "The locals, the stackalloc and the calls after two nested catches must be intact");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CatchOverStackAlloc(int length)
+    {
+        Span<int> data = stackalloc int[length];
+        for (int i = 0; i < data.Length; i++)
+        {
+            data[i] = i;
+        }
+
+        int total = 0;
+        try
+        {
+            total += SumOrThrow(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+        }
+        catch (InvalidOperationException)
+        {
+            total += 1000;
+            try
+            {
+                total += SumOrThrow(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+            }
+            catch (InvalidOperationException)
+            {
+                total += 1000;
+            }
+
+            total += SumOrThrow(false, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+        }
+
+        for (int i = 0; i < data.Length; i++)
+        {
+            total += data[i];
+        }
+
+        return total;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int SumOrThrow(bool fail, int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k, int l)
+    {
+        if (fail)
+        {
+            throw new InvalidOperationException("Sum");
+        }
+
+        return a + b + c + d + e + f + g + h + i + j + k + l;
+    }
+
+    private static void TestTryCatchInsideFinally()
+    {
+        int normalInner = 0;
+        int unwindingInner = 0;
+        bool caughtOuter = false;
+        try
+        {
+            normalInner++;
+        }
+        finally
+        {
+            try
+            {
+                Throw(new ArgumentException("Normal path"));
+            }
+            catch (ArgumentException)
+            {
+                normalInner++;
+            }
+        }
+
+        try
+        {
+            try
+            {
+                Throw(new InvalidOperationException("Unwinding"));
+            }
+            finally
+            {
+                try
+                {
+                    Throw(new ArgumentException("While unwinding"));
+                }
+                catch (ArgumentException)
+                {
+                    unwindingInner++;
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            caughtOuter = true;
+        }
+
+        Assert.Equal(2, normalInner, "The try inside a finally must catch when no exception is in flight");
+        Assert.Equal(1, unwindingInner, "The try inside a finally must catch while an exception unwinds it");
+        Assert.True(caughtOuter, "The exception that was unwinding must go on to its own catch");
+    }
+
+    private static void TestTryFinallyInsideCatch()
+    {
+        DisposeProbe probe = new();
+        bool finallyRan = false;
+        bool caught = false;
+        try
+        {
+            try
+            {
+                Throw(new InvalidOperationException("First"));
+            }
+            catch (InvalidOperationException)
+            {
+                using (probe)
+                {
+                    try
+                    {
+                        Throw(new ArgumentException("Leaves the catch"));
+                    }
+                    finally
+                    {
+                        finallyRan = true;
+                    }
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+            caught = true;
+        }
+
+        Assert.True(finallyRan, "A finally inside a catch must run when an exception leaves it");
+        Assert.True(probe.Disposed, "A using inside a catch must dispose its resource when an exception leaves it");
+        Assert.True(caught, "The exception must reach the outer catch");
+    }
+
+    private static void TestCatchThrowsOnEveryLevel()
+    {
+        // Each catch runs on top of the one it throws to: the dispatcher once kept 64 of them, and
+        // the exception a catch past those threw went back into it, for ever
+        const int Depth = 100;
+        int catches = 0;
+        int topLevel = -1;
+        try
+        {
+            CatchAndThrowOnEveryLevel(Depth, ref catches);
+        }
+        catch (CodedException ex)
+        {
+            topLevel = ex.Code;
+        }
+
+        Assert.Equal(Depth, topLevel, "The caller must catch the exception of the first level");
+        Assert.Equal(Depth + 1, catches, "Every level must catch once");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CatchAndThrowOnEveryLevel(int level, ref int catches)
+    {
+        try
+        {
+            if (level == 0)
+            {
+                throw new InvalidOperationException("Bottom");
+            }
+
+            CatchAndThrowOnEveryLevel(level - 1, ref catches);
+        }
+        catch (Exception) when (catches <= 1000)
+        {
+            catches++;
+            throw new CodedException(level);
+        }
+    }
+
+    private static void TestFilterCatchesItsOwn()
+    {
+        bool caught = false;
+        try
+        {
+            Throw(new InvalidOperationException("Filtered"));
+        }
+        catch (InvalidOperationException) when (CatchesItsOwn())
+        {
+            caught = true;
+        }
+
+        Assert.True(caught, "A filter must be able to throw and catch while it decides");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool CatchesItsOwn()
+    {
+        try
+        {
+            Throw(new ArgumentException("In the filter"));
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void TestFilterThatThrowsIsFalse()
+    {
+        string? caughtBy = null;
+        try
+        {
+            Throw(new InvalidOperationException("Filtered"));
+        }
+        catch (InvalidOperationException) when (ThrowsInsteadOfDeciding())
+        {
+            caughtBy = "Filtered clause";
+        }
+        catch (InvalidOperationException ex)
+        {
+            caughtBy = ex.Message;
+        }
+
+        Assert.Equal("Filtered", caughtBy, "A filter an exception escapes must count as false, and the next clause catch");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ThrowsInsteadOfDeciding()
+    {
+        Throw(new ArgumentException("Escapes the filter"));
+        return true;
+    }
+
+    private static void TestStackTraceNamesThrowingCatch()
+    {
+        // A catch is compiled as a function of its own, whose address has no name: the trace must
+        // find its method, and not hold it again for the frame of its body
+        int named = 0;
+        try
+        {
+            try
+            {
+                Throw(new InvalidOperationException("First"));
+            }
+            catch (InvalidOperationException)
+            {
+                Throw(new ArgumentException("From the catch"));
+            }
+        }
+        catch (ArgumentException ex)
+        {
+            foreach (StackFrame frame in new StackTrace(ex).GetFrames())
+            {
+                if (frame.ToString().Contains(nameof(TestStackTraceNamesThrowingCatch), StringComparison.Ordinal))
+                {
+                    named++;
+                }
+            }
+        }
+
+        Assert.Equal(1, named, "The stack trace must name the method whose catch throws, once");
+    }
+
+    private static void TestStackTraceTextNamesMethods()
+    {
+        // The text leaves out the methods marked as hidden, a mark StackFrame.ToString() does not read
+        string trace = "";
+        try
+        {
+            Throw(new InvalidOperationException("Traced"));
+        }
+        catch (InvalidOperationException ex)
+        {
+            trace = ex.StackTrace ?? "";
+        }
+
+        Assert.True(trace.Contains($"{nameof(Kernel)}.{nameof(Throw)}(", StringComparison.Ordinal), "The stack trace must name the method that threw");
+        Assert.True(trace.Contains(nameof(TestStackTraceTextNamesMethods), StringComparison.Ordinal), "The stack trace must name the method that caught");
+    }
+
+    private static void TestNativeImageBaseIsKernelStart()
+    {
+        // __kernel_start in the linker scripts of both architectures
+        const ulong KernelStart = 0xFFFF_FFFF_8000_0000;
+
+        StackFrame frame = new StackTrace(false).GetFrame(0)!;
+        ulong imageBase = (ulong)StackFrameExtensions.GetNativeImageBase(frame);
+
+        Assert.True(imageBase == KernelStart, $"The image base must be the start of the kernel, not 0x{imageBase:X16}");
     }
 
     private static bool RunFilter(ref bool flag)

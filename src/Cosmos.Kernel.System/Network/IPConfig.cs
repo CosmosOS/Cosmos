@@ -149,8 +149,7 @@ public class IPConfig
         {
             IPConfig ipConfig = entry.Config;
 
-            if ((ipConfig.Address & ipConfig.SubnetMask) ==
-                (destination & ipConfig.SubnetMask))
+            if (ipConfig.IsOnLink(destination))
             {
                 return ipConfig.Address;
             }
@@ -243,16 +242,23 @@ public class IPConfig
     {
         for (int c = 0; c < s_configs.Count; c++)
         {
-            IPConfig ipConfig = s_configs[c].Config;
-
-            if ((ipConfig.Address & ipConfig.SubnetMask) ==
-                (destIP & ipConfig.SubnetMask))
+            if (s_configs[c].Config.IsOnLink(destIP))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Whether an address is on this interface's link: in the subnet of the
+    /// interface's own address.
+    /// </summary>
+    /// <param name="address">The address to check.</param>
+    private bool IsOnLink(Address address)
+    {
+        return (Address & SubnetMask) == (address & SubnetMask);
     }
 
     /// <summary>
@@ -265,14 +271,28 @@ public class IPConfig
     }
 
     /// <summary>
-    /// Find route to address.
+    /// Finds where a packet that leaves by a device goes first: to its
+    /// destination when that is on the device's link, to the device's
+    /// default gateway otherwise (RFC 1122, section 3.3.1.1). The networks
+    /// and the gateways of the other devices do not count, since the packet
+    /// does not leave by them.
     /// </summary>
-    /// <param name="destIP">Destination IP.</param>
-    /// <returns>The first configured interface's default gateway, or null when no interface is configured.</returns>
-    internal static Address? FindRoute(Address destIP)
+    /// <param name="device">The device the packet leaves by.</param>
+    /// <param name="destination">The packet's destination.</param>
+    /// <returns>The next hop, or null when the destination is off the link and the device has no gateway, or when the device has no configuration.</returns>
+    internal static Address? FindNextHop(INetworkDevice device, Address destination)
     {
-        // There is no routing table: every non-local destination leaves
-        // through the first configured interface's default gateway.
-        return s_configs.Count > 0 ? s_configs[0].Config.DefaultGateway : null;
+        IPConfig? config = Get(device);
+        if (config is null)
+        {
+            return null;
+        }
+
+        if (config.IsOnLink(destination))
+        {
+            return destination;
+        }
+
+        return config.DefaultGateway.IsZero ? null : config.DefaultGateway;
     }
 }

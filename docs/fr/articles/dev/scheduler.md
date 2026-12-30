@@ -1,5 +1,5 @@
 ---
-source_hash: c5e5b86ae0209b98991eecb8a95d6271452fbd46
+source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
 ---
 <a id="overview"></a>
 
@@ -42,7 +42,7 @@ Un [`SchedulerThread`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.K
 | `TotalRuntime` | Temps CPU cumulé, imputé au thread courant par la politique active |
 | `AllocContext` | Le [TLAB](gc-concepts/tlab.md) du thread (voir [l'article sur le GC](garbage-collector.md#alloccontext-tlab)) |
 | `_threadStaticStorage` | Le stockage des champs `[ThreadStatic]`, transmis à CoreLib par référence |
-| `_exceptionDispatchState` | L'état du répartiteur d'exceptions pour ce thread, qui lance, déroule et intercepte ses exceptions sur sa propre pile : la tête de sa chaîne ExInfo, sa garde contre un lancement depuis l'intérieur d'une répartition, et les funclets qui s'exécutent dessus. `ExceptionHelper.State` le lit par référence, et le code de démarrage utilise l'état propre du répartiteur tant qu'il n'est pas encore un thread de l'ordonnanceur (valentinbreiz/nativeaot-patcher#440) |
+| `_exceptionDispatchState` | L'état du répartiteur d'exceptions pour ce thread, qui lance, déroule et intercepte ses exceptions sur sa propre pile : la tête de sa chaîne ExInfo, qui contient les lancements en cours et le funclet qui s'exécute pour chacun, et sa garde contre un lancement depuis l'intérieur d'une répartition. `ExceptionHelper.State` le lit par référence, et le code de démarrage utilise l'état propre du répartiteur tant qu'il n'est pas encore un thread de l'ordonnanceur (valentinbreiz/nativeaot-patcher#440) |
 | `SchedulerData` | Un unique emplacement `object?` auquel l'ordonnanceur actif rattache sa comptabilité (hérité de `SchedulerExtensible`) |
 
 Deux drapeaux modifient le comportement ailleurs :
@@ -162,7 +162,7 @@ L'ordonnanceur ne possède pas de minuteur ; il expose `OnTimerInterrupt` et lai
 | Architecture | Tick de l'ordonnanceur | Minuteurs logiciels ([Minuteurs et alarmes](#timers-and-alarms)) |
 |--------------|----------------|------------------------------|
 | x64 | Minuteur LAPIC, vecteur 239, périodique, 10 ms | PIT sur l'IRQ 0, ponctuel, réarmé à chaque interruption, 10 ms |
-| ARM64 | Generic Timer, INTID 30, réarmé à chaque interruption, 10 ms | même interruption, traitée avant le tick de l'ordonnanceur |
+| ARM64 | Generic Timer, INTID 30 sauf si le device tree en nomme un autre, réarmé à chaque interruption, 10 ms | même interruption, traitée avant le tick de l'ordonnanceur |
 
 Dans les deux cas, le gestionnaire d'interruption passe l'intervalle *configuré* comme `elapsedNs`, et non un temps écoulé mesuré, et calcule lui-même l'adresse du contexte sauvegardé : l'entrée IRQ managée reçoit un pointeur vers le bloc des registres généraux, et le gestionnaire d'interruption soustrait la zone de sauvegarde SIMD (256 octets sur x64, 512 sur ARM64) pour retrouver la base du `ThreadContext`. C'est cette adresse que contiendra le `StackPointer` d'un thread préempté.
 
@@ -227,7 +227,7 @@ Un thread qui se bloque ou s'endort cède le CPU par `SchedulerManager.Park`, ap
 | Architecture | Interruption de réordonnancement |
 |--------------|----------------------|
 | x64 | Auto-IPI du Local APIC, vecteur `0xF0` |
-| ARM64 | SGI 8, par `ICC_SGI1R_EL1` sur GICv3 ou `GICD_SGIR` sur GICv2 |
+| ARM64 | SGI 7, par `ICC_SGI1R_EL1` sur GICv3 ou `GICD_SGIR` sur GICv2 |
 
 `Park` attend ensuite que l'état quitte `Blocked` ou `Sleeping`, ce qui arrive une fois qu'un réveil a rendu le thread prêt et que l'ordonnanceur l'a de nouveau exécuté, ou immédiatement quand le réveil est arrivé avant le changement. S'arrêter (halt) à la place laissait le CPU inactif pendant le reste du tick chaque fois qu'un thread se bloquait. Un thread qui se met en attente avant que le contrôleur puisse déclencher l'interruption s'arrête toujours ; le thread inactif ne se met jamais en attente (voir les primitives plus bas), et s'arrête entre ses vérifications de la variable de condition.
 

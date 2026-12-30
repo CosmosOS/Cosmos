@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
+using Cosmos.Kernel.Core.Runtime.GcInfo;
 using Internal.Runtime;
 
 #region Things needed by ILC
@@ -117,7 +118,7 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             // Use our exception handling infrastructure
-            ExceptionHelper.ThrowExceptionWithContext(ex, throwAddress, throwFp, throwSp, pExInfo);
+            ExceptionHelper.ThrowExceptionWithContext(ex, throwAddress, throwFp, throwSp, (ExInfo*)pExInfo);
         }
 
         [RuntimeExport("RhpAssignRef")]
@@ -277,16 +278,60 @@ namespace Cosmos.Kernel.Core.Runtime
         }
 
         [RuntimeExport("RhFindMethodStartAddress")]
-        internal static IntPtr RhFindMethodStartAddress(IntPtr ip)
+        internal static unsafe IntPtr RhFindMethodStartAddress(IntPtr ip)
         {
-            return ip;
+            // In a catch, a finally or a filter, the start of its method rather than of the funclet:
+            // the stack trace metadata names a method by it.
+            if (MethodGcInfoLookup.TryGetMethodLSDA((nuint)ip, out nuint methodStart, out _, out _))
+            {
+                return (nint)methodStart;
+            }
+
+            // Code without an LSDA, the native stubs, has no funclets.
+            if (MethodGcInfoLookup.TryGetMethodCFI((nuint)ip, out MethodGcInfoLookup.MethodCFIInfo info))
+            {
+                return (nint)info.MethodStart;
+            }
+
+            return IntPtr.Zero;
         }
 
         [RuntimeExport("RhGetCurrentThreadStackTrace")]
-        internal static IntPtr RhGetCurrentThreadStackTrace(int skipFrames, int maxFrames, out int pFrameCount)
+        internal static int RhGetCurrentThreadStackTrace(IntPtr[] ipArray)
         {
-            pFrameCount = 0;
-            return IntPtr.Zero;
+            fixed (IntPtr* pIpArray = ipArray)
+            {
+                nuint pointerInCurrentStackFrame = new(&pIpArray);
+                var iterator = StackFrameIterator.FromCurrentMethod();
+                uint count = 0;
+                bool success = true;
+
+                while (iterator.MoveNext())
+                {
+                    // Skip This method frame.
+                    if (iterator.Current.StackPointer < pointerInCurrentStackFrame)
+                    {
+                        continue;
+                    }
+
+                    if (count < ipArray.Length)
+                    {
+                        pIpArray[count] = new IntPtr((void*)iterator.ControlPC);
+                    }
+                    else
+                    {
+                        // Current Call Stack is greater than requested size. That means this is the first call.
+                        success = false;
+                    }
+
+                    count++;
+                }
+
+                // This Runtime function is called  two times, first time with an empty array to get the numer of frames.
+                // Second time with an array of the size of the returned size.
+                // First call expects the number of frames in negative, and the second one in positive.
+                return success ? (int)count : -(int)count;
+            }
         }
 
         [RuntimeExport("RhpLdelemaRef")]

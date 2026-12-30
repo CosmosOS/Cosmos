@@ -1,5 +1,5 @@
 ---
-source_hash: 82f12efaa427e7949036a101725101b4b5d78f92
+source_hash: 66c8d00161e796c67b8ef65be62d838faf018360
 ---
 <a id="overview"></a>
 
@@ -151,7 +151,7 @@ flowchart TD
 
 ## 详细工作流程
 
-1. **SetupPatcher** 收集输出程序集和引用程序集，解析 plug 引用，并将它们存放在 `$(IntermediateOutputPath)/cosmos` 中。
+1. **SetupPatcher** 收集输出程序集和引用程序集，解析 plug 引用，并将它们存放在 `$(IntermediateOutputPath)/cosmos` 中。对于 NuGet 包，它取用 `lib/` 或 `runtimes/` 下包含实际代码的程序集。包还可能在 `ref/` 下附带另一个程序集，那个只供 C# 编译器读取。
 
 2. **FindPluggedAssembliesTask** 使用 [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) 将 plug 的目标与候选程序集交叉比对，并生成 `AssembliesToPatch`。
 
@@ -180,7 +180,7 @@ flowchart TD
 ## 输出
 
 - 修补后的应用程序集：`$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll`，即应用 plug 之后的项目主输出。
-- 供 ILC 使用的引用程序集：`$(IntermediateOutputPath)/cosmos/ref/*.dll`，有 plug 适用时会被修补；否则原样复制，供解析使用。
+- 供 ILC 使用的引用程序集：`$(IntermediateOutputPath)/cosmos/ref/*.dll`，有 plug 适用时会被修补；否则原样复制，供解析使用。有 PDB 的程序集，其 PDB 在这里也放在它旁边：如果 ILC 找不到某个方法的符号，就不会为该方法写入调试信息。
 - 缓存键：`$(IntermediateOutputPath)/cosmos/.patcher-hash`，每个修补输出占一行，记录修补该输出时所用输入的键。
 - 中间目录会在 `$(IntermediateOutputPath)/cosmos/` 下按需创建。
 

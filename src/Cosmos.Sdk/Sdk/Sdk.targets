@@ -246,7 +246,41 @@
     <ItemGroup>
       <PrivateSdkAssemblies Include="$(IlcSdkPath)**/*.dll"/>
       <FrameworkAssemblies Include="$(IlcFrameworkPath)**/*.dll"/>
-      <ReferencePath Remove="@(ReferencePath)" Condition="'%(ReferencePath.ReferenceOutputAssembly)' != 'true' and '%(ReferencePath.NuGetSourceType)' != 'Package'" />
+    </ItemGroup>
+
+    <!-- Two kinds of references stay out: the ones of the .NET reference pack,
+         which carry the name of their framework and which ILC takes from the
+         NativeAOT runtime pack, and the Cosmos assemblies that SetupPatcher adds
+         from CosmosMultiArchReference. Every other one is code the kernel calls,
+         the assembly a project names by its path (<Reference> with a HintPath)
+         included. The assemblies such a reference needs and the project does not
+         name are in ReferenceDependencyPaths: the build found them beside it. -->
+    <ItemGroup>
+      <ReferencePath Include="@(ReferenceDependencyPaths)" Condition="'%(ReferenceDependencyPaths.Extension)' == '.dll'" />
+      <ReferencePath Remove="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' != ''" />
+      <ReferencePath Remove="@(CosmosMultiArchReference)" MatchOnMetadata="Filename" />
+    </ItemGroup>
+
+    <!-- ReferencePath holds what the C# compiler reads. A package can ship a
+         reference assembly for it under ref/, which is not the code: its bodies
+         can be empty, and its interfaces can carry a member no class implements,
+         which Avalonia adds to keep user code from implementing them. ILC cannot
+         load such a class, and compiles its uses into a throw. The patcher and
+         ILC get the assembly the package ships to run instead, the one of lib/
+         or runtimes/, together with the ones that have no compile-time
+         counterpart, which the first may reference. A package that ships no
+         assembly to run keeps its reference.
+         ReferenceCopyLocalPaths is read after NuGet's conflict resolution. It
+         also lists the CoreCLR runtime pack, whose libraries ILC takes from the
+         NativeAOT one, and the Cosmos assemblies that come in through
+         CosmosMultiArchReference: both stay out. -->
+    <ItemGroup>
+      <_PackageRuntimeAssembly Include="@(ReferenceCopyLocalPaths)"
+                               Exclude="@(RuntimePackAsset)"
+                               Condition="'%(ReferenceCopyLocalPaths.AssetType)' == 'runtime' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+      <_PackageRuntimeAssembly Remove="@(CosmosMultiArchReference)" MatchOnMetadata="Filename" />
+      <ReferencePath Remove="@(_PackageRuntimeAssembly)" MatchOnMetadata="Filename" />
+      <ReferencePath Include="@(_PackageRuntimeAssembly)" />
     </ItemGroup>
   </Target>
   

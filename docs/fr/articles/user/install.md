@@ -1,5 +1,5 @@
 ---
-source_hash: 74cad1f01503c26c2e96415a801b4ebac1ca8523
+source_hash: 4ec03f780781e73716d45165e1abfd17b1902da0
 ---
 <a id="installation-guide"></a>
 
@@ -27,9 +27,11 @@ Un noyau cible .NET 10 ou .NET 11 : son projet donne à `<TargetFramework>` la v
 
 | Pour | Faire |
 |----|----|
-| Créer un noyau .NET 11 | `cosmos new MyKernel` (ou `dotnet new cosmos-kernel-csharp`), qui cible `net11.0` |
-| Créer un noyau .NET 10 | `cosmos new MyKernel -f net10.0` (ou `dotnet new cosmos-kernel-csharp -f net10.0`) |
+| Créer un noyau pour la version de .NET de votre SDK | `cosmos new MyKernel` (ou `dotnet new cosmos-kernel-csharp`) |
+| Créer un noyau .NET 10 avec le SDK .NET 11 | `cosmos new MyKernel -f net10.0` (ou `dotnet new cosmos-kernel-csharp -f net10.0`) |
 | Changer la version d'un noyau existant | Modifier son `<TargetFramework>`, ou choisir la version de .NET dans les propriétés du noyau de l'extension de l'IDE |
+
+Sans `-f`, un nouveau noyau cible `net10.0` si vous avez le SDK .NET 10, et `net11.0` si vous avez le SDK .NET 11 ou les deux.
 
 Un noyau créé avant que Cosmos ne prenne en charge .NET 11 cible `net10.0` et se compile comme avant. Tout autre framework cible arrête la compilation sur une erreur qui nomme les deux.
 

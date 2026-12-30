@@ -2,7 +2,7 @@ namespace Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 
 internal static unsafe partial class ExceptionHelper
 {
-    private static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext)
+    internal static partial void InitUnwindStateFromContext(ref UnwindState state, PAL_LIMITED_CONTEXT* pContext)
     {
         state.SetRegValue((int)DwarfReg.RBX, pContext->Rbx);
         state.SetRegValue((int)DwarfReg.RBP, pContext->Rbp);
@@ -56,14 +56,6 @@ internal static unsafe partial class ExceptionHelper
 
     private static partial void PinFrameRegister(REGDISPLAY* regDisplay, nuint framePointer)
     {
-        regDisplay->Rbp = framePointer;
-    }
-
-    private static partial void PinPass2RegDisplay(REGDISPLAY* regDisplay, nuint framePointer)
-    {
-        // SP stays at unwindState.StackPointer = the CFA (the catching frame's top, NOT its RBP).
-        // RhpCallCatchFunclet sets RSP to this before jumping to the funclet's resume IP, so the
-        // catching method finds its frame intact and its epilogue restores the caller's regs.
         regDisplay->Rbp = framePointer;
     }
 }

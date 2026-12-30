@@ -1,5 +1,5 @@
 ---
-source_hash: 82f12efaa427e7949036a101725101b4b5d78f92
+source_hash: 66c8d00161e796c67b8ef65be62d838faf018360
 ---
 <a id="overview"></a>
 
@@ -151,7 +151,7 @@ flowchart TD
 
 ## Déroulement détaillé
 
-1. **SetupPatcher** rassemble les assemblies de sortie et de référence, résout les références de plugs et les stocke dans `$(IntermediateOutputPath)/cosmos`.
+1. **SetupPatcher** rassemble les assemblies de sortie et de référence, résout les références de plugs et les stocke dans `$(IntermediateOutputPath)/cosmos`. Dans un paquet, il prend l'assembly de `lib/` ou de `runtimes/`, celui qui contient le code. Un paquet peut aussi en fournir un sous `ref/`, que seul le compilateur C# lit.
 
 2. **FindPluggedAssembliesTask** utilise [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) pour croiser les cibles des plugs avec les assemblies candidats, et produit `AssembliesToPatch`.
 
@@ -180,7 +180,7 @@ flowchart TD
 ## Sorties
 
 - Assembly applicatif patché : `$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll`, la sortie principale du projet après application des plugs.
-- Assemblies de référence pour ILC : `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patchés là où des plugs s'appliquent ; sinon copiés sans modification pour la résolution.
+- Assemblies de référence pour ILC : `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patchés là où des plugs s'appliquent ; sinon copiés sans modification pour la résolution. Un assembly qui a un PDB l'a aussi à côté de lui ici : ILC n'écrit aucune information de débogage pour une méthode dont il ne trouve pas les symboles.
 - Clés de cache : `$(IntermediateOutputPath)/cosmos/.patcher-hash`, une ligne par sortie patchée, avec la clé des entrées à partir desquelles elle a été patchée.
 - Les répertoires intermédiaires sont créés à la demande sous `$(IntermediateOutputPath)/cosmos/`.
 

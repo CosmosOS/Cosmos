@@ -1,5 +1,5 @@
 ---
-source_hash: b1c275ea623e17c3779d32d7318393a576c0ba02
+source_hash: e417502b6489c1d4074b4487eb2021db1b7e0946
 ---
 <a id="file-system"></a>
 
@@ -42,7 +42,7 @@ source_hash: b1c275ea623e17c3779d32d7318393a576c0ba02
 
 不能创建符号链接：`File.CreateSymbolicLink` 会以 "Operation not permitted" 被拒绝，.NET 将其作为 `UnauthorizedAccessException` 抛出。ext2 和 ISO 9660 驱动程序确实会跟随其卷上已有的符号链接，但无法读回链接的目标：`FileSystemInfo.LinkTarget` 为 null。
 
-时间戳也无法设置：`File.SetLastWriteTime` 及其同类方法会被接受，却不改变任何东西。读取时间戳则取决于卷：ext2 和 ISO 9660 驱动程序报告其卷上保存的时间戳，而 FAT 驱动程序既不存储也不读取时间戳，因此 FAT 卷上的每个文件报告的都是 Unix 纪元 1970-01-01。
+时间戳也无法设置：`File.SetLastWriteTime` 及其同类方法会被接受，却不改变任何东西。读取时间戳则取决于卷：ext2 和 ISO 9660 驱动程序报告其卷上保存的时间戳，`/tmp` 中的文件报告其最后一次写入的时间，而 FAT 驱动程序既不存储也不读取时间戳，因此 FAT 卷上的每个文件报告的都是 Unix 纪元 1970-01-01。
 
 <a id="how-it-works"></a>
 

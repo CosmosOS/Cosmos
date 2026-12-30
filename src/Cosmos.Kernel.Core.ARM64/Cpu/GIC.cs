@@ -2,6 +2,7 @@
 
 using Cosmos.Kernel.Boot.Limine;
 using Cosmos.Kernel.Core.CPU;
+using Cosmos.Kernel.Core.Firmware;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
 
@@ -91,6 +92,20 @@ public static class GIC
     public static bool IsVersion3 => s_isV3;
 
     /// <summary>
+    /// INTID of the timer the kernel ticks on, the non-secure physical one:
+    /// the device tree's when it names the line, else INTID 30. Written once
+    /// by <see cref="Initialize"/>.
+    /// </summary>
+    internal static uint TimerIrq { get; private set; } = TIMER_NONSEC_PHYS;
+
+    /// <summary>
+    /// Whether the distributor sits where the QEMU virt machine has it. Code
+    /// that touches another of that machine's fixed addresses asks this first:
+    /// on any other board, whatever is there may stall the bus.
+    /// </summary>
+    internal static bool IsAtQemuVirtBase => PhysToVirt(s_distBase) == PhysToVirt(QemuVirtGicdBase);
+
+    /// <summary>
     /// Brings the LPI/ITS path online if the platform reports an ITS, then
     /// registers the ARM64 MSI binder. Safe to call when no ITS is present
     /// as well: it logs and returns, leaving MsiRouting unregistered so callers
@@ -150,26 +165,54 @@ public static class GIC
 
     /// <summary>
     /// Initializes the GIC, auto-detecting v2 or v3.
-    /// Discovery priority: ACPI MADT → default QEMU addresses.
+    /// Discovery priority: a GICv3 in the device tree → ACPI MADT → default
+    /// QEMU addresses. The device tree comes first because it is there only
+    /// when the firmware or the bootloader's configuration means the kernel
+    /// to use it.
     /// </summary>
     public static unsafe void Initialize()
     {
-        // Priority 1: Try ACPI MADT (parsed by C code in kmain via acpi_early_init)
+        // The MADT is parsed by C code in kmain, via acpi_early_init.
         var acpiGic = AcpiGic.GetGicInfo();
-        if (acpiGic != null && acpiGic->Found != 0)
+        bool madtFound = acpiGic != null && acpiGic->Found != 0;
+
+        DeviceTree? tree = BootFirmware.DeviceTree;
+        if (tree is not null && DeviceTreeInterrupts.TryFindTimerLine(tree, out uint timerLine))
+        {
+            TimerIrq = timerLine;
+            Serial.Write("[GIC] Device tree: timer INTID ");
+            Serial.WriteNumber(timerLine);
+            Serial.Write("\n");
+        }
+
+        // Priority 1: the device tree
+        if (tree is not null && DeviceTreeInterrupts.TryFindGicV3(tree, out ulong treeDistBase, out ulong treeRedistBase, out ulong treeRedistLength))
+        {
+            s_distBase = treeDistBase;
+            s_isV3 = true;
+            Serial.Write("[GIC] Device tree: GICv3 GICD=0x");
+            Serial.WriteHex(treeDistBase);
+            Serial.Write(" GICR=0x");
+            Serial.WriteHex(treeRedistBase);
+            Serial.Write("\n");
+            InitializeVersion3(treeDistBase, treeRedistBase, treeRedistLength);
+            s_initialized = true;
+
+            // The tree's own ITS is not read. The MADT's belongs to the
+            // controller the MADT names, so it serves only when both agree.
+            bool sameController = madtFound && acpiGic->DistBase == treeDistBase;
+            InitializeMsi(sameController && acpiGic->ItsFound != 0 ? acpiGic->ItsBase : 0);
+            return;
+        }
+
+        // Priority 2: the ACPI MADT
+        if (madtFound)
         {
             s_distBase = acpiGic->DistBase;
             s_isV3 = acpiGic->Version >= GicVersionV3;
 
             if (s_isV3 && acpiGic->RedistBase != 0)
             {
-                // Default to sysreg-only (safe on hardware where GICD/GICR
-                // MMIO is inaccessible). When the firmware advertises an
-                // ITS, we MUST take the full MMIO path: LPI delivery
-                // requires GICR_PROPBASER/PENDBASER writes against the
-                // redistributor, and the redistributor walk to populate
-                // CurrentCpuRdBase, neither of which run in sysreg-only.
-                bool useSysregOnly = acpiGic->ItsFound == 0;
                 Serial.Write("[GIC] ACPI: GICv3 GICD=0x");
                 Serial.WriteHex(acpiGic->DistBase);
                 Serial.Write(" GICR=0x");
@@ -178,41 +221,10 @@ public static class GIC
                 {
                     Serial.Write(" ITS=0x");
                     Serial.WriteHex(acpiGic->ItsBase);
-                    Serial.Write(" (full MMIO for ITS)");
-                }
-                else
-                {
-                    Serial.Write(" (sysreg-only)");
                 }
                 Serial.Write("\n");
 
-                if (useSysregOnly)
-                {
-                    GICv3.Configure(PhysToVirt(acpiGic->DistBase), PhysToVirt(acpiGic->RedistBase));
-                    GICv3.Initialize(sysregOnly: true);
-                }
-                else
-                {
-                    DeviceMapper.EnsureMapped(acpiGic->DistBase);
-                    // The redistributor walk strides 128 KiB frames until
-                    // GICR_TYPER.Last, spanning the whole MADT-advertised
-                    // region, and one 2 MiB block only covers 16 frames, so
-                    // with more CPUs the walk would dereference past the
-                    // mapping and data-abort at boot. Map every 2 MiB block
-                    // the region touches (aligned loop so an unaligned
-                    // base+length still covers the tail block).
-                    ulong redistLength = acpiGic->RedistLength > 0 ? acpiGic->RedistLength : 1;
-                    ulong redistEnd = acpiGic->RedistBase + redistLength;
-                    for (ulong block = acpiGic->RedistBase & ~DeviceBlockOffsetMask; block < redistEnd; block += DeviceBlockSizeBytes)
-                    {
-                        DeviceMapper.EnsureMapped(block);
-                    }
-                    // Same PhysToVirt as the sysreg-only path: GICD/GICR
-                    // accesses must use the Device mapping just installed,
-                    // not the WB-cacheable TTBR0 identity alias.
-                    GICv3.Configure(PhysToVirt(acpiGic->DistBase), PhysToVirt(acpiGic->RedistBase));
-                    GICv3.Initialize(sysregOnly: false);
-                }
+                InitializeVersion3(acpiGic->DistBase, acpiGic->RedistBase, acpiGic->RedistLength);
             }
             else if (s_isV3)
             {
@@ -246,9 +258,9 @@ public static class GIC
             return;
         }
 
-        // Fallback: the QEMU virt machine's default addresses (no ACPI MADT;
-        // the GIC is not read from the device tree)
-        Serial.Write("[GIC] No DTB/ACPI, using default QEMU addresses\n");
+        // Fallback: the QEMU virt machine's default addresses (no ACPI MADT
+        // and no GICv3 in the device tree, where a GICv2 is not looked for)
+        Serial.Write("[GIC] No MADT and no device tree GICv3, using default QEMU addresses\n");
         s_distBase = PhysToVirt(QemuVirtGicdBase);
 
         // Map device MMIO into TTBR1 page tables before any MMIO access
@@ -280,6 +292,40 @@ public static class GIC
         {
             Serial.Write("[GIC] No ACPI: ITS discovery unavailable, MSI path disabled\n");
         }
+    }
+
+    /// <summary>
+    /// Maps the registers of a GICv3 and has the kernel set the distributor
+    /// and the redistributor up itself, with or without an ITS. Firmware may
+    /// leave them with no group enabled and affinity routing off (EDK2 clears
+    /// GICD_CTLR at ExitBootServices), and then no interrupt arrives, the
+    /// timer's included.
+    /// </summary>
+    /// <param name="distBase">GICD physical base.</param>
+    /// <param name="redistBase">GICR physical base.</param>
+    /// <param name="redistLength">Bytes of the GICR region, 0 when the firmware gives none.</param>
+    private static void InitializeVersion3(ulong distBase, ulong redistBase, ulong redistLength)
+    {
+        bool registersMapped = DeviceMapper.EnsureMapped(distBase);
+        // The redistributor walk strides 128 KiB frames until
+        // GICR_TYPER.Last, spanning the whole region the firmware
+        // advertises, and one 2 MiB block only covers 16 frames, so with
+        // more CPUs the walk would dereference past the mapping and
+        // data-abort at boot. Map every 2 MiB block the region touches
+        // (aligned loop so an unaligned base+length still covers the tail
+        // block).
+        ulong redistEnd = redistBase + (redistLength > 0 ? redistLength : 1);
+        for (ulong block = redistBase & ~DeviceBlockOffsetMask; block < redistEnd; block += DeviceBlockSizeBytes)
+        {
+            registersMapped &= DeviceMapper.EnsureMapped(block);
+        }
+
+        // GICD/GICR accesses must use the Device mapping just installed, not
+        // the WB-cacheable TTBR0 identity alias.
+        GICv3.Configure(PhysToVirt(distBase), PhysToVirt(redistBase));
+        // Registers that could not be mapped would data-abort on the first
+        // read: the system registers are what is left.
+        GICv3.Initialize(sysregOnly: !registersMapped);
     }
 
     /// <summary>

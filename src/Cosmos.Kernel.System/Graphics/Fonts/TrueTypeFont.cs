@@ -1,4 +1,4 @@
-// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
+﻿// This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System;
 using System.Collections.Generic;
@@ -272,7 +272,7 @@ public sealed class TrueTypeFont : Font
             return null;
         }
 
-        LunarLabs.Fonts.GlyphBitmap image = rendered.Image ?? throw new Exception($"{nameof(Image)} can not be null");
+        LunarLabs.Fonts.GlyphBitmap image = rendered.Image ?? throw new InvalidOperationException("The rasterizer returned no glyph image.");
         return new TrueTypeGlyph(image.Pixels, image.Width, image.Height, rendered.xOfs, rendered.yOfs, rendered.xAdvance);
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json.Nodes;
 
@@ -44,6 +45,10 @@ public class BuildFixture
     ];
 
     public string RootDir { get; }
+
+    /// <summary>The folder NuGet installs the packages of a build into.</summary>
+    public string PackagesDir { get; }
+
     public string ObjDir { get; }
     public string OutputDir { get; }
     public string ElfFile { get; }
@@ -111,9 +116,9 @@ public class BuildFixture
 
         // ASM source: DevKernel uses NuGet packages, so the ASM file the build actually
         // reads lives inside the user's NuGet cache, not the repo source tree.
-        string nugetHome = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
-                           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
-        AsmFile = Path.Combine(nugetHome, "cosmos.kernel.native.x64", CosmosVersion, "build", "Runtime", "Runtime.s");
+        PackagesDir = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
+                      ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        AsmFile = Path.Combine(PackagesDir, "cosmos.kernel.native.x64", CosmosVersion, "build", "Runtime", "Runtime.s");
 
         CFile = Path.Combine(RootDir, "examples", "DevKernel", "src", "C", "test.c");
         DevKernelCDir = Path.Combine(RootDir, "examples", "DevKernel", "src", "C");
@@ -238,17 +243,22 @@ public class BuildFixture
     /// Build a library named <paramref name="assemblyName"/> from
     /// <paramref name="source"/> in <paramref name="directory"/> and return the
     /// path of its assembly: a stand-in for the assembly of that name another
-    /// release ships.
+    /// release or a package ships. The library references the assembly at
+    /// <paramref name="reference"/> when one is given, and its build copies that
+    /// assembly beside its own.
     /// </summary>
-    public string BuildLibrary(string directory, string assemblyName, string source)
+    public string BuildLibrary(string directory, string assemblyName, string source, string? reference = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, $"{assemblyName}.csproj"),
-            """
+            $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <TargetFramework>net11.0</TargetFramework>
               </PropertyGroup>
+              <ItemGroup>
+                {(reference is null ? string.Empty : ReferenceByPath(reference))}
+              </ItemGroup>
             </Project>
             """);
         File.WriteAllText(Path.Combine(directory, "Library.cs"), source);
@@ -262,6 +272,46 @@ public class BuildFixture
         }
 
         return assembly;
+    }
+
+    /// <summary>
+    /// The project item that references the assembly at <paramref name="path"/>
+    /// by its path, the one Visual Studio writes for an assembly picked on disk.
+    /// </summary>
+    public static string ReferenceByPath(string path)
+    {
+        return $"<Reference Include=\"{Path.GetFileNameWithoutExtension(path)}\"><HintPath>{path}</HintPath></Reference>";
+    }
+
+    /// <summary>
+    /// Write version 1.0.0 of a package named <paramref name="id"/> into the
+    /// folder feed <paramref name="feedDir"/>, holding
+    /// <paramref name="files"/>: the path inside the package, then the file it
+    /// is copied from.
+    /// </summary>
+    public void CreatePackage(string feedDir, string id, IReadOnlyDictionary<string, string> files)
+    {
+        Directory.CreateDirectory(feedDir);
+        using ZipArchive package = ZipFile.Open(Path.Combine(feedDir, $"{id}.1.0.0.nupkg"), ZipArchiveMode.Create);
+        using (StreamWriter nuspec = new(package.CreateEntry($"{id}.nuspec").Open()))
+        {
+            nuspec.Write(
+                $"""
+                <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                  <metadata>
+                    <id>{id}</id>
+                    <version>1.0.0</version>
+                    <authors>Cosmos</authors>
+                    <description>A package of the build tests.</description>
+                  </metadata>
+                </package>
+                """);
+        }
+
+        foreach ((string path, string source) in files)
+        {
+            package.CreateEntryFromFile(source, path);
+        }
     }
 
     /// <summary>

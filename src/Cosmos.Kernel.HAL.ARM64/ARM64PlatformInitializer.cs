@@ -126,6 +126,12 @@ internal class ARM64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[ARM64HAL] Registering timer interrupt handler...\n");
         _timer.RegisterIRQHandler();
 
+        InitializeClock();
+    }
+
+    /// <inheritdoc />
+    public void InitializeClock()
+    {
         Serial.WriteString("[ARM64HAL] Initializing RTC...\n");
         new PL031Rtc().Initialize();
     }

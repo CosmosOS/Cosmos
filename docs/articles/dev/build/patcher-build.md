@@ -136,7 +136,7 @@ flowchart TD
 
 ## Detailed workflow
 
-1. **SetupPatcher** gathers output and reference assemblies, resolves plug references, and stores them in `$(IntermediateOutputPath)/cosmos`.
+1. **SetupPatcher** gathers output and reference assemblies, resolves plug references, and stores them in `$(IntermediateOutputPath)/cosmos`. From a package it takes the assembly of `lib/` or `runtimes/`, the one that holds the code. A package can also ship one under `ref/`, which only the C# compiler reads.
 
 2. **FindPluggedAssembliesTask** uses [`PlugScanner.FindPluggedAssemblies`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Patcher/PlugScanner.cs) to cross-reference plug targets against the candidate assemblies and produces `AssembliesToPatch`.
 
@@ -163,7 +163,7 @@ flowchart TD
 ## Outputs
 
 - Patched app assembly: `$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll`, the main project output after plug application.
-- Reference assemblies for ILC: `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patched where plugs apply; otherwise copied unmodified for resolution.
+- Reference assemblies for ILC: `$(IntermediateOutputPath)/cosmos/ref/*.dll`, patched where plugs apply; otherwise copied unmodified for resolution. An assembly that has a PDB has it beside it here too: ILC writes no debug information for a method whose symbols it does not find.
 - Cache keys: `$(IntermediateOutputPath)/cosmos/.patcher-hash`, one line per patched output, with the key of the inputs it was patched from.
 - Intermediate directories are created on demand under `$(IntermediateOutputPath)/cosmos/`.
 

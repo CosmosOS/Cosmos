@@ -151,7 +151,8 @@ Write-Host "Kernel target frameworks: $($KernelTfms -join ' ')" -ForegroundColor
 
 # Stage the builds of one architecture, one folder per target framework
 # (artifacts/multiarch/<project>/<arch>/<tfm>/), which Directory.MultiArch.targets
-# packs as runtimes/linux-<arch>/lib/<tfm>/.
+# packs as runtimes/linux-<arch>/lib/<tfm>/. The PDB goes with the assembly: ILC
+# reads it to describe the assembly's code to the debugger.
 function Stage-MultiArch([string]$Arch) {
     foreach ($proj in $MultiArchProjects) {
         foreach ($tfm in $KernelTfms) {
@@ -161,9 +162,9 @@ function Stage-MultiArch([string]$Arch) {
             $sourcePath2 = "artifacts/bin/$proj/release_${tfm}/$proj.dll"
 
             if (Test-Path $sourcePath1) {
-                Copy-Item $sourcePath1 $destPath
+                Copy-Item $sourcePath1, ([IO.Path]::ChangeExtension($sourcePath1, '.pdb')) $destPath -ErrorAction Stop
             } elseif (Test-Path $sourcePath2) {
-                Copy-Item $sourcePath2 $destPath
+                Copy-Item $sourcePath2, ([IO.Path]::ChangeExtension($sourcePath2, '.pdb')) $destPath -ErrorAction Stop
             } else {
                 Write-Error "No $tfm build of $proj for $Arch"
                 exit 1

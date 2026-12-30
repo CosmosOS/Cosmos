@@ -209,6 +209,23 @@
     <Copy SourceFiles="@(AssembliesToCopy)"
           DestinationFiles="@(AssembliesToCopy->'%(PatcherOutputPath)')"
           SkipUnchangedFiles="true" />
+
+    <!-- The PDB of each copied assembly goes with it, as the patcher writes one
+         beside each assembly it patches: ILC looks for symbols next to the
+         assembly, and gives a method without them no scope and no lines. The
+         debugger then shows every static field of the kernel as a local of
+         that method, on a line of another one. -->
+    <ItemGroup>
+      <_SymbolsToCopy Include="@(AssembliesToCopy->'%(RootDir)%(Directory)%(Filename).pdb')" />
+      <_SymbolsToCopy>
+        <SymbolsOutputPath>$([System.IO.Path]::ChangeExtension('%(PatcherOutputPath)', '.pdb'))</SymbolsOutputPath>
+      </_SymbolsToCopy>
+      <_SymbolsToCopy Remove="@(_SymbolsToCopy)" Condition="!Exists('%(FullPath)')" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(_SymbolsToCopy)"
+          DestinationFiles="@(_SymbolsToCopy->'%(SymbolsOutputPath)')"
+          SkipUnchangedFiles="true" />
   </Target>
 
   <!-- Clean target to remove the asm folder -->
