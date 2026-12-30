@@ -213,7 +213,8 @@ internal static unsafe class MethodGcInfoLookup
         record = null;
 
         // Validate the exception frame header.
-        if (header[0] != 1 ||
+        if (header == null || headerEnd <= header || headerEnd - header < 12 ||
+            header[0] != 1 ||
             header[1] != (DW_EH_PE_pcrel | DW_EH_PE_sdata4) ||
             header[2] != DW_EH_PE_udata4 ||
             header[3] != (DW_EH_PE_datarel | DW_EH_PE_sdata4))
