@@ -56,7 +56,7 @@ internal static unsafe partial class GarbageCollector
         nuint ip = startIp;
 
         // Frame 0 — the captured frame; its REGDISPLAY came straight from the capture stub.
-        if (RunFrame(rd0, ip, threadStackEnd) == FrameResult.Stop)
+        if (RunFrame(rd0, ip, threadStackEnd, out MethodGcInfoLookup.MethodCFIInfo cfi) == FrameResult.Stop)
         {
             return;
         }
@@ -67,9 +67,9 @@ internal static unsafe partial class GarbageCollector
         nuint prevSp = rd0->SP;
         for (int i = 0; i < MaxPreciseFrames; i++)
         {
-            if (!ExceptionHelper.UnwindOneFrameWithCFI(ref st, ip))
+            if (!ExceptionHelper.UnwindOneFrameWithCFI(ref st, ip, in cfi))
             {
-                // No CFI for this IP — treat the rest of the stack conservatively and stop.
+                // This frame's CIE could not be parsed: scan the rest of the stack conservatively and stop.
                 if (prevSp != 0 && prevSp < threadStackEnd)
                 {
                     ScanMemoryRange((nint*)prevSp, (nint*)threadStackEnd);
@@ -90,7 +90,7 @@ internal static unsafe partial class GarbageCollector
 
             REGDISPLAY rd = default;
             ExceptionHelper.ProjectRegDisplay(ref st, &rd);
-            if (RunFrame(&rd, ip, threadStackEnd) == FrameResult.Stop)
+            if (RunFrame(&rd, ip, threadStackEnd, out cfi) == FrameResult.Stop)
             {
                 return;
             }
@@ -98,32 +98,30 @@ internal static unsafe partial class GarbageCollector
     }
 
     /// <summary>
-    /// Reports the GC roots live in one frame. Returns <see cref="FrameResult.Stop"/> (after a
-    /// conservative scan of the remaining stack) when the frame has no usable GCInfo.
+    /// Resolves the frame's CFI and reports its live GC roots. On <see cref="FrameResult.Continue"/>,
+    /// <paramref name="cfi"/> describes the same physical frame and can be reused to unwind it.
     /// </summary>
-    private static FrameResult RunFrame(REGDISPLAY* rd, nuint ip, nuint threadStackEnd)
+    private static FrameResult RunFrame(REGDISPLAY* rd, nuint ip, nuint threadStackEnd, out MethodGcInfoLookup.MethodCFIInfo cfi)
     {
         nuint sp = rd->SP;
         if (sp == 0 || sp >= threadStackEnd)
         {
+            cfi = default;
             return FrameResult.Stop;
         }
 
-        if (!MethodGcInfoLookup.TryGetMethodGcInfo(ip, out MethodGcInfoLookup.MethodGcInfo mi) || mi.GcInfo == null)
+        if (!MethodGcInfoLookup.TryGetMethodCFI(ip, out cfi))
         {
-            // No GCInfo for this IP. A hand-written asm trampoline (RhpCallCatchFunclet /
-            // RhpCallFilterFunclet / RhpThrowEx) still carries .cfi directives — it just has no
-            // .dotnet_eh_table LSDA. Its own frame holds no managed references the managed frames on
-            // either side don't already report via their register save locations (the in-flight
-            // exception object is reported by the funclet's / RhThrowEx's `ex` slot deeper on the
-            // stack), so step through it and keep the precise walk going. Only when there is no CFI
-            // at all (IRQ entry, the bootloader) do we conservatively scan the rest and stop.
-            if (MethodGcInfoLookup.TryGetMethodCFI(ip, out _))
-            {
-                return FrameResult.Continue;
-            }
+            // Without unwind information we can only scan the remaining stack conservatively.
             ScanMemoryRange((nint*)sp, (nint*)threadStackEnd);
             return FrameResult.Stop;
+        }
+
+        if (!MethodGcInfoLookup.TryGetMethodGcInfo(ip, in cfi, out MethodGcInfoLookup.MethodGcInfo mi) || mi.GcInfo == null)
+        {
+            // Assembly trampolines have unwind information but no managed slots of their own.
+            // Keep their CFI so the walk can reach the managed caller.
+            return FrameResult.Continue;
         }
 
         // A funclet (catch / filter / finally body) carries no GCInfo of its own — it shares the

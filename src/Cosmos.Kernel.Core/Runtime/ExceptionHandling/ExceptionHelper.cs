@@ -92,7 +92,7 @@ internal static unsafe partial class ExceptionHelper
 
     /// <summary>
     /// Seed an <see cref="UnwindState"/> from a <see cref="REGDISPLAY"/> and an instruction pointer,
-    /// ready for <see cref="UnwindOneFrameWithCFI"/>. All register rules start as <c>SameValue</c>.
+    /// ready for <see cref="UnwindOneFrameWithCFI(ref UnwindState, nuint)"/>. All register rules start as <c>SameValue</c>.
     /// </summary>
     internal static partial void SeedUnwindStateFromRegDisplay(ref UnwindState s, REGDISPLAY* rd, nuint ip);
 
@@ -401,6 +401,14 @@ internal static unsafe partial class ExceptionHelper
             return false;
         }
 
+        return UnwindOneFrameWithCFI(ref state, returnAddress, in cfi);
+    }
+
+    /// <summary>
+    /// Unwinds one frame using the CFI already resolved for <paramref name="returnAddress"/>.
+    /// </summary>
+    internal static bool UnwindOneFrameWithCFI(ref UnwindState state, nuint returnAddress, in MethodGcInfoLookup.MethodCFIInfo cfi)
+    {
         if (!DwarfCfiParser.ParseCIE(cfi.pCIE, out int codeAlignFactor, out int dataAlignFactor,
                                      out byte returnAddressReg, out byte* initialInstructions, out byte* initialInstructionsEnd))
         {
