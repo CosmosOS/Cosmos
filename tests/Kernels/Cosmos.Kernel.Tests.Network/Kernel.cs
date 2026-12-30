@@ -389,6 +389,20 @@ public class Kernel : Sys.Kernel
     private const string SocketDisposed = "ObjectDisposedException";
     private static string? s_acceptCallOutcome;
 
+    // The cells on Connect and Listen on a socket that holds a connection:
+    // their ports, and how a Connect on a thread of its own ended, null while
+    // it has not.
+    private const ushort ConnectOncePeerPort = 40170;
+    private const ushort ConnectAcceptedListenPort = 6090;
+    private const ushort ConnectAcceptedPeerPort = 40171;
+    private const ushort ConnectListenerPort = 6091;
+    private const ushort ConnectListenerPeerPort = 40173;
+    private const ushort ConnectRetryPeerPort = 40175;
+    private const ushort DroppedSocketListenPort = 6092;
+    private const ushort DroppedSocketPeerPort = 40176;
+    private const string MustNotListen = "InvalidOperationException: You may not perform this operation after calling the Listen method.";
+    private static string? s_connectCallOutcome;
+
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
     // -1 for an exception, and the error of a SocketException it threw;
@@ -490,7 +504,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 120);
+        TR.Start("Network Tests", expectedTests: 125);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -666,6 +680,16 @@ public class Kernel : Sys.Kernel
         TR.Run("TcpListener_PendingNeedsStart", TestTcpListenerPendingNeedsStart);
         TR.Run("Socket_ClosedMembersThrow", TestSocketClosedMembersThrow);
         TR.Run("Socket_MembersThrowDuringClose", TestSocketMembersThrowDuringClose);
+
+        // Connect and Listen on a socket that already connects, is connected
+        // or listens, which keeps what it holds, then the connects that go
+        // through: another try after one that failed, and a new socket at the
+        // address of one nobody closed
+        TR.Run("Socket_ConnectOnce", TestSocketConnectOnce);
+        TR.Run("Socket_ConnectOnAccepted", TestSocketConnectOnAccepted);
+        TR.Run("Socket_ConnectOnListener", TestSocketConnectOnListener);
+        TR.Run("Socket_ConnectRetries", TestSocketConnectRetries);
+        TR.Run("Socket_NewAtDroppedAddress", TestSocketNewAtDroppedAddress);
 
         // .NET's addresses and end points: compared, hashed and formatted by
         // their value, of both IP versions, and what a socket does with an
@@ -7742,6 +7766,347 @@ public class Kernel : Sys.Kernel
             server.Close();
             NetworkManager.Primary = primary;
             UnregisterSecondAdapter(second);
+        }
+    }
+
+    // ==================== Socket connects once ====================
+
+    /// <summary>
+    /// Makes the second adapter the primary one, whose address a socket's
+    /// Connect takes, so that a scripted peer gets its SYN.
+    /// </summary>
+    /// <returns>Whether the manager took the adapter; the cell failed otherwise.</returns>
+    private static bool RegisterPrimaryAdapter(RecordingNetworkDevice device)
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        if (!NetworkManager.RegisterDevice(device))
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return false;
+        }
+
+        NetworkManager.Primary = NetworkManager.GetAdapter(NetworkManager.DeviceCount - 1);
+        return true;
+    }
+
+    /// <summary>Makes the profile's NIC the primary adapter again, and takes the second one out.</summary>
+    private static void UnregisterPrimaryAdapter(RecordingNetworkDevice device)
+    {
+        NetworkManager.Primary = NetworkManager.GetAdapter(0);
+        UnregisterSecondAdapter(device);
+    }
+
+    /// <summary>
+    /// Has <paramref name="socket"/> connect to a scripted peer through the
+    /// primary adapter, on a thread of its own, and waits for its SYN.
+    /// </summary>
+    /// <returns>The peer and the sequence number its answer acknowledges, or <see langword="null"/> once the cell failed: no SYN came.</returns>
+    private static (ScriptedTcpPeer Peer, uint Acknowledgment)? StartConnect(RecordingNetworkDevice primary, Socket socket, ushort peerPort)
+    {
+        // The socket picks its port, so this peer only reads the SYN, and has
+        // the MAC address cached for it to leave.
+        ScriptedTcpPeer reader = PeerOf(primary, 0, peerPort);
+        int mark = reader.Mark;
+        IPEndPoint remote = new(new IPAddress(s_scriptedPeer.ToBytes()), peerPort);
+        Volatile.Write(ref s_connectCallOutcome, null);
+        new Thread(() => Volatile.Write(ref s_connectCallOutcome, OutcomeOf(() => socket.Connect(remote)))).Start();
+
+        long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            foreach ((TcpPacket Segment, long Time) sent in reader.SegmentsSince(mark))
+            {
+                if (sent.Segment._syn && sent.Segment.DestinationPort == peerPort)
+                {
+                    return (PeerOf(primary, sent.Segment.SourcePort, peerPort), sent.Segment.SequenceNumber + 1);
+                }
+            }
+
+            Thread.Sleep(1);
+        }
+
+        Assert.Fail("Connect should send a SYN to the peer, its outcome " + (Volatile.Read(ref s_connectCallOutcome) ?? "still waiting"));
+        return null;
+    }
+
+    /// <summary>How the Connect of <see cref="StartConnect"/> ended, or "still waiting" after two seconds.</summary>
+    private static string WaitConnectOutcome()
+    {
+        long deadline = Stopwatch.GetTimestamp() + (2 * Stopwatch.Frequency);
+        while (Volatile.Read(ref s_connectCallOutcome) is null && Stopwatch.GetTimestamp() < deadline)
+        {
+            Thread.Sleep(1);
+        }
+
+        return Volatile.Read(ref s_connectCallOutcome) ?? "still waiting";
+    }
+
+    /// <summary>
+    /// Whether both Connect overloads throw <paramref name="connect"/> on
+    /// <paramref name="socket"/>, and Listen <paramref name="listen"/> when
+    /// one is given. Stops at the first that does not, since a Connect that
+    /// goes through may wait five seconds for its answer.
+    /// </summary>
+    private static bool CheckConnectRefused(Socket socket, string state, string connect, string? listen)
+    {
+        IPEndPoint remote = new(IPAddress.Parse("10.0.2.2"), TcpClosedPort);
+        string outcome = OutcomeOf(() => socket.Connect(remote));
+        if (outcome == connect)
+        {
+            outcome = OutcomeOf(() => socket.Connect(remote.Address, remote.Port));
+        }
+
+        if (outcome != connect)
+        {
+            Assert.Fail("Connect on a socket " + state + " should throw " + connect + ", got " + outcome);
+            return false;
+        }
+
+        if (listen is not null)
+        {
+            outcome = OutcomeOf(() => socket.Listen(1));
+            if (outcome != listen)
+            {
+                Assert.Fail("Listen on a socket " + state + " should throw " + listen + ", got " + outcome);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string SocketErrorOutcome(SocketError error)
+    {
+        return "SocketException " + (int)error;
+    }
+
+    private static void TestSocketConnectOnce()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            if (StartConnect(primary, socket, ConnectOncePeerPort) is not { } connect)
+            {
+                return;
+            }
+
+            // While the first Connect waits for the peer's answer, then once
+            // it connected.
+            peer = connect.Peer;
+            string invalid = SocketErrorOutcome(SocketError.InvalidArgument);
+            if (!CheckConnectRefused(socket, "another thread connects", SocketErrorOutcome(SocketError.AlreadyInProgress), invalid))
+            {
+                return;
+            }
+
+            peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: connect.Acknowledgment);
+            string outcome = WaitConnectOutcome();
+            Assert.True(outcome == "no exception" && socket.Connected, "The first Connect should end once the peer answered, got " + outcome);
+            if (!CheckConnectRefused(socket, "that is connected", SocketErrorOutcome(SocketError.IsConnected), invalid))
+            {
+                return;
+            }
+
+            CheckHoldsConnection(socket, peer, ConnectOncePeerPort);
+        }
+        finally
+        {
+            socket.Close(0);
+            peer?.Remove();
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    /// <summary>Checks that <paramref name="socket"/> reads what the peer sends, and that closing it sends that peer a FIN.</summary>
+    private static void CheckHoldsConnection(Socket socket, ScriptedTcpPeer peer, int peerPort)
+    {
+        peer.Send(TcpFlags.PSH | TcpFlags.ACK, [1, 2, 3, 4]);
+        int available = socket.Available;
+        int mark = peer.Mark;
+        socket.Close(0);
+        bool fin = WaitForFin(peer, mark, peerPort);
+        Assert.True(available == 4 && fin,
+            "The socket should keep its connection: the peer's 4 bytes gave Available " + available + ", and Close sent it a FIN: " + (fin ? "yes" : "no"));
+    }
+
+    private static void TestSocketConnectOnAccepted()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, ConnectAcceptedListenPort, ConnectAcceptedPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        const int resetPeerPort = ConnectAcceptedPeerPort + 1;
+        ScriptedTcpPeer resetting = PeerOf(second, ConnectAcceptedListenPort, resetPeerPort);
+        Socket? reset = null;
+        try
+        {
+            string connected = SocketErrorOutcome(SocketError.IsConnected);
+            string invalid = SocketErrorOutcome(SocketError.InvalidArgument);
+            if (!CheckConnectRefused(scripted.Accepted, "that Accept returned", connected, invalid))
+            {
+                return;
+            }
+
+            // A connection the peer reset is still the socket's.
+            resetting.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            resetting.Send(TcpFlags.ACK);
+            if (!scripted.Listener.Poll(1_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The port should hold the second peer's connection to accept");
+                return;
+            }
+
+            reset = scripted.Listener.Accept();
+            resetting.Send(TcpFlags.RST | TcpFlags.ACK);
+            if (!CheckConnectRefused(reset, "whose peer reset the connection", connected, invalid))
+            {
+                return;
+            }
+
+            CheckHoldsConnection(scripted.Accepted, scripted.Peer, ConnectAcceptedPeerPort);
+        }
+        finally
+        {
+            reset?.Close(0);
+            resetting.Remove();
+            CloseScriptedPeer(scripted, second);
+        }
+    }
+
+    private static void TestSocketConnectOnListener()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, ConnectListenerPort, 1);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        ScriptedTcpPeer peer = PeerOf(second, ConnectListenerPort, ConnectListenerPeerPort);
+        ScriptedTcpPeer late = PeerOf(second, ConnectListenerPort, ConnectListenerPeerPort + 1);
+        try
+        {
+            CheckConnectRefused(listener, "that listens", MustNotListen, listen: null);
+
+            // The socket still has its port: it answers a peer, and no longer
+            // does once the socket closed.
+            List<TcpPacket> open = peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            listener.Close();
+            List<TcpPacket> closed = late.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            Assert.True(IsSynAck(open) && closed.Count == 1 && closed[0]._rst,
+                "The port should answer a SYN with a SYN|ACK, then with a reset once its socket closed, got " + DescribeAnswers(open) + ", then " + DescribeAnswers(closed));
+        }
+        finally
+        {
+            listener.Close();
+            late.Remove();
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestSocketConnectRetries()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            // The same exception twice from an adapter without an address,
+            // then a Connect the peer refuses, then one it takes.
+            const string noAddress = "InvalidOperationException: No IPv4 configuration on the primary network device";
+            if (!CheckConnectRefused(socket, "on an adapter without an address", noAddress, listen: null))
+            {
+                return;
+            }
+
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            if (StartConnect(primary, socket, ConnectRetryPeerPort) is not { } refused)
+            {
+                return;
+            }
+
+            peer = refused.Peer;
+            peer.Send(TcpFlags.RST | TcpFlags.ACK, acknowledgment: refused.Acknowledgment);
+            string first = WaitConnectOutcome();
+            if (StartConnect(primary, socket, ConnectRetryPeerPort) is not { } taken)
+            {
+                return;
+            }
+
+            peer = taken.Peer;
+            peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: taken.Acknowledgment);
+            string second = WaitConnectOutcome();
+            Assert.True(first == SocketErrorOutcome(SocketError.ConnectionRefused) && second == "no exception" && socket.Connected,
+                "A socket whose Connect was refused should connect on the next try, got " + first + ", then " + second);
+        }
+        finally
+        {
+            socket.Close(0);
+            peer?.Remove();
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    // Runs a constructor of Socket on an object that has run one.
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = ".ctor")]
+    private static extern void ConstructAgain(Socket socket, DotNetAddressFamily addressFamily, SocketType socketType, ProtocolType protocolType);
+
+    private static void TestSocketNewAtDroppedAddress()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        (ScriptedTcpPeer Peer, Socket Listener, Socket Accepted)? accepted = AcceptScriptedPeer(second, DroppedSocketListenPort, DroppedSocketPeerPort, ScriptedPeerWindow, ScriptedPeerSegmentSize);
+        if (accepted is not { } scripted)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            // The plugs know a socket by its address. One constructed where a
+            // socket nobody closed was finds that one's connection there, as
+            // when the collector gives the address out again.
+            Socket socket = scripted.Accepted;
+            socket.ReceiveTimeout = 4321;
+            int mark = scripted.Peer.Mark;
+            ConstructAgain(socket, DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            bool fin = WaitForFin(scripted.Peer, mark, DroppedSocketPeerPort);
+            int timeout = socket.ReceiveTimeout;
+            bool bound = socket.LocalEndPoint is not null;
+            Assert.True(fin && timeout == 0 && !bound,
+                "A new socket should start empty and the dropped one's connection close, got ReceiveTimeout " + timeout + ", LocalEndPoint " + (bound ? "set" : "null")
+                + ", a FIN to the peer: " + (fin ? "yes" : "no"));
+
+            string outcome = OutcomeOf(() => socket.Connect(new IPEndPoint(IPAddress.Parse("10.0.2.2"), TcpClosedPort)));
+            Assert.True(outcome == SocketErrorOutcome(SocketError.ConnectionRefused),
+                "The new socket's Connect should reach the host, which refuses it, got " + outcome);
+        }
+        finally
+        {
+            CloseScriptedPeer(scripted, second);
         }
     }
 

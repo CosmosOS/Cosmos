@@ -67,6 +67,15 @@ public static class SocketPlug
     {
         int id = GetId(aThis);
 
+        // An entry here is the one of a socket nobody closed, whose address
+        // the collector gave to this one. What it held is closed first, as
+        // .NET's finalizer closes it: this socket would start with that
+        // connection, and its Connect would be refused.
+        if (s_protocolTypes.ContainsKey(id))
+        {
+            Close(aThis, 0);
+        }
+
         if (protocolType == ProtocolType.Udp)
         {
             if (socketType != SocketType.Dgram)
@@ -331,11 +340,16 @@ public static class SocketPlug
         if (GetProtocol(aThis) == ProtocolType.Tcp)
         {
             // A second Listen sets the backlog of the same listening
-            // connection, as listen(2) does.
-            if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm) || sm.Status != Status.LISTEN)
+            // connection, and a socket that connected cannot listen, its
+            // connection ended or not, as with listen(2).
+            if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
             {
                 StartTcp(aThis);
                 sm = s_tcpStateMachines[id];
+            }
+            else if (sm.Status != Status.LISTEN)
+            {
+                throw new SocketException((int)SocketError.InvalidArgument);
             }
 
             sm.Listen(backlog);
@@ -472,7 +486,29 @@ public static class SocketPlug
     public static void ConnectTcp(Socket aThis, IPAddress address, int port)
     {
         int id = GetId(aThis);
+
+        // Refused as .NET's Connect refuses it: the new connection would take
+        // the place of the one the socket holds, which nothing could close
+        // any more. A connect that fails takes its own off the socket, so the
+        // application may try again.
+        if (s_tcpStateMachines.TryGetValue(id, out TcpConnection? held))
+        {
+            Status status = held.Status;
+            if (status == Status.LISTEN)
+            {
+                throw new InvalidOperationException("You may not perform this operation after calling the Listen method.");
+            }
+
+            // Another thread's connect is under way; .NET's waits with it.
+            bool connecting = status is Status.SYN_SENT or Status.SYN_RECEIVED;
+            throw new SocketException((int)(connecting ? SocketError.AlreadyInProgress : SocketError.IsConnected));
+        }
+
+        // Both addresses are read before the socket holds a connection: an
+        // exception after that would leave it one, and the next try refused.
         Address4 remoteAddress = ToConnectAddress(address);
+        Address localAddress = NetworkManager.Primary.IPConfig?.Address
+            ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
 
         // Create endpoint if not bound
         s_endpoints.TryAdd(id, new IPEndPoint(address, port));
@@ -480,16 +516,9 @@ public static class SocketPlug
         StartTcp(aThis);
         TcpConnection sm = s_tcpStateMachines[id];
 
-        if (sm.Status == Status.ESTABLISHED)
-        {
-            Log.WriteString("[SocketPlug] Client must be closed before setting a new connection.\n");
-            throw new Exception("Client must be closed before setting a new connection.");
-        }
-
         sm.RemoteEndPoint.Address = remoteAddress;
         sm.RemoteEndPoint.Port = (ushort)port;
-        sm.LocalEndPoint.Address = NetworkManager.Primary.IPConfig?.Address
-            ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
+        sm.LocalEndPoint.Address = localAddress;
         sm.LocalEndPoint.Port = TcpConnection.GetDynamicPort();
 
         s_remoteEndPoints[id] = new IPEndPoint(address, sm.RemoteEndPoint.Port);
