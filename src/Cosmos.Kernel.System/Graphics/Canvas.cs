@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Display;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
@@ -190,20 +191,23 @@ public class Canvas
     /// <summary>
     /// Pending dirty rectangles in unspecified order. A conservative superset
     /// of writes to the base Canvas buffer; valid until the next modification.
-    /// Use from the owning canvas thread.
     /// </summary>
     internal ReadOnlySpan<Rectangle> DirtyRegions =>
         _dirtyRegions is null ? ReadOnlySpan<Rectangle>.Empty : _dirtyRegions.Regions;
 
     /// <summary>
-    /// Resets pending invalidations after a complete successful presentation.
+    /// Resets pending invalidations, before a complete presentation.
     /// A previously exposed buffer remains fully dirty.
     /// </summary>
     internal void ClearDirtyRegions()
     {
-        if (!_bufferExposed)
+        _dirtyRegions?.Clear();
+
+        // Read after the reset, so that a GetBuffer on another thread is either
+        // seen here or marks the surface itself.
+        if (Volatile.Read(ref _bufferExposed))
         {
-            _dirtyRegions?.Clear();
+            _dirtyRegions?.MarkAllDirty();
         }
     }
 
@@ -450,6 +454,15 @@ public class Canvas
             return;
         }
 
+        // Before the copy: a pixel another thread draws from here on is either
+        // copied below or still pending afterwards.
+        bool complete = columns == Width && rows == Height;
+        if (complete)
+        {
+            ClearDirtyRegions();
+        }
+
+        bool presented = false;
         try
         {
             Span<int> target = framebuffer.As<int>();
@@ -464,10 +477,7 @@ public class Canvas
             }
 
             display.Flush(0, 0, columns, rows);
-            if (columns == Width && rows == Height && !_display.IsWithdrawn)
-            {
-                ClearDirtyRegions();
-            }
+            presented = !_display.IsWithdrawn;
         }
         catch (InvalidOperationException)
         {
@@ -475,6 +485,13 @@ public class Canvas
             // down between the check and the copy: the display is going away,
             // and the next call sees it withdrawn.
             return;
+        }
+        finally
+        {
+            if (complete && !presented)
+            {
+                _dirtyRegions?.MarkAllDirty();
+            }
         }
     }
 
@@ -518,7 +535,7 @@ public class Canvas
     /// </summary>
     public int[]? GetBuffer()
     {
-        _bufferExposed = true;
+        Volatile.Write(ref _bufferExposed, true);
         _dirtyRegions?.MarkAllDirty();
         return _buffer;
     }
@@ -549,6 +566,8 @@ public class Canvas
                 _buffer[targetIndex + column] = colors[sourceIndex + column].ToArgb();
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -590,6 +609,8 @@ public class Canvas
         {
             Array.Copy(colors, sourceStart + (row * width), _buffer, targetStart + (row * Width), columns);
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -679,13 +700,14 @@ public class Canvas
         // destination lands on a source row not yet read, so rows go
         // bottom-up. Within a row Array.Copy handles the overlap itself.
         bool rowsBackward = destinationY > sourceY;
-        MarkDirty(destinationX, destinationY, copyWidth, copyHeight);
 
         for (int r = 0; r < copyHeight; r++)
         {
             int row = rowsBackward ? copyHeight - 1 - r : r;
             Array.Copy(_buffer, (sourceY + row) * Width + sourceX, _buffer, (destinationY + row) * Width + destinationX, copyWidth);
         }
+
+        MarkDirty(destinationX, destinationY, copyWidth, copyHeight);
     }
 
     /// <summary>
@@ -1107,7 +1129,6 @@ public class Canvas
 
         int argb = color.ToArgb();
         int alpha = color.A;
-        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             Span<int> target = _buffer.AsSpan(((top + row) * Width) + left, columns);
@@ -1122,6 +1143,8 @@ public class Canvas
                 target[column] = AlphaBlend(argb, target[column], alpha);
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -1652,6 +1675,10 @@ public class Canvas
         _dirtyRegions?.MarkAllDirty();
     }
 
+    // Call it once the pixels are written. Another thread can be in Display:
+    // marked before that, they could be reset there without having been copied.
+    // A draw that reads a caller's array marks before as well, since it throws
+    // midway when the array is too short.
     private void MarkDirty(int x, int y, int width, int height)
     {
         _dirtyRegions?.MarkDirty(new Rectangle(x, y, width, height));
@@ -1735,6 +1762,8 @@ public class Canvas
                 targetRow[column] = DrawOver(sourceRow[column], targetRow[column], opacity);
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -1819,6 +1848,8 @@ public class Canvas
             previousSourceY = sourceY;
             previousRowOpaque = rowOpaque;
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
