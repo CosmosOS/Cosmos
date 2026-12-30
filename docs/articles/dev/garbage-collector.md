@@ -288,7 +288,7 @@ flowchart TD
     S5 -->|none| FAIL
 ```
 
-`TlabSize` is 8 KiB. Step 3 is what keeps a partially live segment usable: after a sweep, surviving objects chop the free space into blocks smaller than 8 KiB, so a refill that insisted on a full-size TLAB would always fail there and grow the heap instead; taking the largest block whole as a smaller-than-usual TLAB recycles that space.
+`TlabSize` is 8 KiB. Step 3 is what keeps a partially live segment usable: after a sweep, surviving objects chop the free space into blocks smaller than 8 KiB, so a refill that insisted on a full-size TLAB would always fail there and grow the heap instead; taking the largest block whole as a smaller-than-usual TLAB recycles that space. The search gives up after 16 blocks too small for the object (`MaxUnfitBlocks`), because the size class it starts from can hold thousands of small TLAB tails, and walking them all would make every refill slower than the last.
 
 Note the overall ordering: the heap grows before a collection is attempted. `Collect` only runs once the page allocator itself has nothing left to give, and if the refill retry after it also fails, allocation returns null.
 
@@ -557,7 +557,7 @@ Retiring the conservative path is the keystone: once every thread can be scanned
 
 ## Tests
 
-The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 100 tests (`make test KERNEL=GarbageCollector`). Highlights:
+The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 101 tests (`make test KERNEL=GarbageCollector`). Highlights:
 
 - exact collection accounting (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - weak and dependent handle behavior (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), and the handle store growing under two threads at once (`GC_HandleStore_ConcurrentSegmentGrowth`),
@@ -568,7 +568,7 @@ The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](
 - objects of a type the type loader builds while the kernel runs (`GC_RuntimeBuiltType_*`, in `RuntimeBuiltTypeTests.cs`): marked and kept with what they reference, found behind an interior pointer, kept on the pinned heap, and stepped over by the sweep by their size,
 - multithreaded allocation under repeated collections (`GC_MultithreadChurnUnderCollect`),
 - a collection run by a worker thread while the main thread, on the bootloader stack, is switched out (`GC_CollectFromWorkerThread`),
-- TLAB accounting and gap stamping (`GC_TLAB_*`),
+- TLAB accounting, gap stamping and the cost of a refill beside small gaps (`GC_TLAB_*`),
 - the memory info wiring (`GC_Info_*`),
 - finalization on the collecting thread (`GC_Finalizer_*`, in `FinalizerTests.cs`): finalizers run once per registration and only for unreachable objects, resurrection, suppression and re-registration (the suppressed flag beside the thin lock, left stale in a recycled header word, and on an object a collection dropped), the order against weak and dependent handles, finalizers that allocate, collect or throw, allocations made with interrupts masked, and the pending count and `GC.MaxGeneration`,
 - the finalizer thread (`GC_FinalizerThread_*`, in `FinalizerThreadTests.cs`, and `GC_FinalizerThread_OnByDefault` first of all, which checks `Kernel.Start` turned it on and turns it off for the cells that check the collecting thread): starting, stopping and restarting it, waiting for its passes, including one a stop cuts into, and the same finalizer behavior run from that thread.

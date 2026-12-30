@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -27,7 +28,7 @@ public class Kernel : Sys.Kernel
         Serial.WriteString("[GarbageCollector] Starting tests...\n");
 
         TR.Start("GarbageCollector Tests",
-            expectedTests: 53 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
+            expectedTests: 54 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
 
         // First: Kernel.Start turned the finalizer thread on, CosmosEnableFinalizerThread being on
         // in this kernel. The cells below check the collector with the finalizers run inline, on
@@ -104,6 +105,7 @@ public class Kernel : Sys.Kernel
         TR.Run("GC_TLAB_PreciseLessOrEqualTotal", TestTlabPreciseLessOrEqualTotal);
         TR.Run("GC_TLAB_SurvivalAfterCollect", TestTlabSurvivalAfterCollect);
         TR.Run("GC_TLAB_GapStampedOnCollect", TestTlabGapStampedOnCollect);
+        TR.Run("GC_TLAB_RefillCostIgnoresUnfitGaps", TestTlabRefillCostIgnoresUnfitGaps);
 
         // Finalizer Tests
         FinalizerTests.RunAll();
@@ -1764,6 +1766,64 @@ public class Kernel : Sys.Kernel
         }
 
         Assert.Equal(147, arr[49], "TLAB: post-collect allocation data integrity");
+    }
+
+    // GC_TLAB_RefillCostIgnoresUnfitGaps. An allocation that does not fit what is left of a TLAB
+    // files the rest as a free block. A network stack that sends datagrams files one per TLAB.
+    private const int UnfitGapCount = 16000;
+
+    // Leaves about 1270 bytes of a TLAB, which the next array of this length does not fit in.
+    private const int GapLeavingLength = 6900;
+
+    // Filed under the same size class as those gaps, and larger than they are.
+    private const int UnfitRequestLength = 1400;
+    private const int UnfitRequestsPerRefill = 5;
+    private const int GapRefillsPerSample = 200;
+    private const int GapRefillSamples = 5;
+
+    // How many times longer the refills may take with the gaps on the lists.
+    private const int MaxGapRefillSlowdown = 5;
+
+    private static void TestTlabRefillCostIgnoresUnfitGaps()
+    {
+        // The refill's fallback looks for a block the request fits in. The class the request is
+        // filed under also holds smaller blocks, and what a refill costs must not depend on how
+        // many: refills are timed on a heap swept clean, then with UnfitGapCount of them.
+        CoreGC.Collect();
+        long alone = MedianUnfitRefillTicks();
+
+        AllocateGarbage(UnfitGapCount, GapLeavingLength);
+        long beside = MedianUnfitRefillTicks();
+        CoreGC.Collect();
+
+        long aloneMicroseconds = alone * 1_000_000 / Stopwatch.Frequency;
+        long besideMicroseconds = beside * 1_000_000 / Stopwatch.Frequency;
+        string measured = $"{GapRefillsPerSample} refills: {aloneMicroseconds} us alone, {besideMicroseconds} us beside";
+        Serial.WriteString($"[GC_TLAB_UnfitGaps] {measured}\n");
+
+        Assert.True(alone > 0 && beside > 0, "TLAB: the clock must advance over a sample of refills");
+        Assert.True(beside <= alone * MaxGapRefillSlowdown,
+            $"TLAB: gaps too small for a request must not slow its refill down, {measured}");
+    }
+
+    /// <summary>
+    /// Times <see cref="GapRefillSamples"/> runs of <see cref="GapRefillsPerSample"/> refills and
+    /// returns the median, in <see cref="Stopwatch"/> ticks: one run that an interrupt or the
+    /// host stretched does not decide the result.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long MedianUnfitRefillTicks()
+    {
+        long[] samples = new long[GapRefillSamples];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            AllocateGarbage(GapRefillsPerSample * UnfitRequestsPerRefill, UnfitRequestLength);
+            samples[i] = Stopwatch.GetTimestamp() - start;
+        }
+
+        Array.Sort(samples);
+        return samples[samples.Length / 2];
     }
 }
 

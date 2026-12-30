@@ -100,6 +100,12 @@ internal static unsafe partial class GarbageCollector
     private const uint MinBlockSize = 24;
 
     /// <summary>
+    /// How many free blocks too small for a request a TLAB refill's fallback looks at before it
+    /// gives up and lets the heap grow.
+    /// </summary>
+    private const int MaxUnfitBlocks = 16;
+
+    /// <summary>
     /// Bytes excluded from the tail of every <see cref="FreeBlock"/> so the runtime object
     /// header slot (objRef-4) of whatever object follows the block can never be handed to
     /// another allocation (which would zero or overwrite a stored hash / lock word).
