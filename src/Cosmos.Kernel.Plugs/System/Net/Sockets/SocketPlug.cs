@@ -439,6 +439,7 @@ public static class SocketPlug
     public static void ConnectUdp(Socket aThis, IPAddress address, int port)
     {
         int id = GetId(aThis);
+        Address4 destination = ToConnectAddress(address);
 
         // Create UDP client if not exists
         if (!s_udpClients.TryGetValue(id, out var client))
@@ -449,17 +450,29 @@ public static class SocketPlug
             s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
         }
 
-        // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
-        byte[] destBytes = address.GetAddressBytes();
-        Address4 destAddr = new(destBytes[0], destBytes[1], destBytes[2], destBytes[3]);
-        client.Connect(destAddr, port);
+        client.Connect(destination, port);
 
         s_remoteEndPoints[id] = new IPEndPoint(address, port);
+    }
+
+    // The address a socket connects to, an IPv4 one: an IPv6 one throws what
+    // .NET's TcpClient and UdpClient throw where the system has no IPv6. Taken
+    // before the connect changes anything, so a refused one leaves no port
+    // bound and no connection in the stack's table.
+    private static Address4 ToConnectAddress(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork)
+        {
+            throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+        }
+
+        return new Address4(address.GetAddressBytes());
     }
 
     public static void ConnectTcp(Socket aThis, IPAddress address, int port)
     {
         int id = GetId(aThis);
+        Address4 remoteAddress = ToConnectAddress(address);
 
         // Create endpoint if not bound
         s_endpoints.TryAdd(id, new IPEndPoint(address, port));
@@ -473,9 +486,7 @@ public static class SocketPlug
             throw new Exception("Client must be closed before setting a new connection.");
         }
 
-        // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
-        byte[] remoteBytes = address.GetAddressBytes();
-        sm.RemoteEndPoint.Address = new Address4(remoteBytes[0], remoteBytes[1], remoteBytes[2], remoteBytes[3]);
+        sm.RemoteEndPoint.Address = remoteAddress;
         sm.RemoteEndPoint.Port = (ushort)port;
         sm.LocalEndPoint.Address = NetworkManager.Primary.IPConfig?.Address
             ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
@@ -695,11 +706,13 @@ public static class SocketPlug
         byte[] data = new byte[size];
         Buffer.BlockCopy(buffer, offset, data, 0, size);
 
-        // Use GetAddressBytes directly to avoid string parsing (byte.Parse can trigger resource loading)
-        byte[] addrBytes = ipep.Address.GetAddressBytes();
-        var destAddr = new Address4(addrBytes[0], addrBytes[1], addrBytes[2], addrBytes[3]);
+        // An IPv6 address too, which Connect refuses: the stack hands a socket
+        // the datagrams of both versions that reach its port, and a server
+        // answers at the address ReceiveFrom gave it.
+        byte[] addressBytes = ipep.Address.GetAddressBytes();
+        Address destination = ipep.AddressFamily == AddressFamily.InterNetwork ? new Address4(addressBytes) : new Address6(addressBytes);
 
-        client.Send(data, destAddr, ipep.Port);
+        client.Send(data, destination, ipep.Port);
         NetworkStack.Update();
 
         return size;

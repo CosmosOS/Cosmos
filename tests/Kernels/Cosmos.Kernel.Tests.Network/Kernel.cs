@@ -402,14 +402,24 @@ public class Kernel : Sys.Kernel
     private static int s_wakeError;
     private static long s_closeReturned;
 
+    // The cells on .NET's addresses and end points: two addresses, the port
+    // of the end points, and one nothing listens on for a refused connect.
+    private static readonly byte[] s_hostBytes = [10, 0, 2, 2];
+    private static readonly byte[] s_otherHostBytes = [192, 168, 77, 1];
+    private const ushort EndPointPort = 80;
+    private const ushort IPv6ConnectPort = 6080;
+
+    // UDP_AnswersIPv6Sender: the ports of the server and of its client.
+    private const ushort IPv6DatagramServerPort = 6081;
+    private const ushort IPv6DatagramClientPort = 40160;
+
     // The threads of Socket_TablesFromThreads, how long they work, and what
     // they report.
     private const int TableThreads = 4;
     private const int TableChurnMilliseconds = 2000;
-    private const int TableEndPointsPerThread = 50_000;
-    private const int TableEndPointsPerSocket = 256;
+    private const int TableSocketsPerThread = 20_000;
     private static int s_tableErrors;
-    private static int s_tableRounds;
+    private static int s_tableSockets;
     private static int s_tableThreadsDone;
 
     // The scripted cell of a listener that gets a stray FIN|ACK.
@@ -480,7 +490,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 112);
+        TR.Start("Network Tests", expectedTests: 120);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -656,6 +666,18 @@ public class Kernel : Sys.Kernel
         TR.Run("TcpListener_PendingNeedsStart", TestTcpListenerPendingNeedsStart);
         TR.Run("Socket_ClosedMembersThrow", TestSocketClosedMembersThrow);
         TR.Run("Socket_MembersThrowDuringClose", TestSocketMembersThrowDuringClose);
+
+        // .NET's addresses and end points: compared, hashed and formatted by
+        // their value, of both IP versions, and what a socket does with an
+        // IPv6 one: a connect refuses it, an answer to a datagram goes to it
+        TR.Run("IPAddress_ComparesByValue", TestIPAddressComparesByValue);
+        TR.Run("IPAddress_FormatsItsBytes", TestIPAddressFormatsItsBytes);
+        TR.Run("IPAddress_HoldsIPv6", TestIPAddressHoldsIPv6);
+        TR.Run("IPAddress_ParseRefusesOtherText", TestIPAddressParseRefusesOtherText);
+        TR.Run("IPEndPoint_ComparesByValue", TestIPEndPointComparesByValue);
+        TR.Run("IPEndPoint_FormatsItsAddress", TestIPEndPointFormatsItsAddress);
+        TR.Run("Socket_ConnectRefusesIPv6", TestSocketConnectRefusesIPv6);
+        TR.Run("UDP_AnswersIPv6Sender", TestUDPAnswersIPv6Sender);
 
         // The socket plugs' tables, from several threads at once
         TR.Run("Socket_TablesFromThreads", TestSocketTablesFromThreads);
@@ -6101,10 +6123,19 @@ public class Kernel : Sys.Kernel
         Assert.True(connected, clientName + " should be waiting for Accept once it acknowledged the SYN|ACK");
         if (connected)
         {
-            listener.Accept().Close(0);
+            Socket accepted = listener.Accept();
+            IPEndPoint remote = (IPEndPoint)accepted.RemoteEndPoint!;
+            Assert.True(IsAt(remote, client, peerPort), clientName + " should be the accepted socket's remote end point, " + client + " port " + peerPort + ", got " + remote);
+            accepted.Close(0);
         }
 
         TcpConnection.RemoveConnection(listenPort, peerPort, local, client);
+    }
+
+    /// <summary>Whether a .NET end point holds the bytes of a stack address, and a port.</summary>
+    private static bool IsAt(IPEndPoint endPoint, Address address, ushort port)
+    {
+        return endPoint.Port == port && endPoint.Address.GetAddressBytes().AsSpan().SequenceEqual(address.ToBytes());
     }
 
     /// <summary>Whether <paramref name="answers"/> is one SYN|ACK from an address of ours to a MAC address.</summary>
@@ -7501,12 +7532,225 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    // ==================== Addresses and end points ====================
+
+    private static void TestIPAddressComparesByValue()
+    {
+        IPAddress address = new(s_hostBytes);
+        IPAddress same = new(s_hostBytes);
+        IPAddress other = new(s_otherHostBytes);
+
+        Assert.True(address.Equals(same), "Two addresses with the same bytes should be equal");
+        Assert.True(address.GetHashCode() == same.GetHashCode(), "Two addresses with the same bytes should have the same hash code");
+        Assert.True(!address.Equals(other), "10.0.2.2 should not equal 192.168.77.1");
+        Assert.True(!address.Equals(IPAddress.Any), "10.0.2.2 should not equal IPAddress.Any");
+        Assert.True(address.GetHashCode() != other.GetHashCode(), "10.0.2.2 and 192.168.77.1 should have two hash codes");
+
+        HashSet<IPAddress> addresses = [address, same, other];
+        Assert.True(addresses.Count == 2, "A set of two addresses, one of them added twice, should hold 2, got " + addresses.Count);
+
+        Assert.True(IPAddress.IsLoopback(new IPAddress([127, 0, 0, 1])), "127.0.0.1 should be a loopback address");
+        Assert.True(!IPAddress.IsLoopback(address), "10.0.2.2 should not be a loopback address");
+    }
+
+    private static void TestIPAddressFormatsItsBytes()
+    {
+        IPAddress address = new(s_hostBytes);
+        Assert.True(address.ToString() == "10.0.2.2", "ToString should give 10.0.2.2, got " + address.ToString());
+
+        // Interpolation goes through TryFormat, not through ToString.
+        string interpolated = $"{address}";
+        Assert.True(interpolated == "10.0.2.2", "An interpolated address should read 10.0.2.2, got " + interpolated);
+
+        Span<byte> bytes = stackalloc byte[4];
+        Assert.True(address.TryWriteBytes(bytes, out int written) && written == 4 && bytes.SequenceEqual(s_hostBytes), "TryWriteBytes should write 10, 0, 2, 2");
+        Assert.True(address.GetAddressBytes().AsSpan().SequenceEqual(s_hostBytes), "GetAddressBytes should return 10, 0, 2, 2");
+    }
+
+    private static void TestIPAddressHoldsIPv6()
+    {
+        IPAddress address = new(s_client6.ToBytes());
+        Assert.True(address.AddressFamily == DotNetAddressFamily.InterNetworkV6, "An address of sixteen bytes should be an IPv6 one, got family " + (int)address.AddressFamily);
+        Assert.True(address.GetAddressBytes().AsSpan().SequenceEqual(s_client6.ToBytes()), "An IPv6 address should give its sixteen bytes back");
+        Assert.True(address.ToString() == "fe80::77:10", "ToString should give fe80::77:10, got " + address.ToString());
+
+        bool parsed = IPAddress.TryParse("fe80::77:10", out IPAddress? same);
+        Assert.True(parsed && address.Equals(same), "fe80::77:10 should parse to the same address");
+        Assert.True(!address.Equals(new IPAddress(s_strayPeer6.ToBytes())), "fe80::77:10 should not equal fe80::77:9");
+    }
+
+    private static void TestIPAddressParseRefusesOtherText()
+    {
+        Assert.True(!IPAddress.TryParse("cosmos.local", out IPAddress? _), "TryParse should refuse a host name");
+        Assert.True(ParseThrowsFormatException("cosmos.local"), "Parse should throw a FormatException for a host name");
+        Assert.True(ParseThrowsFormatException("10.0.2.256"), "Parse should throw a FormatException for 10.0.2.256");
+    }
+
+    private static bool ParseThrowsFormatException(string text)
+    {
+        try
+        {
+            IPAddress.Parse(text);
+            return false;
+        }
+        catch (FormatException)
+        {
+            return true;
+        }
+    }
+
+    private static void TestIPEndPointComparesByValue()
+    {
+        IPEndPoint endPoint = new(new IPAddress(s_hostBytes), EndPointPort);
+        IPEndPoint same = new(new IPAddress(s_hostBytes), EndPointPort);
+        IPEndPoint otherHost = new(new IPAddress(s_otherHostBytes), EndPointPort);
+        IPEndPoint otherPort = new(new IPAddress(s_hostBytes), EndPointPort + 1);
+
+        Assert.True(endPoint.Equals(same), "Two end points with the same address and port should be equal");
+        Assert.True(endPoint.GetHashCode() == same.GetHashCode(), "Two end points with the same address and port should have the same hash code");
+        Assert.True(!endPoint.Equals(otherHost), "Two end points with different addresses should not be equal");
+        Assert.True(!endPoint.Equals(otherPort), "Two end points with different ports should not be equal");
+
+        HashSet<IPEndPoint> endPoints = [endPoint, same, otherHost, otherPort];
+        Assert.True(endPoints.Count == 3, "A set of three end points, one of them added twice, should hold 3, got " + endPoints.Count);
+    }
+
+    private static void TestIPEndPointFormatsItsAddress()
+    {
+        IPEndPoint endPoint = new(new IPAddress(s_hostBytes), EndPointPort);
+        Assert.True(endPoint.ToString() == "10.0.2.2:80", "ToString should give 10.0.2.2:80, got " + endPoint.ToString());
+
+        string interpolated = $"{endPoint}";
+        Assert.True(interpolated == "10.0.2.2:80", "An interpolated end point should read 10.0.2.2:80, got " + interpolated);
+
+        string overIPv6 = new IPEndPoint(new IPAddress(s_client6.ToBytes()), EndPointPort).ToString();
+        Assert.True(overIPv6 == "[fe80::77:10]:80", "An IPv6 end point should read [fe80::77:10]:80, got " + overIPv6);
+
+        bool parsed = IPEndPoint.TryParse("10.0.2.2:80", out IPEndPoint? same);
+        Assert.True(parsed && endPoint.Equals(same), "10.0.2.2:80 should parse to the same end point");
+    }
+
+    private static void TestSocketConnectRefusesIPv6()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        IPAddress host = new(s_client6.ToBytes());
+
+        DotNetTcpClient tcpClient = new();
+        SocketError tcpError = ErrorOf(() => tcpClient.Connect(host, IPv6ConnectPort));
+        Assert.True(tcpError == SocketError.AddressFamilyNotSupported,
+            "A TCP connect to an IPv6 address should throw SocketException " + (int)SocketError.AddressFamilyNotSupported + " (AddressFamilyNotSupported), got " + (int)tcpError);
+
+        // The plug opens its connection in LISTEN on the port it connects to
+        // before it sets the ends: refused later than that, the connect would
+        // leave it in the stack's table.
+        TcpConnection? left;
+        using (NetworkStackLock.Enter())
+        {
+            left = TcpConnection.GetConnection(IPv6ConnectPort, 0, Address4.Zero, Address4.Zero);
+        }
+
+        Assert.True(left is null, "A refused connect should leave no connection in the stack's table, found one in " + StatusName(left));
+        tcpClient.Close();
+
+        using Socket udpSocket = new(DotNetAddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        SocketError udpError = ErrorOf(() => udpSocket.Connect(new IPEndPoint(host, IPv6ConnectPort)));
+        Assert.True(udpError == SocketError.AddressFamilyNotSupported,
+            "A UDP connect to an IPv6 address should throw SocketException " + (int)SocketError.AddressFamilyNotSupported + " (AddressFamilyNotSupported), got " + (int)udpError);
+        Assert.True(udpSocket.LocalEndPoint is null, "A refused UDP connect should leave the socket unbound");
+    }
+
+    /// <summary>The error of the SocketException <paramref name="call"/> threw, Success when it returned.</summary>
+    private static SocketError ErrorOf(Action call)
+    {
+        try
+        {
+            call();
+            return SocketError.Success;
+        }
+        catch (SocketException ex)
+        {
+            return ex.SocketErrorCode;
+        }
+    }
+
+    // A UDP server that answers each datagram at the address Receive gave
+    // it, asked over IPv6: the stack hands the socket the datagrams of both
+    // versions. The second adapter is the primary meanwhile, since what goes
+    // out over IPv6 leaves from the primary's link-local address.
+    private static void TestUDPAnswersIPv6Sender()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        NetworkAdapter adapter = RegisterSecondAdapter(second);
+        if (!adapter.IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        NetworkAdapter primary = NetworkManager.Primary;
+        NetworkManager.Primary = adapter;
+        DotNetUdpClient server = new(IPv6DatagramServerPort);
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            if (linkLocal is null)
+            {
+                Assert.Fail("The second adapter should carry a link-local address");
+                return;
+            }
+
+            using (NetworkStackLock.Enter())
+            {
+                NeighborCache.Update(s_client6, new MacAddress(s_scriptedPeerMac));
+            }
+
+            byte[] question = Encoding.ASCII.GetBytes("QUESTION");
+            byte[] answer = Encoding.ASCII.GetBytes("ANSWER");
+            UdpPacket datagram = new(s_client6, linkLocal, IPv6DatagramClientPort, IPv6DatagramServerPort, question);
+            NetworkStack.HandlePacket(datagram.RawData, datagram.RawData.Length);
+
+            IPEndPoint sender = new(IPAddress.Any, 0);
+            byte[] received = server.Receive(ref sender);
+            Assert.True(received.AsSpan().SequenceEqual(question), "The server should receive the client's datagram, got " + received.Length + " bytes");
+            Assert.True(IsAt(sender, s_client6, IPv6DatagramClientPort), "The datagram should come from " + s_client6 + " port " + IPv6DatagramClientPort + ", got " + sender);
+
+            int mark = second.FramesSent;
+            server.Send(answer, answer.Length, sender);
+            List<(byte[] Frame, long Time)> sent = second.FramesSince(mark);
+            Assert.True(sent.Count == 1, "The answer should be the one frame the adapter sends, got " + sent.Count);
+            if (sent.Count == 1)
+            {
+                UdpPacket packet = new(sent[0].Frame);
+                Assert.True(packet.DestinationIP.Equals(s_client6) && packet.DestinationPort == IPv6DatagramClientPort,
+                    "The answer should go to the client, got " + packet.DestinationIP + " port " + packet.DestinationPort);
+                Assert.True(packet.SourceIP.Equals(linkLocal) && packet.SourcePort == IPv6DatagramServerPort,
+                    "The answer should come from the server, got " + packet.SourceIP + " port " + packet.SourcePort);
+                Assert.True(packet.GetUdpData().AsSpan().SequenceEqual(answer), "The answer should carry the server's bytes");
+            }
+        }
+        finally
+        {
+            server.Close();
+            NetworkManager.Primary = primary;
+            UnregisterSecondAdapter(second);
+        }
+    }
+
     // ==================== Socket plug tables ====================
 
     private static void TestSocketTablesFromThreads()
     {
         Volatile.Write(ref s_tableErrors, 0);
-        Volatile.Write(ref s_tableRounds, 0);
+        Volatile.Write(ref s_tableSockets, 0);
         Volatile.Write(ref s_tableThreadsDone, 0);
         long until = Stopwatch.GetTimestamp() + (TableChurnMilliseconds * Stopwatch.Frequency / 1000);
         for (int i = 0; i < TableThreads; i++)
@@ -7515,9 +7759,10 @@ public class Kernel : Sys.Kernel
             new Thread(() => ChurnSocketTables(thread, until)).Start();
         }
 
-        // The threads stop at the deadline; one still running seconds later
-        // is stuck in a table whose chain loops.
-        long deadline = until + (3 * Stopwatch.Frequency);
+        // Past that time the threads only read back and close what they
+        // created; one still running seconds later is stuck in a table whose
+        // chain loops.
+        long deadline = until + (6 * Stopwatch.Frequency);
         while (Volatile.Read(ref s_tableThreadsDone) < TableThreads && Stopwatch.GetTimestamp() < deadline)
         {
             TimerManager.Wait(50);
@@ -7525,49 +7770,44 @@ public class Kernel : Sys.Kernel
 
         int done = Volatile.Read(ref s_tableThreadsDone);
         int errors = Volatile.Read(ref s_tableErrors);
-        Log.WriteString("[Test] Socket_TablesFromThreads: " + Volatile.Read(ref s_tableRounds) + " rounds, " + done + " threads finished, " + errors + " errors\n");
+        Log.WriteString("[Test] Socket_TablesFromThreads: " + Volatile.Read(ref s_tableSockets) + " sockets, " + done + " threads finished, " + errors + " errors\n");
         Assert.True(done == TableThreads && errors == 0,
-            TableThreads + " threads creating end points and sockets at once should all finish and read back every value, "
+            TableThreads + " threads creating sockets at once should all finish and read back every value, "
             + done + " finished, " + errors + " values lost or exceptions");
     }
 
     /// <summary>
-    /// Creates end points until <paramref name="until"/>, at most
-    /// <see cref="TableEndPointsPerThread"/>, and a socket every
-    /// <see cref="TableEndPointsPerSocket"/>, and reads back what it stored
-    /// for each: a port in the end point plug's table, a timeout in the
-    /// socket plug's, every socket closed again. What does not come back,
-    /// and an exception, counts in <see cref="s_tableErrors"/>. End points
-    /// make most of the rounds: the socket plug writes a log line to the
-    /// serial port per socket, which would take up the threads' time.
+    /// Creates sockets until <paramref name="until"/>, at most
+    /// <see cref="TableSocketsPerThread"/>, and gives each a timeout: an
+    /// entry in two of the socket plug's tables. Then it reads each timeout
+    /// back and closes the socket. All stay open until then, so the tables
+    /// grow, and an entry is read after every write that could have lost it:
+    /// one that grows a table loses what the other threads added meanwhile
+    /// only once it ends. A timeout that does not come back, and an
+    /// exception, counts in <see cref="s_tableErrors"/>.
     /// </summary>
     private static void ChurnSocketTables(int thread, long until)
     {
         int errors = 0;
-        int round = 1;
+        int firstTimeout = 1 + (thread * TableSocketsPerThread);
+        List<Socket> sockets = [];
         try
         {
-            for (; round <= TableEndPointsPerThread && Stopwatch.GetTimestamp() < until; round++)
+            while (sockets.Count < TableSocketsPerThread && Stopwatch.GetTimestamp() < until)
             {
-                int port = 1 + (thread * 10_000) + (round % 10_000);
-                IPEndPoint endPoint = new(IPAddress.Loopback, port);
-                if (endPoint.Port != port)
+                Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                socket.ReceiveTimeout = firstTimeout + sockets.Count;
+                sockets.Add(socket);
+            }
+
+            for (int i = 0; i < sockets.Count; i++)
+            {
+                if (sockets[i].ReceiveTimeout != firstTimeout + i)
                 {
                     errors++;
                 }
 
-                if (round % TableEndPointsPerSocket == 0)
-                {
-                    int timeout = (thread * 1_000_000) + round;
-                    Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                    socket.ReceiveTimeout = timeout;
-                    if (socket.ReceiveTimeout != timeout)
-                    {
-                        errors++;
-                    }
-
-                    socket.Close();
-                }
+                sockets[i].Close();
             }
         }
         catch (Exception)
@@ -7576,7 +7816,7 @@ public class Kernel : Sys.Kernel
         }
 
         Interlocked.Add(ref s_tableErrors, errors);
-        Interlocked.Add(ref s_tableRounds, round - 1);
+        Interlocked.Add(ref s_tableSockets, sockets.Count);
         Interlocked.Increment(ref s_tableThreadsDone);
     }
 
@@ -8004,8 +8244,8 @@ public class Kernel : Sys.Kernel
             Log.WriteString(addresses[i].ToString());
             Log.WriteString("\n");
 
-            // A plugged IPAddress holds four bytes, so this is also the check
-            // that the plug filtered out anything it could not carry.
+            // A socket connects to IPv4 addresses only, so this is also the
+            // check that the plug filtered out the IPv6 answers.
             byte[] octets = addresses[i].GetAddressBytes();
             Assert.True(octets.Length == 4, "The plug hands back IPv4 addresses only");
             Assert.True(octets[0] != 0, "A resolved address should not start with a zero octet");

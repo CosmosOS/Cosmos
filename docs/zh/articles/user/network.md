@@ -1,5 +1,5 @@
 ---
-source_hash: 49757ea51503ec8bbe9780a2583c184e859af47c
+source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
 ---
 <a id="network"></a>
 
@@ -579,10 +579,10 @@ icmp.Close();
 
 ## 当前限制
 
-- `System.Net.Dns` 只解析 A 记录。在 plug 中 `IPAddress` 只保存四个字节，因此 AAAA 应答无处可返回，`AddressFamily.InterNetworkV6` 会被直接拒绝。Cosmos 的 `DnsClient` 没有这一限制，对于 AAAA 记录会返回 `Address6`。
+- `System.Net.Dns` 只解析 A 记录。.NET 套接字类只能连接到 IPv4 地址，AAAA 应答指向的主机它们无法访问，因此 `AddressFamily.InterNetworkV6` 会被直接拒绝。Cosmos 的 `DnsClient` 没有这一限制，对于 AAAA 记录会返回 `Address6`。
 - 不支持反向查找。`Dns.GetHostEntry(IPAddress)` 需要针对 `in-addr.arpa` 发出 PTR 查询，而解析器不会发送这种查询，因此它会抛出异常，而不是返回名称。
 - `Dns` 的异步重载未经验证。`GetHostAddressesAsync` 以及 `Begin`/`End` 方法对都会到达同一个 plug，但它们是通过把阻塞调用排入线程池来到达的，而这个内核尚未针对线程池进行过测试。阻塞重载才是经过测试的路径。
-- IPv6 止步于链路。有链路本地地址、邻居发现、ICMPv6 回显，UDP 和 TCP 现在也通过与 IPv4 相同的数据包类在 IPv6 上传输，但没有路由表，因此每个目标都必须位于链路上。没有 SLAAC 或 DHCPv6，除链路本地地址外没有其他地址配置，而且在套接字 plug 中 `IPAddress` 仍然只支持 IPv4，因此标准的 .NET 套接字类只能访问 IPv4。
+- IPv6 止步于链路。有链路本地地址、邻居发现、ICMPv6 回显，UDP 和 TCP 现在也通过与 IPv4 相同的数据包类在 IPv6 上传输，但没有路由表，因此每个目标都必须位于链路上。没有 SLAAC 或 DHCPv6，除链路本地地址外没有其他地址配置。标准的 .NET 套接字类只能通过 IPv4 建立连接：对于 IPv6 地址，`Connect` 会抛出 `SocketException`（`SocketError.AddressFamilyNotSupported`）。不过，`TcpListener` 或 `UdpClient` 仍能收到链路上 IPv6 主机发往其端口的数据，并且可以作出应答。
 - TLS 不属于内核，因为 BCL 的 `SslStream` 会调用 OpenSSL，而内核中没有 OpenSSL。`https://` 改由 Cosmos.Network.Http 包处理（[HTTP 和 HTTPS](#http-and-https)），它只支持 HTTP/1.1，不检查证书吊销，并且与它所基于的标准套接字类一样只能访问 IPv4。
 - 没有路由表。有多块网卡时，数据包从其源地址所属的适配器发出。对 TCP 客户端或 ping 的应答使用客户端所访问的地址，因此从该适配器发出；客户端不在它的链路上时，则经由它自己的网关。因此，未配置网关（`Address4.Zero`）的适配器只能应答其链路上的主机。
 - 内核主动发送的内容按更简单的规则选择源地址。在 IPv4 上，UDP 数据报或 ping 使用子网包含目标地址的适配器，没有这样的适配器时使用最先配置的那个；UDP 服务器的应答与其他数据报没有区别。TCP 套接字的 `Connect` 始终使用 `NetworkManager.Primary` 的地址，IPv6 上的 UDP 数据报和 ping 也是如此。`NetworkManager.Send` 和不带句柄的 `IPConfig.Enable` 同样走主适配器。
