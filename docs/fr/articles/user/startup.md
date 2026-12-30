@@ -1,5 +1,5 @@
 ---
-source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
+source_hash: 8fa4af62d19c1e74393023cda1523980161a30f7
 ---
 <a id="kernel-startup"></a>
 
@@ -42,7 +42,7 @@ Un noyau Cosmos est un projet .NET. Vous le créez et le compilez en une ISO amo
 
 L'ISO est `output-x64/MyKernel.iso` pour x64 et `output-arm64/MyKernel.iso` pour ARM64. `cosmos run` la démarre dans QEMU, avec `-a arm64` pour celle d'ARM64. Sans `-a`, `cosmos build` compile pour l'architecture de votre machine.
 
-La classe du noyau se trouve dans `Kernel.cs`. Celle du modèle répond à quelques commandes. Le plus petit noyau se contente de répéter ce que vous tapez :
+La classe du noyau se trouve dans `Kernel.cs`. Celle du modèle répond à quelques commandes. Pour partir plutôt de méthodes vides, créez le noyau avec `cosmos new MyKernel -t blank`, ou ajoutez `--blank` à la commande `dotnet new`. Le plus petit noyau se contente de répéter ce que vous tapez :
 
 ```csharp
 using System;

@@ -1,5 +1,5 @@
 ---
-source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
+source_hash: 8fa4af62d19c1e74393023cda1523980161a30f7
 ---
 <a id="kernel-startup"></a>
 
@@ -42,7 +42,7 @@ Cosmos 内核是一个 .NET 项目。你可以用 `dotnet` 命令创建它并构
 
 x64 的 ISO 是 `output-x64/MyKernel.iso`，ARM64 的是 `output-arm64/MyKernel.iso`。`cosmos run` 会在 QEMU 中启动它，启动 ARM64 的 ISO 时加上 `-a arm64`。不加 `-a` 时，`cosmos build` 会为你这台机器的架构构建。
 
-内核类位于 `Kernel.cs` 中。模板生成的版本能响应几条命令，而最小的内核只会回显你输入的内容：
+内核类位于 `Kernel.cs` 中。模板生成的版本能响应几条命令。如果想从空方法开始，请用 `cosmos new MyKernel -t blank` 创建内核，或在 `dotnet new` 命令中加上 `--blank`。最小的内核只会回显你输入的内容：
 
 ```csharp
 using System;
