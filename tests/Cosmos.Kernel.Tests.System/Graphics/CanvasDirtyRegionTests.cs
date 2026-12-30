@@ -6,12 +6,16 @@ using Cosmos.Kernel.System.Graphics;
 using NUnit.Framework;
 using Bitmap = Cosmos.Kernel.System.Graphics.Bitmap;
 using Font = Cosmos.Kernel.System.Graphics.Fonts.Font;
+using TrueTypeFont = Cosmos.Kernel.System.Graphics.Fonts.TrueTypeFont;
 
 namespace Cosmos.Kernel.Tests.System.Graphics;
 
 [TestFixture]
 public sealed class CanvasDirtyRegionTests
 {
+    // Twenty letters that do not touch, more than the tracker keeps regions.
+    private static readonly string s_spacedText = string.Concat(Enumerable.Repeat("A ", 20));
+
     private static Canvas CleanCanvas(int width = 32, int height = 24)
     {
         Canvas canvas = new(width, height);
@@ -298,6 +302,48 @@ public sealed class CanvasDirtyRegionTests
         Assert.That(painted, Is.Positive);
         Assert.That(regions, Is.Not.Empty);
         Assert.That(regions, Does.Not.Contain(new Rectangle(0, 0, 64, 48)));
+    }
+
+    [TestCase("line", 10, 10, 60, 50)]
+    [TestCase("circle", 10, 10, 81, 81)]
+    [TestCase("ellipse", 10, 20, 81, 61)]
+    [TestCase("arc", 10, 20, 81, 61)]
+    [TestCase("text", 10, 10, 80, 2)]
+    public void ShapeDrawnPointByPointMarksItsBoxOnce(string shape, int left, int top, int columns, int rows)
+    {
+        Canvas canvas = CleanCanvas(128, 100);
+        switch (shape)
+        {
+            case "line": canvas.DrawLine(Color.Red, 10, 10, 69, 59); break;
+            case "circle": canvas.DrawCircle(Color.Red, 50, 50, 40); break;
+            case "ellipse": canvas.DrawEllipse(Color.Red, 50, 50, 40, 30); break;
+            case "arc": canvas.DrawArc(Color.Red, 50, 50, 40, 30); break;
+            default: canvas.DrawString(s_spacedText, new TestFont(), Color.Red, 10, 10); break;
+        }
+
+        AssertRegions(canvas, new Rectangle(left, top, columns, rows));
+    }
+
+    [Test]
+    public void TrueTypeTextDoesNotInvalidateEntireSurface()
+    {
+        string path = Path.Combine(TestContext.CurrentContext.TestDirectory, "Graphics", "Fonts", "Fixtures", "DejaVuSans-Test.ttf");
+        TrueTypeFont font = new(File.ReadAllBytes(path));
+        Canvas canvas = CleanCanvas(640, 100);
+        canvas.DrawString(s_spacedText, font, Color.Red, 10, 10);
+        Assert.That(canvas.DirtyRegions.ToArray(), Has.Length.EqualTo(1));
+        Assert.That(canvas.DirtyRegions[0].Height, Is.LessThan(canvas.Height));
+    }
+
+    // The tracker keeps the edges of the last region in 16 bits: 12 is 65548
+    // cut to them.
+    [Test]
+    public void PointsAreTrackedPast16BitCoordinates()
+    {
+        Canvas canvas = CleanCanvas(70000, 1);
+        canvas.DrawFilledRectangle(Color.Red, 65546, 0, 10, 1);
+        canvas.DrawPoint(Color.Red, 12, 0);
+        AssertRegions(canvas, new Rectangle(65546, 0, 10, 1), new Rectangle(12, 0, 1, 1));
     }
 
     [Test]

@@ -367,14 +367,14 @@ public class Canvas
             if (color.A != 0)
             {
                 _buffer[index] = AlphaBlend(color.ToArgb(), _buffer[index], color.A);
-                MarkDirty(x, y, 1, 1);
+                _dirtyRegions?.MarkPixel(x, y);
             }
 
             return;
         }
 
         _buffer[index] = color.ToArgb();
-        MarkDirty(x, y, 1, 1);
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -391,7 +391,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = (int)color;
-        MarkDirty(x, y, 1, 1);
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -408,7 +408,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = color;
-        MarkDirty(x, y, 1, 1);
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -829,6 +829,7 @@ public class Canvas
 
         int dx = x2 - x1;
         int dy = y2 - y1;
+        ExpectShape(color, Math.Min(x1, x2), Math.Min(y1, y2), Math.Abs(dx) + 1, Math.Abs(dy) + 1);
 
         if (dy == 0)
         {
@@ -859,6 +860,7 @@ public class Canvas
     /// <param name="radius">The radius of the circle to draw.</param>
     public virtual void DrawCircle(Color color, int xCenter, int yCenter, int radius)
     {
+        ExpectShape(color, xCenter - radius, yCenter - radius, (2 * radius) + 1, (2 * radius) + 1);
         int x = radius;
         int y = 0;
         int e = 0;
@@ -896,6 +898,7 @@ public class Canvas
     /// <param name="radius">The radius of the circle to draw.</param>
     public virtual void DrawFilledCircle(Color color, int x0, int y0, int radius)
     {
+        ExpectShape(color, x0 - radius, y0 - radius, (2 * radius) + 1, (2 * radius) + 1);
         int x = radius;
         int y = 0;
         int xChange = 1 - (radius << 1);
@@ -938,6 +941,7 @@ public class Canvas
     /// <param name="yR">The Y radius.</param>
     public virtual void DrawEllipse(Color color, int xCenter, int yCenter, int xR, int yR)
     {
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         int a = 2 * xR;
         int b = 2 * yR;
         int b1 = b & 1;
@@ -981,6 +985,7 @@ public class Canvas
     /// <param name="yR">The Y radius.</param>
     public virtual void DrawFilledEllipse(Color color, int xCenter, int yCenter, int xR, int yR)
     {
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         for (int y = -yR; y <= yR; y++)
         {
             for (int x = -xR; x <= xR; x++)
@@ -1010,6 +1015,7 @@ public class Canvas
             return;
         }
 
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         for (double angle = startAngle; angle < endAngle; angle += 0.5)
         {
             double angleRadians = Math.PI * angle / 180;
@@ -1286,6 +1292,7 @@ public class Canvas
 
         int len = str.Length;
         int width = font.Width;
+        ExpectShape(color, x, y, len * width, font.Height);
 
         for (int i = 0; i < len; i++)
         {
@@ -1307,6 +1314,7 @@ public class Canvas
     public virtual void DrawString(string str, TrueTypeFont font, int sizePx, Color color, int x, int y)
     {
         int ascent = font.GetAscent(sizePx);
+        ExpectShape(color, x, y, font.MeasureString(str, sizePx), font.GetLineHeight(sizePx));
         int penX = x;
         char previous = '\0';
 
@@ -1673,6 +1681,17 @@ public class Canvas
     {
         _dirtyRegions = Width > 0 && Height > 0 ? new DirtyRegionTracker(Width, Height) : null;
         _dirtyRegions?.MarkAllDirty();
+    }
+
+    // The box of a shape about to be drawn through DrawPoint: its pixels then
+    // find themselves marked, instead of adding a region each. Only a hint, a
+    // pixel outside the box or after a reset marks itself.
+    private void ExpectShape(Color color, int x, int y, int width, int height)
+    {
+        if (color.A != 0)
+        {
+            MarkDirty(x, y, width, height);
+        }
     }
 
     // Call it once the pixels are written. Another thread can be in Display:
