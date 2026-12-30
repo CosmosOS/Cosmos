@@ -55,6 +55,8 @@
     </ReadLinesFromFile>
 
     <PropertyGroup>
+      <!-- A change in header generation requires relinking even if the objects are identical. -->
+      <_CurrentLinkHash Condition="'$(_CurrentLinkHash)' != ''">$(_CurrentLinkHash)-UseExceptionFrameIndex=$(UseExceptionFrameIndex)</_CurrentLinkHash>
       <_PreviousLinkHash>@(_PreviousLinkHashLines)</_PreviousLinkHash>
       <_LinkCacheHit Condition="'$(_CurrentLinkHash)' != '' AND '$(_CurrentLinkHash)' == '$(_PreviousLinkHash)' AND Exists('$(ElfBinary)')">true</_LinkCacheHit>
     </PropertyGroup>
@@ -95,6 +97,7 @@
       <LinkerArgs Include="-m $(CosmosLinkerEmulation)"/>
       <LinkerArgs Include="-nostdlib"/>
       <LinkerArgs Include="-static"/>
+      <LinkerArgs Condition="'$(UseExceptionFrameIndex)' != 'false'" Include="--eh-frame-hdr"/>
       <LinkerArgs Include="-z max-page-size=0x1000"/>
       <LinkerArgs Include="@(ManagedBinary->'&quot;%(OutputFile)&quot;')"/>
       <LinkerArgs Include="@(ObjFiles->'&quot;%(FullPath)&quot;')"/>

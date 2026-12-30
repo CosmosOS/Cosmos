@@ -12,6 +12,10 @@
 
 .global get_eh_frame_start
 .global get_eh_frame_end
+.global get_eh_frame_header
+// Custom linker scripts may omit the optional index.
+.weak __eh_frame_hdr_start
+.weak __eh_frame_hdr_end
 .global get_dotnet_eh_table_start
 .global get_dotnet_eh_table_end
 
@@ -76,6 +80,13 @@ get_eh_frame_start:
 
 get_eh_frame_end:
     lea rax, [rip + __eh_frame_end]
+    ret
+
+// void* get_eh_frame_header(void** end)
+get_eh_frame_header:
+    lea rax, [rip + __eh_frame_hdr_end]
+    mov [rdi], rax
+    lea rax, [rip + __eh_frame_hdr_start]
     ret
 
 get_dotnet_eh_table_start:
