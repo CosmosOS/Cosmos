@@ -326,6 +326,7 @@ internal static unsafe class MethodGcInfoLookup
 
     // Skip the decoder for unrelated records in the sequential scan.
     // The shared decoder still checks coverage for indexed candidates.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool CoversIp(byte* record, nuint ip)
     {
         nuint begin = (nuint)(record + 8 + ((FdeHeader*)record)->InitialLocation);
