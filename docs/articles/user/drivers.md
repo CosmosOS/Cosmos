@@ -29,7 +29,7 @@ The kit supports five buses on real hardware, platform, PCI, virtio, USB and PS/
 | Bus | Drivers |
 |-----|---------|
 | Platform | `PciHostDriver`, `I8042Driver`, `VirtioMmioTransportDriver` |
-| PCI | `PcieRootPortDriver`, `VirtioPciTransportDriver`, `XhciDriver`, `EhciDriver`, `OhciDriver`, `E1000EDriver`, `AhciDriver`, `NvmeDriver`, `VmwareSvgaDriver`, `AmdDcnDriver`, `IntelGraphicsDriver`, `HdAudioDriver` |
+| PCI | `PcieRootPortDriver`, `VirtioPciTransportDriver`, `XhciDriver`, `EhciDriver`, `OhciDriver`, `E1000EDriver`, `Rtl8168Driver`, `AhciDriver`, `NvmeDriver`, `VmwareSvgaDriver`, `AmdDcnDriver`, `IntelGraphicsDriver`, `HdAudioDriver` |
 | Virtio | `VirtioNetDriver`, `VirtioBlkDriver`, `VirtioGpuDriver`, `VirtioInputDriver` |
 | USB | `UsbHubDriver`, `UsbKeyboardDriver`, `UsbMouseDriver`, `UsbMassStorageDriver` |
 | PS/2 | `Ps2KeyboardDriver`, `Ps2MouseDriver` |

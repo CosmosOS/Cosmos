@@ -1,5 +1,5 @@
 ---
-source_hash: f55e8cd55cc32270cb4fd4711a588f54b32cb173
+source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
 ---
 <a id="gen2gen3-feature-comparison"></a>
 
@@ -20,7 +20,7 @@ source_hash: f55e8cd55cc32270cb4fd4711a588f54b32cb173
 | 调试器| ✅ | 🟡 部分 | vscode 中存在 Source link 和变量相关的 bug |
 | CPU/FPU 加速数学运算 | ✅ | ✅ | 仅限 x64：x87 FPU（sin/cos/tan/exp/log/atan） |
 | Cosmos 图形子系统 | ✅ | ✅ | 通过 Limine 获得的固件帧缓冲区，以及基于驱动工具包的 virtio-gpu、VMware SVGA II、AMD DCN 3.1.5 和 Intel 集成显卡显示驱动程序（VMware 驱动程序上还有 SVGA3D）。 |
-| 网络接口 | ✅ | ✅ | 基于驱动工具包的 Intel E1000E（它同样会绑定 8254x e1000）和 virtio-net。通过标准的 `System.Net.Sockets` 和 `System.Net.Dns` 提供 ARP、IPv4、IPv6 链路本地地址、UDP、TCP、DHCP 和 DNS；Telnet、FTP 和 HTTP（客户端和服务器）以包的形式提供。 |
+| 网络接口 | ✅ | ✅ | 基于驱动工具包的 Intel E1000E（它同样会绑定 8254x e1000）、Realtek RTL8168 和 RTL8169，以及 virtio-net。通过标准的 `System.Net.Sockets` 和 `System.Net.Dns` 提供 ARP、IPv4、IPv6 链路本地地址、UDP、TCP、DHCP 和 DNS；Telnet、FTP 和 HTTP（客户端和服务器）以包的形式提供。 |
 | 定时器 / 时钟 | ✅ | ✅ | |
 | 键盘输入 | ✅ | ✅ | PS/2（x64）、virtio 和 USB 键盘，均以驱动工具包驱动程序的形式实现 |
 | 鼠标输入 | ✅ | ✅ | PS/2（x64）、virtio 和 USB 鼠标，均以驱动工具包驱动程序的形式实现 |

@@ -1,5 +1,5 @@
 ---
-source_hash: 820fe725f1a33156a488416ddcf851ef92ed9027
+source_hash: f9761fe89072a2a444cf0a8029f3e9687a40d0b4
 ---
 <a id="driver-manifest"></a>
 
@@ -83,12 +83,12 @@ Les pilotes propres au noyau viennent en premier, puis ceux des assemblies réf�
 
 Pour être enregistrée, une classe doit être concrète (ni abstraite, ni statique) et non générique, dériver de `Cosmos.Kernel.HAL.DriverKit.Driver` et avoir un constructeur sans paramètre que l'assembly du noyau peut appeler. Une classe marquée qui ne remplit pas l'une de ces conditions est signalée (`COSMOSGEN001`) et écartée.
 
-Les pilotes livrés avec Cosmos suivent le second chemin. Ils se trouvent dans `Cosmos.Kernel.Drivers`, que porte l'agrégateur `Cosmos.Kernel` référencé par chaque noyau : les vingt-cinq figurent donc dans le manifeste de chaque noyau, après ses propres pilotes, sans que le noyau référence lui-même le package. Ils sont triés par nom de type complet, et le nom complet d'un pilote livré contient son type de bus, sa catégorie et son dossier de pilote (`Cosmos.Kernel.Drivers.Pci.Storage.Nvme.NvmeDriver`), si bien que cet ordre les regroupe par type de bus (`Pci`, `Platform`, `Ps2`, `Usb`, `Virtio`) puis, au sein d'un même type, par catégorie. Vingt-deux d'entre eux sont enregistrés sous une garde de fonctionnalité, et trois sans aucune :
+Les pilotes livrés avec Cosmos suivent le second chemin. Ils se trouvent dans `Cosmos.Kernel.Drivers`, que porte l'agrégateur `Cosmos.Kernel` référencé par chaque noyau : les vingt-six figurent donc dans le manifeste de chaque noyau, après ses propres pilotes, sans que le noyau référence lui-même le package. Ils sont triés par nom de type complet, et le nom complet d'un pilote livré contient son type de bus, sa catégorie et son dossier de pilote (`Cosmos.Kernel.Drivers.Pci.Storage.Nvme.NvmeDriver`), si bien que cet ordre les regroupe par type de bus (`Pci`, `Platform`, `Ps2`, `Usb`, `Virtio`) puis, au sein d'un même type, par catégorie. Vingt-deux d'entre eux sont enregistrés sous une garde de fonctionnalité, et trois sans aucune :
 
 | Fonctionnalité | Pilotes |
 |---------|---------|
 | `Pci` | `PciHostDriver`, `PcieRootPortDriver`, `VirtioPciTransportDriver` |
-| `Network` | `E1000EDriver`, `VirtioNetDriver` |
+| `Network` | `E1000EDriver`, `Rtl8168Driver`, `VirtioNetDriver` |
 | `Graphics` | `VirtioGpuDriver`, `VmwareSvgaDriver`, `AmdDcnDriver`, `IntelGraphicsDriver` |
 | `Storage` | `AhciDriver`, `NvmeDriver`, `VirtioBlkDriver` |
 | `Audio` | `HdAudioDriver` |

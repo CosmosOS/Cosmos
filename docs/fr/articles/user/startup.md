@@ -1,5 +1,5 @@
 ---
-source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
+source_hash: 80879977e706d9a1e892ba517a8f186f749928e1
 ---
 <a id="kernel-startup"></a>
 
@@ -42,7 +42,7 @@ Un noyau Cosmos est un projet .NET. Vous le créez et le compilez en une ISO amo
 
 L'ISO est `output-x64/MyKernel.iso` pour x64 et `output-arm64/MyKernel.iso` pour ARM64. `cosmos run` la démarre dans QEMU, avec `-a arm64` pour celle d'ARM64. Sans `-a`, `cosmos build` compile pour l'architecture de votre machine.
 
-La classe du noyau se trouve dans `Kernel.cs`. Celle du modèle répond à quelques commandes. Le plus petit noyau se contente de répéter ce que vous tapez :
+La classe du noyau se trouve dans `Kernel.cs`. Celle du modèle répond à quelques commandes. Pour partir plutôt de méthodes vides, créez le noyau avec `cosmos new MyKernel -t blank`, ou ajoutez `--blank` à la commande `dotnet new`. Le plus petit noyau se contente de répéter ce que vous tapez :
 
 ```csharp
 using System;
@@ -139,7 +139,7 @@ Chacune des phases de la [chaîne de démarrage](startup-boot-chain.md) journali
 [KernelEntry] Registering kernel
 [Kernel] Enabling interrupts...
 [Kernel] Starting drivers...
-[Drivers] manifest: HdAudioDriver(prio 0) EhciDriver(prio 0) OhciDriver(prio 0) PcieRootPortDriver(prio 0) VirtioPciTransportDriver(prio 0) XhciDriver(prio 0) AmdDcnDriver(prio 0) IntelGraphicsDriver(prio 0) VmwareSvgaDriver(prio 0) E1000EDriver(prio 0) AhciDriver(prio 0) NvmeDriver(prio 0) I8042Driver(prio 0) PciHostDriver(prio 0) VirtioMmioTransportDriver(prio 0) Ps2KeyboardDriver(prio 0) Ps2MouseDriver(prio 0) UsbHubDriver(prio 0) UsbKeyboardDriver(prio 0) UsbMouseDriver(prio 0) UsbMassStorageDriver(prio 0) VirtioGpuDriver(prio 0) VirtioInputDriver(prio 0) VirtioNetDriver(prio 0) VirtioBlkDriver(prio 0)
+[Drivers] manifest: HdAudioDriver(prio 0) EhciDriver(prio 0) OhciDriver(prio 0) PcieRootPortDriver(prio 0) VirtioPciTransportDriver(prio 0) XhciDriver(prio 0) AmdDcnDriver(prio 0) IntelGraphicsDriver(prio 0) VmwareSvgaDriver(prio 0) E1000EDriver(prio 0) Rtl8168Driver(prio 0) AhciDriver(prio 0) NvmeDriver(prio 0) I8042Driver(prio 0) PciHostDriver(prio 0) VirtioMmioTransportDriver(prio 0) Ps2KeyboardDriver(prio 0) Ps2MouseDriver(prio 0) UsbHubDriver(prio 0) UsbKeyboardDriver(prio 0) UsbMouseDriver(prio 0) UsbMassStorageDriver(prio 0) VirtioGpuDriver(prio 0) VirtioInputDriver(prio 0) VirtioNetDriver(prio 0) VirtioBlkDriver(prio 0)
 [Display] primary: firmware "framebuffer" (the only display)
 [Drivers] firmware published display "framebuffer" (consumed)
 [Drivers] engine started, worker thread

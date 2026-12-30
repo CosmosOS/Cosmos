@@ -1,5 +1,5 @@
 ---
-source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
+source_hash: 4de97bd611cdeac3acc2a6300d211aaf9d884a09
 ---
 <a id="network"></a>
 
@@ -15,7 +15,7 @@ Les principales différences si vous venez de Gen2 :
 | UDP | Classe `UdpClient` propre à Cosmos | `System.Net.Sockets.UdpClient` standard (via des plugs) |
 | DHCP | Classe cliente Cosmos | Classe cliente Cosmos (`Cosmos.Kernel.System.Network`) |
 | DNS | Classe cliente Cosmos | `System.Net.Dns` standard (via des plugs), ou le `DnsClient` de Cosmos |
-| Pilotes de carte réseau | RTL8168, E1000, PCNET | Intel E1000E via le kit de pilotes (toute machine dotée d'un nœud hôte PCI ; la carte réseau q35 par défaut de QEMU sur x64), qui lie aussi la carte e1000 8254x de QEMU et VirtualBox (82540EM) et de VMware (82545EM), virtio-net via le kit de pilotes (PCI sur les deux architectures, MMIO sur ARM64) |
+| Pilotes de carte réseau | RTL8168, E1000, PCNET | Intel E1000E via le kit de pilotes (toute machine dotée d'un nœud hôte PCI ; la carte réseau q35 par défaut de QEMU sur x64), qui lie aussi la carte e1000 8254x de QEMU et VirtualBox (82540EM) et de VMware (82545EM), Realtek RTL8168 et RTL8169 via le kit de pilotes (dont les puces gigabit vendues sous les noms RTL8111, RTL8110 et RTL8411), virtio-net via le kit de pilotes (PCI sur les deux architectures, MMIO sur ARM64) |
 
 Aucun de ces protocoles n'implémente toutes les fonctionnalités de sa RFC. Si vous trouvez des bugs ou quelque chose d'anormal, merci de [soumettre une issue](https://github.com/CosmosOS/Cosmos/issues/new/choose) sur notre dépôt.
 
@@ -31,7 +31,7 @@ La prise en charge du réseau dépend d'un commutateur de fonctionnalité. Assur
 </PropertyGroup>
 ```
 
-Au démarrage, une carte réseau parvient à `NetworkManager` par le kit de pilotes, quelle qu'elle soit ; les deux pilotes sont livrés dans `Cosmos.Kernel.Drivers`, que tout noyau embarque. Une **Intel E1000E** est liée par `E1000EDriver` : le pilote hôte PCI publie la fonction, le pilote l'initialise et publie une interface nommée `e1000e`, puis le consommateur du gestionnaire l'enregistre ([Écrire un pilote](drivers.md#pci-devices)). Un périphérique **virtio-net** est lié par `VirtioNetDriver` sur l'un ou l'autre transport : le pilote de transport virtio PCI publie un nœud virtio sous la fonction, le pilote de transport virtio MMIO en publie un sous l'emplacement de la machine virt, et le même pilote feuille lie les deux et publie une interface nommée `virtio-net` ([Périphériques virtio](drivers.md#virtio-devices)). La première interface publiée par un pilote du kit est l'interface principale, dans l'ordre où l'étape des pilotes les lie. Sur x64, `cosmos run` n'a besoin d'aucune option supplémentaire : la carte réseau q35 par défaut de QEMU est une e1000e. Sur ARM64, attachez explicitement une carte réseau virtio :
+Au démarrage, une carte réseau parvient à `NetworkManager` par le kit de pilotes, quelle qu'elle soit ; les trois pilotes sont livrés dans `Cosmos.Kernel.Drivers`, que tout noyau embarque. Une **Intel E1000E** est liée par `E1000EDriver` : le pilote hôte PCI publie la fonction, le pilote l'initialise et publie une interface nommée `e1000e`, puis le consommateur du gestionnaire l'enregistre ([Écrire un pilote](drivers.md#pci-devices)). Une **Realtek RTL8168 ou RTL8169**, le contrôleur gigabit de nombreuses cartes mères et de nombreux portables, est liée de la même façon par `Rtl8168Driver`, sous la forme d'une interface nommée `rtl8168` ; QEMU ne l'émule pas, vous ne la rencontrerez donc que sur une vraie machine. Un périphérique **virtio-net** est lié par `VirtioNetDriver` sur l'un ou l'autre transport : le pilote de transport virtio PCI publie un nœud virtio sous la fonction, le pilote de transport virtio MMIO en publie un sous l'emplacement de la machine virt, et le même pilote feuille lie les deux et publie une interface nommée `virtio-net` ([Périphériques virtio](drivers.md#virtio-devices)). La première interface publiée par un pilote du kit est l'interface principale, dans l'ordre où l'étape des pilotes les lie. Sur x64, `cosmos run` n'a besoin d'aucune option supplémentaire : la carte réseau q35 par défaut de QEMU est une e1000e. Sur ARM64, attachez explicitement une carte réseau virtio :
 
 ```console
 $ cosmos run                          # x64: default e1000e NIC, user-mode networking
@@ -605,7 +605,7 @@ Cosmos TCP state machine / UDP                          (Cosmos.Kernel.System.Ne
         │                                    DhcpClient / DnsClient ride UDP directly
 IPv4 / ARP and IPv6 / Neighbor Discovery / Ethernet
         │
-Network device                                          (e1000e or virtio-net, over the driver kit)
+Network device                                          (e1000e, rtl8168 or virtio-net, over the driver kit)
 ```
 
 <a id="summary"></a>

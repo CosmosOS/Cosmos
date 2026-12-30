@@ -1,5 +1,5 @@
 ---
-source_hash: 25badf5da72eb8d56edfbfdf91e0fb7b10c3b048
+source_hash: 80879977e706d9a1e892ba517a8f186f749928e1
 ---
 <a id="kernel-startup"></a>
 
@@ -42,7 +42,7 @@ Cosmos 内核是一个 .NET 项目。你可以用 `dotnet` 命令创建它并构
 
 x64 的 ISO 是 `output-x64/MyKernel.iso`，ARM64 的是 `output-arm64/MyKernel.iso`。`cosmos run` 会在 QEMU 中启动它，启动 ARM64 的 ISO 时加上 `-a arm64`。不加 `-a` 时，`cosmos build` 会为你这台机器的架构构建。
 
-内核类位于 `Kernel.cs` 中。模板生成的版本能响应几条命令，而最小的内核只会回显你输入的内容：
+内核类位于 `Kernel.cs` 中。模板生成的版本能响应几条命令。如果想从空方法开始，请用 `cosmos new MyKernel -t blank` 创建内核，或在 `dotnet new` 命令中加上 `--blank`。最小的内核只会回显你输入的内容：
 
 ```csharp
 using System;
@@ -139,7 +139,7 @@ foreach (string arg in Environment.GetCommandLineArgs())
 [KernelEntry] Registering kernel
 [Kernel] Enabling interrupts...
 [Kernel] Starting drivers...
-[Drivers] manifest: HdAudioDriver(prio 0) EhciDriver(prio 0) OhciDriver(prio 0) PcieRootPortDriver(prio 0) VirtioPciTransportDriver(prio 0) XhciDriver(prio 0) AmdDcnDriver(prio 0) IntelGraphicsDriver(prio 0) VmwareSvgaDriver(prio 0) E1000EDriver(prio 0) AhciDriver(prio 0) NvmeDriver(prio 0) I8042Driver(prio 0) PciHostDriver(prio 0) VirtioMmioTransportDriver(prio 0) Ps2KeyboardDriver(prio 0) Ps2MouseDriver(prio 0) UsbHubDriver(prio 0) UsbKeyboardDriver(prio 0) UsbMouseDriver(prio 0) UsbMassStorageDriver(prio 0) VirtioGpuDriver(prio 0) VirtioInputDriver(prio 0) VirtioNetDriver(prio 0) VirtioBlkDriver(prio 0)
+[Drivers] manifest: HdAudioDriver(prio 0) EhciDriver(prio 0) OhciDriver(prio 0) PcieRootPortDriver(prio 0) VirtioPciTransportDriver(prio 0) XhciDriver(prio 0) AmdDcnDriver(prio 0) IntelGraphicsDriver(prio 0) VmwareSvgaDriver(prio 0) E1000EDriver(prio 0) Rtl8168Driver(prio 0) AhciDriver(prio 0) NvmeDriver(prio 0) I8042Driver(prio 0) PciHostDriver(prio 0) VirtioMmioTransportDriver(prio 0) Ps2KeyboardDriver(prio 0) Ps2MouseDriver(prio 0) UsbHubDriver(prio 0) UsbKeyboardDriver(prio 0) UsbMouseDriver(prio 0) UsbMassStorageDriver(prio 0) VirtioGpuDriver(prio 0) VirtioInputDriver(prio 0) VirtioNetDriver(prio 0) VirtioBlkDriver(prio 0)
 [Display] primary: firmware "framebuffer" (the only display)
 [Drivers] firmware published display "framebuffer" (consumed)
 [Drivers] engine started, worker thread
