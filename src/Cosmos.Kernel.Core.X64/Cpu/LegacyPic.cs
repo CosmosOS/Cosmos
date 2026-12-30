@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using Cosmos.Kernel.Core;
+using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
 
 namespace Cosmos.Kernel.Core.X64.Cpu;
@@ -41,29 +42,31 @@ public static class LegacyPic
     {
         Serial.WriteString("[LegacyPIC] Remapping and disabling 8259 PIC...\n");
 
-        // Save masks
-        byte mask1 = Native.IO.Read8(PIC1_DATA);
-        byte mask2 = Native.IO.Read8(PIC2_DATA);
+        // ICW1 clears the mask registers, so every line is open until the masks
+        // are written at the end. A timer tick taken in between arrives on the
+        // vector the firmware left it, 8, which is the double fault's.
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            // Start initialization sequence (ICW1)
+            Native.IO.Write8(PIC1_COMMAND, 0x11);
+            Native.IO.Write8(PIC2_COMMAND, 0x11);
 
-        // Start initialization sequence (ICW1)
-        Native.IO.Write8(PIC1_COMMAND, 0x11);
-        Native.IO.Write8(PIC2_COMMAND, 0x11);
+            // ICW2: Set vector offsets
+            Native.IO.Write8(PIC1_DATA, 0x20);  // PIC1 vectors start at 0x20
+            Native.IO.Write8(PIC2_DATA, 0x28);  // PIC2 vectors start at 0x28
 
-        // ICW2: Set vector offsets
-        Native.IO.Write8(PIC1_DATA, 0x20);  // PIC1 vectors start at 0x20
-        Native.IO.Write8(PIC2_DATA, 0x28);  // PIC2 vectors start at 0x28
+            // ICW3: Tell Master PIC there's a slave at IRQ2
+            Native.IO.Write8(PIC1_DATA, 0x04);
+            Native.IO.Write8(PIC2_DATA, 0x02);
 
-        // ICW3: Tell Master PIC there's a slave at IRQ2
-        Native.IO.Write8(PIC1_DATA, 0x04);
-        Native.IO.Write8(PIC2_DATA, 0x02);
+            // ICW4: 8086 mode
+            Native.IO.Write8(PIC1_DATA, 0x01);
+            Native.IO.Write8(PIC2_DATA, 0x01);
 
-        // ICW4: 8086 mode
-        Native.IO.Write8(PIC1_DATA, 0x01);
-        Native.IO.Write8(PIC2_DATA, 0x01);
-
-        // Mask all IRQs
-        Native.IO.Write8(PIC1_DATA, 0xFF);
-        Native.IO.Write8(PIC2_DATA, 0xFF);
+            // Mask all IRQs
+            Native.IO.Write8(PIC1_DATA, 0xFF);
+            Native.IO.Write8(PIC2_DATA, 0xFF);
+        }
 
         Serial.WriteString("[LegacyPIC] 8259 PIC remapped and disabled\n");
     }
