@@ -243,17 +243,22 @@ public class BuildFixture
     /// Build a library named <paramref name="assemblyName"/> from
     /// <paramref name="source"/> in <paramref name="directory"/> and return the
     /// path of its assembly: a stand-in for the assembly of that name another
-    /// release or a package ships.
+    /// release or a package ships. The library references the assembly at
+    /// <paramref name="reference"/> when one is given, and its build copies that
+    /// assembly beside its own.
     /// </summary>
-    public string BuildLibrary(string directory, string assemblyName, string source)
+    public string BuildLibrary(string directory, string assemblyName, string source, string? reference = null)
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, $"{assemblyName}.csproj"),
-            """
+            $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <TargetFramework>net11.0</TargetFramework>
               </PropertyGroup>
+              <ItemGroup>
+                {(reference is null ? string.Empty : ReferenceByPath(reference))}
+              </ItemGroup>
             </Project>
             """);
         File.WriteAllText(Path.Combine(directory, "Library.cs"), source);
@@ -267,6 +272,15 @@ public class BuildFixture
         }
 
         return assembly;
+    }
+
+    /// <summary>
+    /// The project item that references the assembly at <paramref name="path"/>
+    /// by its path, the one Visual Studio writes for an assembly picked on disk.
+    /// </summary>
+    public static string ReferenceByPath(string path)
+    {
+        return $"<Reference Include=\"{Path.GetFileNameWithoutExtension(path)}\"><HintPath>{path}</HintPath></Reference>";
     }
 
     /// <summary>

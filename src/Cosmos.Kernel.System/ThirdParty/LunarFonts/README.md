@@ -15,8 +15,19 @@ glyf table rasterizes empty; `6501f54` is that one-cast fix.) Local changes:
 - A leftover debug `Console.WriteLine` in the active-edge resort loop of
   `RasterizeSortedEdges` was removed (it fires on any glyph with overlapping
   contour edges).
-- Whitespace-reformatted to the repository style (dotnet format), otherwise
-  unmodified.
+- Nullable annotations were added, with the null checks they call for.
+  `FlattenCurves` returns a `bool` that tells whether its two outputs are set.
+- `GetGlyphBitmap` returns an empty bitmap for a glyph without an outline or
+  with an empty box (a no-break space, a zero-width character), where upstream
+  throws.
+- `FindGlyphIndex` maps characters through `cmap` formats 4 and 12 with code
+  of its own. Format 4 adds `idDelta` to the glyphs read through
+  `idRangeOffset` and keeps glyph 0 as missing. Format 12 reads the 32-bit
+  group count at offset 12 of the table, where upstream reads the 16 bits at
+  offset 6, and refuses a table that runs past the end of the file.
+- `ReadU16`, `ReadS16`, `ReadU32`, `ReadS32` and `HasTag` check that the last
+  byte they read is inside the file, where upstream checks the first one only.
+- Whitespace-reformatted to the repository style (dotnet format).
 
 Pure safe managed code — no `unsafe`, no P/Invoke — so a malformed font file
 fails with an exception instead of corrupting kernel memory. Kerning uses the

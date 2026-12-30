@@ -1,5 +1,5 @@
 ---
-source_hash: dc2b2e1a16c7fcd6df57224e2ed97cd6c9d43c19
+source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
 ---
 <a id="network"></a>
 
@@ -310,9 +310,9 @@ listener.Stop();
 
 有些客户端在发送请求后会关闭自己的发送方向，然后等待应答。读取完请求后 `Read` 返回 0，而 `Write` 仍然可以发送应答：调用 `Close` 时连接才会结束。已接受的客户端的流在等待和失败方面与客户端的流相同（[TCP 客户端](#tcp-client)），只是两端的角色互换。
 
-一个监听端口可以同时应答多个客户端。每个客户端的握手都会打开一个独立的连接，按客户端到达的顺序等待 `AcceptTcpClient` 将其返回，在此之前保留其客户端发送的数据。`Start(backlog)` 设置端口最多保留多少个连接（包括正在握手的连接），上限为 64（`Start()` 请求的就是上限）。如果客户端到达时端口已保留了这么多连接，它不会得到应答，其协议栈会在一秒或更久之后重试。`Stop` 会重置无人接受的连接，而在另一个线程中阻塞的 `AcceptTcpClient` 会抛出 `SocketException`。
+一个监听端口可以同时应答多个客户端。每个客户端的握手都会打开一个独立的连接，按客户端到达的顺序等待 `AcceptTcpClient` 将其返回，在此之前保留其客户端发送的数据。`Start(backlog)` 设置端口最多保留多少个连接（包括正在握手的连接），上限为 64（`Start()` 请求的就是上限）。如果客户端到达时端口已保留了这么多连接，它不会得到应答，其协议栈会在一秒或更久之后重试。如果客户端连接的端口上没有监听器，连接会立即被拒绝。`Stop` 会重置无人接受的连接，而在另一个线程中阻塞的 `AcceptTcpClient` 会抛出 `SocketException`。
 
-要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。
+要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。这个连接由 QEMU 自己接受，因此当客户机的端口上还没有监听器时，客户端会先连接成功，随后连接立即被关闭。
 
 如果需要通过网络使用交互式 shell，[Cosmos.Network.Telnet](https://github.com/CosmosOS/Cosmos.Network.Telnet) 包中的 `TelnetServer` 会为每个客户端提供一个独立的控制台会话（[控制台会话与 Telnet](sessions.md)）。
 
@@ -579,12 +579,13 @@ icmp.Close();
 
 ## 当前限制
 
-- `System.Net.Dns` 只解析 A 记录。在 plug 中 `IPAddress` 只保存四个字节，因此 AAAA 应答无处可返回，`AddressFamily.InterNetworkV6` 会被直接拒绝。Cosmos 的 `DnsClient` 没有这一限制，对于 AAAA 记录会返回 `Address6`。
+- `System.Net.Dns` 只解析 A 记录。.NET 套接字类只能连接到 IPv4 地址，AAAA 应答指向的主机它们无法访问，因此 `AddressFamily.InterNetworkV6` 会被直接拒绝。Cosmos 的 `DnsClient` 没有这一限制，对于 AAAA 记录会返回 `Address6`。
 - 不支持反向查找。`Dns.GetHostEntry(IPAddress)` 需要针对 `in-addr.arpa` 发出 PTR 查询，而解析器不会发送这种查询，因此它会抛出异常，而不是返回名称。
 - `Dns` 的异步重载未经验证。`GetHostAddressesAsync` 以及 `Begin`/`End` 方法对都会到达同一个 plug，但它们是通过把阻塞调用排入线程池来到达的，而这个内核尚未针对线程池进行过测试。阻塞重载才是经过测试的路径。
-- IPv6 止步于链路。有链路本地地址、邻居发现、ICMPv6 回显，UDP 和 TCP 现在也通过与 IPv4 相同的数据包类在 IPv6 上传输，但没有路由表，因此每个目标都必须位于链路上。没有 SLAAC 或 DHCPv6，除链路本地地址外没有其他地址配置，而且在套接字 plug 中 `IPAddress` 仍然只支持 IPv4，因此标准的 .NET 套接字类只能访问 IPv4。
+- IPv6 止步于链路。有链路本地地址、邻居发现、ICMPv6 回显，UDP 和 TCP 现在也通过与 IPv4 相同的数据包类在 IPv6 上传输，但没有路由表，因此每个目标都必须位于链路上。没有 SLAAC 或 DHCPv6，除链路本地地址外没有其他地址配置。标准的 .NET 套接字类只能通过 IPv4 建立连接：对于 IPv6 地址，`Connect` 会抛出 `SocketException`（`SocketError.AddressFamilyNotSupported`）。不过，`TcpListener` 或 `UdpClient` 仍能收到链路上 IPv6 主机发往其端口的数据，并且可以作出应答。
 - TLS 不属于内核，因为 BCL 的 `SslStream` 会调用 OpenSSL，而内核中没有 OpenSSL。`https://` 改由 Cosmos.Network.Http 包处理（[HTTP 和 HTTPS](#http-and-https)），它只支持 HTTP/1.1，不检查证书吊销，并且与它所基于的标准套接字类一样只能访问 IPv4。
-- 多块网卡都会被注册和配置，出站数据包通过将源地址与每个接口的配置进行匹配来路由，因此 `NetworkManager.Primary` 只决定不经路由的辅助方法（`NetworkManager.Send`、不带句柄的 `IPConfig.Enable`）的去向。
+- 没有路由表。有多块网卡时，数据包从其源地址所属的适配器发出。对 TCP 客户端或 ping 的应答使用客户端所访问的地址，因此从该适配器发出；客户端不在它的链路上时，则经由它自己的网关。因此，未配置网关（`Address4.Zero`）的适配器只能应答其链路上的主机。
+- 内核主动发送的内容按更简单的规则选择源地址。在 IPv4 上，UDP 数据报或 ping 使用子网包含目标地址的适配器，没有这样的适配器时使用最先配置的那个；UDP 服务器的应答与其他数据报没有区别。TCP 套接字的 `Connect` 始终使用 `NetworkManager.Primary` 的地址，IPv6 上的 UDP 数据报和 ping 也是如此。`NetworkManager.Send` 和不带句柄的 `IPConfig.Enable` 同样走主适配器。
 - 驱动工具包撤回的接口会离开管理器的表，但其 IP 配置不会被移除，而且 `NetworkAdapter` 句柄仍按位置索引，因此在撤回之前获取的句柄可能指向后来移入该位置的设备。
 - 在 Cosmos 的 `UdpClient` 和 `IcmpClient` 上，`Close()` 和 `Dispose()` 不是同一回事。`Close()` 停止向客户端投递数据，`IcmpClient` 可以通过再次调用 `Connect()` 重新打开；`Dispose()`（包括 `using` 块执行的那一次）会永久停用该客户端，此后其他所有成员都会抛出 `ObjectDisposedException`。
 - TCP 没有拥塞控制，也没有选择性确认。无论两端之间的链路多慢，连接都按对端声明的可接收量发送。当某个报文段在到达途中丢失时，连接会在其 32 KiB 接收缓冲区的范围内保留之后到达的报文段，并在丢失的报文段到达后一并确认。它无法告诉对端自己已经持有哪些报文段，因此对端在同一个窗口内丢失多个报文段时，每个往返只能发现其中一个。

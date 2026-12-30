@@ -10,9 +10,9 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
 /// <summary>
 /// The timers: the one timer a connection arms for an acknowledgment, for
-/// room in the peer's window or for the end of TIME_WAIT, the alarm that runs
-/// the timers that are due, and the retransmission timeout taken from round
-/// trip samples (RFC 6298).
+/// room in the peer's window, for the peer's FIN or for the end of TIME_WAIT,
+/// the alarm that runs the timers that are due, and the retransmission
+/// timeout taken from round trip samples (RFC 6298).
 /// </summary>
 internal partial class TcpConnection
 {
@@ -30,16 +30,10 @@ internal partial class TcpConnection
     private const int MinimumRetransmissionTimeoutMs = 200;
 
     /// <summary>
-    /// The highest retransmission timeout, the bound RFC 6298 (section 2.5)
-    /// allows at 60 seconds or more.
-    /// </summary>
-    private const int MaximumRetransmissionTimeoutMs = 60_000;
-
-    /// <summary>
-    /// How many times the oldest unacknowledged segment is sent again before
-    /// the connection is given up. With the timeout doubling from 200 ms,
-    /// the last try expires after about 100 seconds; Linux's default
-    /// (tcp_retries2) is 15.
+    /// How many times the oldest unacknowledged segment is sent again, or a
+    /// closed window probed, with no answer before the connection is given
+    /// up. With the timeout doubling from 200 ms, the last try expires after
+    /// about 100 seconds; Linux's default (tcp_retries2) is 15.
     /// </summary>
     private const int MaximumRetransmissions = 8;
 
@@ -54,9 +48,25 @@ internal partial class TcpConnection
 
     /// <summary>
     /// How often the timers run: the retransmission timeouts and window
-    /// probes, 200 ms and longer, and the end of TIME_WAIT.
+    /// probes, 200 ms and longer, and the ends of FIN_WAIT2 and TIME_WAIT.
     /// </summary>
     private const int TimerTickMs = 50;
+
+    /// <summary>
+    /// The highest retransmission timeout, the bound RFC 6298 (section 2.5)
+    /// allows at 60 seconds or more. Only the Network suite sets it, to see
+    /// a connection given up within a cell.
+    /// </summary>
+    internal static int MaximumRetransmissionTimeoutMs { get; set; } = 60_000;
+
+    /// <summary>
+    /// How long a connection no socket owns waits in FIN_WAIT2 for the
+    /// peer's FIN, 60 seconds as on Linux (tcp_fin_timeout). RFC 9293 sets
+    /// no bound, and a peer that crashed or lost its link never sends that
+    /// FIN. Only the Network suite sets it, to see the wait end within a
+    /// cell.
+    /// </summary>
+    internal static int FinWait2TimeoutMs { get; set; } = 60_000;
 
     /// <summary>
     /// The recurring alarm that runs the timers, 0 until the first timer is
@@ -67,14 +77,17 @@ internal partial class TcpConnection
     /// <summary>
     /// When the timer expires, a <see cref="Stopwatch"/> timestamp, 0 when it
     /// is off. One timer per connection, armed for what the connection waits
-    /// for: an acknowledgment, room in the peer's window, or the end of
-    /// TIME_WAIT.
+    /// for: an acknowledgment, room in the peer's window, the peer's FIN once
+    /// no socket owns the connection, or the end of TIME_WAIT.
     /// </summary>
     private long _timerDeadline;
 
     private int _retransmitTimeoutMs = InitialRetransmissionTimeoutMs;
 
-    /// <summary>How many times in a row the timer expired with nothing acknowledged.</summary>
+    /// <summary>
+    /// How many times in a row the timer sent a segment again with nothing
+    /// acknowledged, or probed a closed window with no answer.
+    /// </summary>
     private int _retransmissions;
 
     /// <summary>Whether a segment's round trip is being timed: the one that ends at <see cref="_roundTripSequence"/>, sent at <see cref="_roundTripStart"/>.</summary>
@@ -91,11 +104,11 @@ internal partial class TcpConnection
 
     /// <summary>
     /// Runs the timers that are due: retransmissions, window probes and the
-    /// ends of TIME_WAIT, and removes the detached connections that reached
-    /// CLOSED. A recurring alarm calls it once the scheduler runs, in thread
-    /// context; without one, the waits of the socket plug call it through
-    /// <see cref="PollTimers"/>. Takes the stack's lock, and sends what the
-    /// timers queued once it lets the lock go.
+    /// ends of FIN_WAIT2 and TIME_WAIT, and removes the detached connections
+    /// that reached CLOSED. A recurring alarm calls it once the scheduler
+    /// runs, in thread context; without one, the waits of the socket plug
+    /// call it through <see cref="PollTimers"/>. Takes the stack's lock, and
+    /// sends what the timers queued once it lets the lock go.
     /// </summary>
     private static void RunTimers()
     {
@@ -150,20 +163,25 @@ internal partial class TcpConnection
     }
 
     /// <summary>
-    /// Acts on the timer once it expired: ends TIME_WAIT, sends the SYN, the
-    /// SYN|ACK or the oldest unacknowledged segment again with the timeout
-    /// doubled, or probes a closed window. Past
+    /// Acts on the timer once it expired: ends FIN_WAIT2 or TIME_WAIT, sends
+    /// the SYN, the SYN|ACK or the oldest unacknowledged segment again with
+    /// the timeout doubled, or probes a closed window. Past
     /// <see cref="MaximumHandshakeRetransmissions"/> a handshake a listening
     /// port started is dropped and a connect is given up; past
-    /// <see cref="MaximumRetransmissions"/> an established connection is
-    /// given up. Under the stack's lock.
+    /// <see cref="MaximumRetransmissions"/> a connection whose peer
+    /// acknowledges nothing, or answers no probe, is given up. Under the
+    /// stack's lock.
     /// </summary>
     private void OnTimer()
     {
         _timerDeadline = 0;
         switch (Status)
         {
+            case Status.FIN_WAIT2:
             case Status.TIME_WAIT:
+                // FIN_WAIT2 ends without a reset, as on Linux: the peer may
+                // still read what it received before our FIN, which a reset
+                // can make it lose.
                 Status = Status.CLOSED;
                 return;
             case Status.SYN_SENT:
@@ -197,35 +215,55 @@ internal partial class TcpConnection
                 return;
         }
 
-        if (TCB.SndNxt == TCB.SndUna)
+        bool inFlight = TCB.SndNxt != TCB.SndUna;
+        if (!inFlight && (UnsentLength == 0 || TCB.SndWnd != 0))
         {
-            // Nothing in flight, bytes wait behind a closed window. The probe
-            // is a segment the peer acknowledged already, which it answers
-            // with its window, as Linux probes.
-            if (UnsentLength > 0 && TCB.SndWnd == 0)
-            {
-                BackOff();
-                TransmitControl(TcpFlags.ACK, TCB.SndUna - 1);
-                ArmTimer(_retransmitTimeoutMs);
-            }
-
             return;
         }
 
         if (_retransmissions >= MaximumRetransmissions)
         {
-            Serial.WriteString("[TCP] No acknowledgment after the last retransmission, connection given up\n");
+            Serial.WriteString("[TCP] No acknowledgment after the last retransmission or window probe, connection given up\n");
             Abort(SocketError.TimedOut);
             return;
         }
 
         _retransmissions++;
         BackOff();
-        _recover = TCB.SndNxt;
-        _recovering = true;
-        _duplicateAcknowledgments = 0;
-        RetransmitFirst();
+        if (inFlight)
+        {
+            _recover = TCB.SndNxt;
+            _recovering = true;
+            _duplicateAcknowledgments = 0;
+            RetransmitFirst();
+        }
+        else
+        {
+            // Nothing in flight, bytes wait behind a closed window. The probe
+            // is a segment the peer acknowledged already, which it answers
+            // with its window, as Linux probes. The answer starts the count
+            // over: a peer may keep its window closed for as long as it
+            // answers (RFC 9293, section 3.8.6.1).
+            TransmitControl(TcpFlags.ACK, TCB.SndUna - 1);
+        }
+
         ArmTimer(_retransmitTimeoutMs);
+    }
+
+    /// <summary>
+    /// Bounds the wait for the peer's FIN, <see cref="FinWait2TimeoutMs"/>
+    /// from the time the connection is both in FIN_WAIT2 and detached.
+    /// Either can come second: the acknowledgment of our FIN, on the kit
+    /// worker, or the end of the socket's close. What the peer sends until
+    /// then is still acknowledged and does not extend the wait. Under the
+    /// stack's lock.
+    /// </summary>
+    private void ArmFinWait2Timer()
+    {
+        if (Detached && Status == Status.FIN_WAIT2)
+        {
+            ArmTimer(FinWait2TimeoutMs);
+        }
     }
 
     /// <summary>

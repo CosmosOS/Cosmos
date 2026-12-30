@@ -30,4 +30,8 @@
       <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Usb\Input\UsbKeyboard\UsbKeyboardKeyMap.cs" Link="Input\UsbKeyboardKeyMap.cs" />
       <Compile Include="..\..\src\Cosmos.Kernel.Drivers\Virtio\Input\VirtioInput\VirtioInputKeyMap.cs" Link="Input\VirtioInputKeyMap.cs" />
     </ItemGroup>
+    <ItemGroup>
+        <None Update="Graphics/Fonts/Fixtures/DejaVuSans-Test.ttf" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>

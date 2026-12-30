@@ -43,6 +43,11 @@ public sealed class Address4 : Address, IComparable<Address4>, IEquatable<Addres
     public override bool IsLoopbackAddress => (Segment1 >> 24) == 127;
 
     /// <summary>
+    /// Whether this is a multicast address, one in <c>224.0.0.0/4</c>.
+    /// </summary>
+    internal bool IsMulticast => (Segment1 >> 28) == 0xE;
+
+    /// <summary>
     /// Creates a new <see cref="Address4"/> instance from the packed address.
     /// </summary>
     /// <param name="address">The four octets packed into one number, the first octet in the most significant byte.</param>

@@ -29,8 +29,6 @@ public class UartMessageParser
 
     /// <summary>Maximum accepted payload length for a CoverageData message (full 16-bit range).</summary>
     private const int MaxCoveragePayloadBytes = 65535;
-    /// <summary>Maximum accepted payload length for any non-coverage message (sanity limit).</summary>
-    private const int MaxStandardPayloadBytes = 1024;
 
     /// <summary>Size in bytes of a little-endian 16-bit protocol field (TestNumber, ExpectedTests, HitCount).</summary>
     private const int UInt16FieldBytes = 2;
@@ -100,8 +98,49 @@ public class UartMessageParser
                 }
             }
         }
+        else
+        {
+            FailLostFailures(results);
+        }
 
         return results;
+    }
+
+    /// <summary>
+    /// Fails the run when the kernel counted more failed tests than the log
+    /// holds Fail frames: the test of a frame that was lost or dropped still
+    /// has the placeholder pass its TestStart gave it. Every test without a
+    /// result fails then, since the log does not tell which one it was, and
+    /// an entry is added when no such test is left to carry the failure.
+    /// </summary>
+    private static void FailLostFailures(TestResults results)
+    {
+        int lost = results.CountedFailures - results.FailedTests;
+        if (lost <= 0)
+        {
+            return;
+        }
+
+        string message = $"A result did not reach the engine: the kernel counted {results.CountedFailures} failed, {lost} more than the log shows";
+        foreach (TestResult test in results.Tests)
+        {
+            if (!test.HasResult)
+            {
+                test.Status = TestStatus.Failed;
+                test.ErrorMessage = message;
+            }
+        }
+
+        if (results.FailedTests < results.CountedFailures)
+        {
+            results.Tests.Add(new TestResult
+            {
+                TestNumber = results.Tests.Count + 1,
+                TestName = "Lost failure",
+                Status = TestStatus.Failed,
+                ErrorMessage = message
+            });
+        }
     }
 
     private static byte[] ExtractBinaryData(string uartLog)
@@ -137,7 +176,7 @@ public class UartMessageParser
         ushort length = (ushort)(data[offset + LengthLowOffset] | (data[offset + LengthHighOffset] << LengthHighShift));
 
         // Sanity check: coverage data can be large, other messages should be small
-        int maxLength = (command == Ds2Vs.CoverageData) ? MaxCoveragePayloadBytes : MaxStandardPayloadBytes;
+        int maxLength = (command == Ds2Vs.CoverageData) ? MaxCoveragePayloadBytes : Consts.MaxStandardPayloadBytes;
         if (length > maxLength)
         {
             return false;
@@ -322,8 +361,8 @@ public class UartMessageParser
         // The kernel always emits TestStart before Pass/Fail/Skip, so a
         // number with no prior TestStart is a misaligned-frame artifact —
         // fabricating a result for it turns corruption into a phantom
-        // "Test 51234" failure. A genuinely lost test still fails the run
-        // via the expected-count gap ("Test did not execute").
+        // "Test 51234" failure. A real failure whose TestStart was lost
+        // still fails the run through the count TestSuiteEnd carries.
         TestResult? test = FindTestResult(results, testNumber);
         if (test == null)
         {
@@ -382,6 +421,7 @@ public class UartMessageParser
             // Use the validated total from the end message as the authoritative expected count.
             // This overrides the potentially corrupted value from TestSuiteStart.
             results.ExpectedTestCount = total;
+            results.CountedFailures = failed;
             results.SuiteCompleted = true;
         }
     }

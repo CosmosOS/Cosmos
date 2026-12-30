@@ -8,6 +8,7 @@
       build/{PackageId}.props                      - Adds correct reference based on RID
       runtimes/linux-x64/lib/{tfm}/Assembly.dll    - x64 assembly, one per target framework
       runtimes/linux-arm64/lib/{tfm}/Assembly.dll  - arm64 assembly, one per target framework
+      and the Assembly.pdb of each beside it
 
     The setup script stages each build under artifacts/multiarch/{project}/{arch}/{tfm}/
     and packs every target framework staged there.
@@ -38,12 +39,12 @@
       <Pack>true</Pack>
       <PackagePath>build/</PackagePath>
     </None>
-    <!-- {arch}/{tfm}/{assembly}.dll: the folder under the architecture is the target framework. -->
-    <None Include="$(MultiArchStagingBase)x64/**/$(AssemblyName).dll">
+    <!-- {arch}/{tfm}/{assembly}.dll and its PDB: the folder under the architecture is the target framework. -->
+    <None Include="$(MultiArchStagingBase)x64/**/$(AssemblyName).dll;$(MultiArchStagingBase)x64/**/$(AssemblyName).pdb">
       <Pack>true</Pack>
       <PackagePath>runtimes/linux-x64/lib/%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
     </None>
-    <None Include="$(MultiArchStagingBase)arm64/**/$(AssemblyName).dll">
+    <None Include="$(MultiArchStagingBase)arm64/**/$(AssemblyName).dll;$(MultiArchStagingBase)arm64/**/$(AssemblyName).pdb">
       <Pack>true</Pack>
       <PackagePath>runtimes/linux-arm64/lib/%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
     </None>

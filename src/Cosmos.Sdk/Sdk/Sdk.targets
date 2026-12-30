@@ -246,7 +246,19 @@
     <ItemGroup>
       <PrivateSdkAssemblies Include="$(IlcSdkPath)**/*.dll"/>
       <FrameworkAssemblies Include="$(IlcFrameworkPath)**/*.dll"/>
-      <ReferencePath Remove="@(ReferencePath)" Condition="'%(ReferencePath.ReferenceOutputAssembly)' != 'true' and '%(ReferencePath.NuGetSourceType)' != 'Package'" />
+    </ItemGroup>
+
+    <!-- Two kinds of references stay out: the ones of the .NET reference pack,
+         which carry the name of their framework and which ILC takes from the
+         NativeAOT runtime pack, and the Cosmos assemblies that SetupPatcher adds
+         from CosmosMultiArchReference. Every other one is code the kernel calls,
+         the assembly a project names by its path (<Reference> with a HintPath)
+         included. The assemblies such a reference needs and the project does not
+         name are in ReferenceDependencyPaths: the build found them beside it. -->
+    <ItemGroup>
+      <ReferencePath Include="@(ReferenceDependencyPaths)" Condition="'%(ReferenceDependencyPaths.Extension)' == '.dll'" />
+      <ReferencePath Remove="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' != ''" />
+      <ReferencePath Remove="@(CosmosMultiArchReference)" MatchOnMetadata="Filename" />
     </ItemGroup>
 
     <!-- ReferencePath holds what the C# compiler reads. A package can ship a

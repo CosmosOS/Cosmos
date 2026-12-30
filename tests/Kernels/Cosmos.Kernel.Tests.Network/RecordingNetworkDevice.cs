@@ -68,6 +68,12 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
     public Action<byte[]>? Refusing { get; set; }
 
     /// <summary>
+    /// Run with the copy of each frame <see cref="Send"/> took, under the
+    /// stack's lock: a cell answers from it as a host on the link would.
+    /// </summary>
+    public Action<byte[]>? Taken { get; set; }
+
+    /// <summary>
     /// While true, <see cref="Send"/> keeps each array it takes in
     /// <see cref="Arrays"/>. Set and read under the stack's lock.
     /// </summary>
@@ -124,6 +130,7 @@ internal sealed class RecordingNetworkDevice : INetworkDevice
         }
 
         CopyBytes += GC.GetAllocatedBytesForCurrentThread() - before;
+        Taken?.Invoke(Frames[^1]);
         return true;
     }
 

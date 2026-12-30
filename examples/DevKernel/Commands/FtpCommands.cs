@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Network.Ftp;
 using DevKernel.Shell;
@@ -69,7 +70,7 @@ internal static class FtpCommands
         // 127.0.0.1 lets a client on the host, such as FileZilla, that
         // connects where the reply says reach the forwarded passive ports.
         IPAddress? passiveAddress = null;
-        if (args.Count > 2 && !IPAddress.TryParse(args[2], out passiveAddress))
+        if (args.Count > 2 && (!IPAddress.TryParse(args[2], out passiveAddress) || passiveAddress.AddressFamily != AddressFamily.InterNetwork))
         {
             Terminal.Error($"Invalid IPv4 address: {args[2]}");
             return;

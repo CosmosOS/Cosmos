@@ -1,5 +1,5 @@
 ---
-source_hash: 21e00d8b4a3248716c54896174daebbda0d1cb71
+source_hash: 66c8d00161e796c67b8ef65be62d838faf018360
 ---
 <a id="overview"></a>
 
@@ -180,7 +180,7 @@ flowchart TD
 ## 输出
 
 - 修补后的应用程序集：`$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll`，即应用 plug 之后的项目主输出。
-- 供 ILC 使用的引用程序集：`$(IntermediateOutputPath)/cosmos/ref/*.dll`，有 plug 适用时会被修补；否则原样复制，供解析使用。
+- 供 ILC 使用的引用程序集：`$(IntermediateOutputPath)/cosmos/ref/*.dll`，有 plug 适用时会被修补；否则原样复制，供解析使用。有 PDB 的程序集，其 PDB 在这里也放在它旁边：如果 ILC 找不到某个方法的符号，就不会为该方法写入调试信息。
 - 缓存键：`$(IntermediateOutputPath)/cosmos/.patcher-hash`，每个修补输出占一行，记录修补该输出时所用输入的键。
 - 中间目录会在 `$(IntermediateOutputPath)/cosmos/` 下按需创建。
 

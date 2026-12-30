@@ -32,6 +32,11 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(_CosmosIsKernelLibrary)' == 'true'">
     <TargetFrameworks>$(CosmosKernelTargetFrameworks)</TargetFrameworks>
+    <!-- The PDB ships beside the assembly: ILC compiles the library into the
+         kernel, and writes no debug information for a method whose symbols it
+         cannot find. The multi-arch packages add theirs in
+         Directory.MultiArch.targets. -->
+    <AllowedOutputExtensionsInPackageBuildOutputFolder>$(AllowedOutputExtensionsInPackageBuildOutputFolder);.pdb</AllowedOutputExtensionsInPackageBuildOutputFolder>
   </PropertyGroup>
   <PropertyGroup Condition="'$(_CosmosIsKernelLibrary)' != 'true'">
     <TargetFramework>net10.0</TargetFramework>

@@ -793,13 +793,13 @@ public class Kernel : Sys.Kernel
     private static unsafe void TestGCPreciseStackScan()
     {
         // 1. The shared .eh_frame / LSDA parser: TryGetMethodLSDA must agree with TryGetMethodGcInfo
-        //    (ExceptionHelper.TryGetMethodLSDA now delegates to MethodGcInfoLookup — one parser).
+        //    (the exception dispatcher and the GC share this one parser).
         delegate*<int, string> probe = &DescribeShape;
         nuint probeIp = (nuint)(void*)probe;
 
         bool gotGcInfo = MethodGcInfoLookup.TryGetMethodGcInfo(probeIp, out MethodGcInfoLookup.MethodGcInfo mi);
         Assert.True(gotGcInfo, "GC: TryGetMethodGcInfo must locate the probe method");
-        bool gotLsda = MethodGcInfoLookup.TryGetMethodLSDA(probeIp, out nuint methodStart, out byte* pLsda);
+        bool gotLsda = MethodGcInfoLookup.TryGetMethodLSDA(probeIp, out nuint methodStart, out byte* pLsda, out _);
         Assert.True(gotLsda, "GC: TryGetMethodLSDA must locate the probe method");
         Assert.True(pLsda != null, "GC: TryGetMethodLSDA must return a non-null LSDA pointer");
         Assert.True(methodStart == mi.MethodStart, "GC: TryGetMethodLSDA and TryGetMethodGcInfo agree on method start");
