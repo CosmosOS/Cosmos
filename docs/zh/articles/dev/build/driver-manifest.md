@@ -1,5 +1,5 @@
 ---
-source_hash: 820fe725f1a33156a488416ddcf851ef92ed9027
+source_hash: f9761fe89072a2a444cf0a8029f3e9687a40d0b4
 ---
 <a id="driver-manifest"></a>
 
@@ -83,12 +83,12 @@ Visual Basic 内核得到同样的两个文件，即 `CosmosEntryPoint.g.vb` 和
 
 要被注册，一个类必须是具体的（既不是抽象类，也不是静态类）且非泛型，派生自 `Cosmos.Kernel.HAL.DriverKit.Driver`，并且具有内核程序集可以调用的无参构造函数。不满足其中任何一条的标记类会被报告（`COSMOSGEN001`）并被排除。
 
-Cosmos 自带的驱动程序走的是第二条路径。它们位于 `Cosmos.Kernel.Drivers` 中，每个内核都引用的聚合包 `Cosmos.Kernel` 带有这个程序集，因此全部二十五个驱动程序都会出现在每个内核的清单中，排在内核自己的驱动程序之后，而内核本身无需引用该包。它们按完整类型名称排序，而自带驱动程序的完整名称包含其总线种类、类别和驱动程序文件夹（`Cosmos.Kernel.Drivers.Pci.Storage.Nvme.NvmeDriver`），因此这个顺序会按总线种类（`Pci`、`Platform`、`Ps2`、`Usb`、`Virtio`）对它们分组，同一总线种类内再按类别分组。其中二十二个在功能守卫下注册，三个没有任何守卫：
+Cosmos 自带的驱动程序走的是第二条路径。它们位于 `Cosmos.Kernel.Drivers` 中，每个内核都引用的聚合包 `Cosmos.Kernel` 带有这个程序集，因此全部二十六个驱动程序都会出现在每个内核的清单中，排在内核自己的驱动程序之后，而内核本身无需引用该包。它们按完整类型名称排序，而自带驱动程序的完整名称包含其总线种类、类别和驱动程序文件夹（`Cosmos.Kernel.Drivers.Pci.Storage.Nvme.NvmeDriver`），因此这个顺序会按总线种类（`Pci`、`Platform`、`Ps2`、`Usb`、`Virtio`）对它们分组，同一总线种类内再按类别分组。其中二十二个在功能守卫下注册，三个没有任何守卫：
 
 | 功能 | 驱动程序 |
 |---------|---------|
 | `Pci` | `PciHostDriver`, `PcieRootPortDriver`, `VirtioPciTransportDriver` |
-| `Network` | `E1000EDriver`, `VirtioNetDriver` |
+| `Network` | `E1000EDriver`, `Rtl8168Driver`, `VirtioNetDriver` |
 | `Graphics` | `VirtioGpuDriver`, `VmwareSvgaDriver`, `AmdDcnDriver`, `IntelGraphicsDriver` |
 | `Storage` | `AhciDriver`, `NvmeDriver`, `VirtioBlkDriver` |
 | `Audio` | `HdAudioDriver` |

@@ -28,4 +28,4 @@ public static class CosmosEntryPoint
 
 `KernelEntry.Start` then registers that instance as `Kernel.Current` and calls its [`Start()`](startup-lifecycle.md). `KernelEntry` is boot plumbing for this generated code only, public because the code compiles into your kernel's assembly; your own code never calls it.
 
-`DriverManifest` is the second generated file: the list of driver classes the kernel carries, registered before the kernel starts so the driver stage in `Start()` can offer them devices. A kernel with no drivers of its own still carries the twenty-five Cosmos ships in `Cosmos.Kernel.Drivers`.
+`DriverManifest` is the second generated file: the list of driver classes the kernel carries, registered before the kernel starts so the driver stage in `Start()` can offer them devices. A kernel with no drivers of its own still carries the twenty-six Cosmos ships in `Cosmos.Kernel.Drivers`.

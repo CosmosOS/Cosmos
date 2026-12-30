@@ -15,7 +15,7 @@
 | Debugger| ✅ | 🟡 Partial | Source link + variables bugs in vscode |
 | CPU/FPU accelerated math | ✅ | ✅ | x64 only: x87 FPU (sin/cos/tan/exp/log/atan) |
 | Cosmos Graphic Subsystem | ✅ | ✅ | The firmware framebuffer via Limine, plus the virtio-gpu, VMware SVGA II, AMD DCN 3.1.5 and Intel integrated graphics display drivers over the driver kit (SVGA3D on the VMware one). |
-| Network interface | ✅ | ✅ | Intel E1000E (which also binds the 8254x e1000) and virtio-net over the driver kit. ARP, IPv4, link-local IPv6, UDP, TCP, DHCP and DNS through the standard `System.Net.Sockets` and `System.Net.Dns`; Telnet, FTP and HTTP (client and server) as packages. |
+| Network interface | ✅ | ✅ | Intel E1000E (which also binds the 8254x e1000), Realtek RTL8168 and RTL8169, and virtio-net over the driver kit. ARP, IPv4, link-local IPv6, UDP, TCP, DHCP and DNS through the standard `System.Net.Sockets` and `System.Net.Dns`; Telnet, FTP and HTTP (client and server) as packages. |
 | Timer / Clock | ✅ | ✅ | |
 | Keyboard Input | ✅ | ✅ | PS/2 (x64), virtio and USB keyboards, all as driver kit drivers |
 | Mouse Input | ✅ | ✅ | PS/2 (x64), virtio and USB mice, all as driver kit drivers |

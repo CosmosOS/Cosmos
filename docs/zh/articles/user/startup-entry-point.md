@@ -1,5 +1,5 @@
 ---
-source_hash: 237c01681154c7f643281db310ef5d1506336ca7
+source_hash: cb238a016f285f694fa84c97eb528baf7b6b9b63
 ---
 <a id="the-generated-entry-point"></a>
 
@@ -33,4 +33,4 @@ public static class CosmosEntryPoint
 
 `KernelEntry.Start` 随后将该实例注册为 `Kernel.Current`，并调用它的 [`Start()`](startup-lifecycle.md)。`KernelEntry` 是仅供这段生成代码使用的启动衔接代码，之所以是公共的，是因为这段代码会被编译进你的内核程序集；你自己的代码永远不会调用它。
 
-`DriverManifest` 是第二个生成的文件：它是内核携带的驱动程序类列表，在内核启动之前注册，以便 `Start()` 中的驱动阶段能够向这些驱动程序提供设备。即使内核没有自己的驱动程序，也仍然携带 Cosmos 在 `Cosmos.Kernel.Drivers` 中提供的二十五个驱动程序。
+`DriverManifest` 是第二个生成的文件：它是内核携带的驱动程序类列表，在内核启动之前注册，以便 `Start()` 中的驱动阶段能够向这些驱动程序提供设备。即使内核没有自己的驱动程序，也仍然携带 Cosmos 在 `Cosmos.Kernel.Drivers` 中提供的二十六个驱动程序。

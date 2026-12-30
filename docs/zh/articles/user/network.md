@@ -1,5 +1,5 @@
 ---
-source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
+source_hash: 4de97bd611cdeac3acc2a6300d211aaf9d884a09
 ---
 <a id="network"></a>
 
@@ -15,7 +15,7 @@ source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
 | UDP | Cosmos 专有的 `UdpClient` 类 | 标准 `System.Net.Sockets.UdpClient`（通过 plug 实现） |
 | DHCP | Cosmos 客户端类 | Cosmos 客户端类（`Cosmos.Kernel.System.Network`） |
 | DNS | Cosmos 客户端类 | 标准 `System.Net.Dns`（通过 plug 实现），或 Cosmos 的 `DnsClient` |
-| 网卡驱动程序 | RTL8168、E1000、PCNET | 基于驱动工具包的 Intel E1000E（任何带有 PCI 主机节点的机器；x64 上 QEMU 默认的 q35 网卡），它同样会绑定 QEMU 和 VirtualBox（82540EM）以及 VMware（82545EM）的 8254x e1000；基于驱动工具包的 virtio-net（两种架构上均支持 PCI，ARM64 上还支持 MMIO） |
+| 网卡驱动程序 | RTL8168、E1000、PCNET | 基于驱动工具包的 Intel E1000E（任何带有 PCI 主机节点的机器；x64 上 QEMU 默认的 q35 网卡），它同样会绑定 QEMU 和 VirtualBox（82540EM）以及 VMware（82545EM）的 8254x e1000；基于驱动工具包的 Realtek RTL8168 和 RTL8169（包括以 RTL8111、RTL8110 和 RTL8411 名称销售的千兆芯片）；基于驱动工具包的 virtio-net（两种架构上均支持 PCI，ARM64 上还支持 MMIO） |
 
 这些协议都没有实现其 RFC 中的全部功能。如果你发现 bug 或任何异常，请在我们的仓库中[提交 issue](https://github.com/CosmosOS/Cosmos/issues/new/choose)。
 
@@ -31,7 +31,7 @@ source_hash: a769f81aaca96db02772f7bdc0313079d2edb05c
 </PropertyGroup>
 ```
 
-启动时，无论是哪种网卡，都会通过驱动工具包到达 `NetworkManager`；两个驱动程序都随 `Cosmos.Kernel.Drivers` 一起提供，而每个内核都包含它。**Intel E1000E** 由 `E1000EDriver` 绑定：PCI 主机驱动程序发布该功能（function），驱动程序将其初始化并发布一个名为 `e1000e` 的接口，再由管理器的消费者注册它（[编写驱动程序](drivers.md#pci-devices)）。**virtio-net** 设备由 `VirtioNetDriver` 通过两种传输方式之一绑定：virtio PCI 传输驱动程序在该功能之下发布一个 virtio 节点，virtio MMIO 传输驱动程序在 virt 机器的插槽之下发布一个，同一个叶子驱动程序会绑定这两者，并发布一个名为 `virtio-net` 的接口（[Virtio 设备](drivers.md#virtio-devices)）。工具包驱动程序发布的第一个接口就是主接口，顺序取决于驱动阶段绑定它们的顺序。在 x64 上，`cosmos run` 不需要额外的参数：QEMU 的 q35 默认网卡就是 e1000e。在 ARM64 上，需要显式挂接一块 virtio 网卡：
+启动时，无论是哪种网卡，都会通过驱动工具包到达 `NetworkManager`；三个驱动程序都随 `Cosmos.Kernel.Drivers` 一起提供，而每个内核都包含它。**Intel E1000E** 由 `E1000EDriver` 绑定：PCI 主机驱动程序发布该功能（function），驱动程序将其初始化并发布一个名为 `e1000e` 的接口，再由管理器的消费者注册它（[编写驱动程序](drivers.md#pci-devices)）。**Realtek RTL8168 或 RTL8169** 是许多 PC 主板和笔记本电脑上的千兆控制器，由 `Rtl8168Driver` 以同样的方式绑定，接口名为 `rtl8168`；QEMU 不模拟它，因此只会在真实机器上遇到它。**virtio-net** 设备由 `VirtioNetDriver` 通过两种传输方式之一绑定：virtio PCI 传输驱动程序在该功能之下发布一个 virtio 节点，virtio MMIO 传输驱动程序在 virt 机器的插槽之下发布一个，同一个叶子驱动程序会绑定这两者，并发布一个名为 `virtio-net` 的接口（[Virtio 设备](drivers.md#virtio-devices)）。工具包驱动程序发布的第一个接口就是主接口，顺序取决于驱动阶段绑定它们的顺序。在 x64 上，`cosmos run` 不需要额外的参数：QEMU 的 q35 默认网卡就是 e1000e。在 ARM64 上，需要显式挂接一块 virtio 网卡：
 
 ```console
 $ cosmos run                          # x64: default e1000e NIC, user-mode networking
@@ -605,7 +605,7 @@ Cosmos TCP state machine / UDP                          (Cosmos.Kernel.System.Ne
         │                                    DhcpClient / DnsClient ride UDP directly
 IPv4 / ARP and IPv6 / Neighbor Discovery / Ethernet
         │
-Network device                                          (e1000e or virtio-net, over the driver kit)
+Network device                                          (e1000e, rtl8168 or virtio-net, over the driver kit)
 ```
 
 <a id="summary"></a>

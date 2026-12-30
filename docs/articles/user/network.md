@@ -10,7 +10,7 @@ The main differences if you come from Gen2:
 | UDP | Cosmos-specific `UdpClient` class | Standard `System.Net.Sockets.UdpClient` (plugged) |
 | DHCP | Cosmos client class | Cosmos client class (`Cosmos.Kernel.System.Network`) |
 | DNS | Cosmos client class | Standard `System.Net.Dns` (plugged), or the Cosmos `DnsClient` |
-| NIC drivers | RTL8168, E1000, PCNET | Intel E1000E over the driver kit (any machine with a PCI host node; QEMU's default q35 NIC on x64), which also binds the 8254x e1000 of QEMU and VirtualBox (82540EM) and VMware (82545EM), virtio-net over the driver kit (PCI on both architectures, MMIO on ARM64) |
+| NIC drivers | RTL8168, E1000, PCNET | Intel E1000E over the driver kit (any machine with a PCI host node; QEMU's default q35 NIC on x64), which also binds the 8254x e1000 of QEMU and VirtualBox (82540EM) and VMware (82545EM), Realtek RTL8168 and RTL8169 over the driver kit (the gigabit chips sold as RTL8111, RTL8110 and RTL8411 too), virtio-net over the driver kit (PCI on both architectures, MMIO on ARM64) |
 
 None of these protocols implements every feature of its RFC. If you find bugs or something abnormal, please [submit an issue](https://github.com/CosmosOS/Cosmos/issues/new/choose) on our repository.
 
@@ -24,7 +24,7 @@ Network support is behind a feature switch. Make sure your kernel's `.csproj` do
 </PropertyGroup>
 ```
 
-At boot a NIC reaches `NetworkManager` through the driver kit, whichever it is; both drivers ship in `Cosmos.Kernel.Drivers`, which every kernel carries. An **Intel E1000E** is bound by `E1000EDriver`: the PCI host driver publishes the function, the driver brings it up and publishes an interface named `e1000e`, and the manager's consumer registers it ([Writing a Driver](drivers.md#pci-devices)). A **virtio-net** device is bound by `VirtioNetDriver` over either transport: the virtio PCI transport driver publishes a virtio node beneath the function, the virtio MMIO transport driver one beneath the virt machine's slot, and the same leaf driver binds both and publishes an interface named `virtio-net` ([Virtio devices](drivers.md#virtio-devices)). The first interface a kit driver publishes is the primary, in the order the driver stage binds them. On x64 `cosmos run` needs no extra flags: QEMU's q35 default NIC is an e1000e. On ARM64 attach a virtio NIC explicitly:
+At boot a NIC reaches `NetworkManager` through the driver kit, whichever it is; the three drivers ship in `Cosmos.Kernel.Drivers`, which every kernel carries. An **Intel E1000E** is bound by `E1000EDriver`: the PCI host driver publishes the function, the driver brings it up and publishes an interface named `e1000e`, and the manager's consumer registers it ([Writing a Driver](drivers.md#pci-devices)). A **Realtek RTL8168 or RTL8169**, the gigabit controller of many PC mainboards and laptops, is bound by `Rtl8168Driver` in the same way, as an interface named `rtl8168`; QEMU does not emulate it, so you only meet it on a real machine. A **virtio-net** device is bound by `VirtioNetDriver` over either transport: the virtio PCI transport driver publishes a virtio node beneath the function, the virtio MMIO transport driver one beneath the virt machine's slot, and the same leaf driver binds both and publishes an interface named `virtio-net` ([Virtio devices](drivers.md#virtio-devices)). The first interface a kit driver publishes is the primary, in the order the driver stage binds them. On x64 `cosmos run` needs no extra flags: QEMU's q35 default NIC is an e1000e. On ARM64 attach a virtio NIC explicitly:
 
 ```console
 $ cosmos run                          # x64: default e1000e NIC, user-mode networking
@@ -578,7 +578,7 @@ Cosmos TCP state machine / UDP                          (Cosmos.Kernel.System.Ne
         │                                    DhcpClient / DnsClient ride UDP directly
 IPv4 / ARP and IPv6 / Neighbor Discovery / Ethernet
         │
-Network device                                          (e1000e or virtio-net, over the driver kit)
+Network device                                          (e1000e, rtl8168 or virtio-net, over the driver kit)
 ```
 
 ## Summary

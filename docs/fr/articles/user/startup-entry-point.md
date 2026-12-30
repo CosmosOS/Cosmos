@@ -1,5 +1,5 @@
 ---
-source_hash: 237c01681154c7f643281db310ef5d1506336ca7
+source_hash: cb238a016f285f694fa84c97eb528baf7b6b9b63
 ---
 <a id="the-generated-entry-point"></a>
 
@@ -33,4 +33,4 @@ public static class CosmosEntryPoint
 
 `KernelEntry.Start` enregistre ensuite cette instance comme `Kernel.Current` et appelle son [`Start()`](startup-lifecycle.md). `KernelEntry` est une mécanique de démarrage réservée à ce code généré, publique parce que ce code est compilé dans l'assembly de votre noyau ; votre propre code ne l'appelle jamais.
 
-`DriverManifest` est le second fichier généré : la liste des classes de pilotes que le noyau embarque, enregistrée avant le démarrage du noyau pour que l'étape des pilotes de `Start()` puisse leur proposer des périphériques. Un noyau sans pilote qui lui soit propre embarque tout de même les vingt-cinq que Cosmos livre dans `Cosmos.Kernel.Drivers`.
+`DriverManifest` est le second fichier généré : la liste des classes de pilotes que le noyau embarque, enregistrée avant le démarrage du noyau pour que l'étape des pilotes de `Start()` puisse leur proposer des périphériques. Un noyau sans pilote qui lui soit propre embarque tout de même les vingt-six que Cosmos livre dans `Cosmos.Kernel.Drivers`.

@@ -1,5 +1,5 @@
 ---
-source_hash: f55e8cd55cc32270cb4fd4711a588f54b32cb173
+source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
 ---
 <a id="gen2gen3-feature-comparison"></a>
 
@@ -20,7 +20,7 @@ source_hash: f55e8cd55cc32270cb4fd4711a588f54b32cb173
 | Débogueur| ✅ | 🟡 Partiel | Bugs de source link et des variables dans vscode |
 | Calcul mathématique accéléré par CPU/FPU | ✅ | ✅ | x64 uniquement : FPU x87 (sin/cos/tan/exp/log/atan) |
 | Sous-système graphique Cosmos | ✅ | ✅ | Le framebuffer du firmware via Limine, ainsi que les pilotes d'affichage virtio-gpu, VMware SVGA II, AMD DCN 3.1.5 et graphismes intégrés Intel au-dessus du kit de pilotes (SVGA3D sur celui de VMware). |
-| Interface réseau | ✅ | ✅ | Intel E1000E (qui lie aussi la carte e1000 8254x) et virtio-net via le kit de pilotes. ARP, IPv4, IPv6 lien-local, UDP, TCP, DHCP et DNS par les classes standard `System.Net.Sockets` et `System.Net.Dns` ; Telnet, FTP et HTTP (client et serveur) sous forme de paquets. |
+| Interface réseau | ✅ | ✅ | Intel E1000E (qui lie aussi la carte e1000 8254x), Realtek RTL8168 et RTL8169, et virtio-net via le kit de pilotes. ARP, IPv4, IPv6 lien-local, UDP, TCP, DHCP et DNS par les classes standard `System.Net.Sockets` et `System.Net.Dns` ; Telnet, FTP et HTTP (client et serveur) sous forme de paquets. |
 | Minuteur / horloge | ✅ | ✅ | |
 | Saisie au clavier | ✅ | ✅ | Claviers PS/2 (x64), virtio et USB, tous sous forme de pilotes du kit de pilotes |
 | Saisie à la souris | ✅ | ✅ | Souris PS/2 (x64), virtio et USB, toutes sous forme de pilotes du kit de pilotes |

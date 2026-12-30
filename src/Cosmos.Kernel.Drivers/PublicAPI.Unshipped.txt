@@ -19,6 +19,8 @@ Cosmos.Kernel.Drivers.Pci.Display.VmwareSvga.VmwareSvgaDriver
 Cosmos.Kernel.Drivers.Pci.Display.VmwareSvga.VmwareSvgaDriver.VmwareSvgaDriver() -> void
 Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver
 Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver.E1000EDriver() -> void
+Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver
+Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver.Rtl8168Driver() -> void
 Cosmos.Kernel.Drivers.Pci.Storage.Ahci.AhciDriver
 Cosmos.Kernel.Drivers.Pci.Storage.Ahci.AhciDriver.AhciDriver() -> void
 Cosmos.Kernel.Drivers.Pci.Storage.Nvme.NvmeDriver
@@ -89,6 +91,10 @@ override Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver.Matches.get -> Sy
 override Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver.Name.get -> string!
 override Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver.OnDetach(Cosmos.Kernel.HAL.DriverKit.DeviceBinding! binding, Cosmos.Kernel.HAL.DriverKit.DetachReason reason) -> void
 override Cosmos.Kernel.Drivers.Pci.Network.E1000E.E1000EDriver.Probe(Cosmos.Kernel.HAL.DriverKit.DeviceBinding! binding) -> Cosmos.Kernel.HAL.DriverKit.ProbeResult
+override Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver.Matches.get -> System.ReadOnlySpan<Cosmos.Kernel.HAL.DriverKit.DeviceMatch!>
+override Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver.Name.get -> string!
+override Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver.OnDetach(Cosmos.Kernel.HAL.DriverKit.DeviceBinding! binding, Cosmos.Kernel.HAL.DriverKit.DetachReason reason) -> void
+override Cosmos.Kernel.Drivers.Pci.Network.Rtl8168.Rtl8168Driver.Probe(Cosmos.Kernel.HAL.DriverKit.DeviceBinding! binding) -> Cosmos.Kernel.HAL.DriverKit.ProbeResult
 override Cosmos.Kernel.Drivers.Pci.Storage.Ahci.AhciDriver.Matches.get -> System.ReadOnlySpan<Cosmos.Kernel.HAL.DriverKit.DeviceMatch!>
 override Cosmos.Kernel.Drivers.Pci.Storage.Ahci.AhciDriver.Name.get -> string!
 override Cosmos.Kernel.Drivers.Pci.Storage.Ahci.AhciDriver.OnDetach(Cosmos.Kernel.HAL.DriverKit.DeviceBinding! binding, Cosmos.Kernel.HAL.DriverKit.DetachReason reason) -> void
