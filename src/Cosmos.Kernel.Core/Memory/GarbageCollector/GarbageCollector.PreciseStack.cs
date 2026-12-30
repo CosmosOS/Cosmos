@@ -69,7 +69,7 @@ internal static unsafe partial class GarbageCollector
         {
             if (!ExceptionHelper.UnwindOneFrameWithCFI(ref st, ip, in cfi))
             {
-                // No CFI for this IP — treat the rest of the stack conservatively and stop.
+                // This frame's CIE could not be parsed: scan the rest of the stack conservatively and stop.
                 if (prevSp != 0 && prevSp < threadStackEnd)
                 {
                     ScanMemoryRange((nint*)prevSp, (nint*)threadStackEnd);
