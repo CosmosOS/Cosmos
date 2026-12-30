@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Runtime.Intrinsics.X86;
 using Cosmos.Kernel.Boot.Limine;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
@@ -107,6 +108,14 @@ public static unsafe class DeviceMapper
     /// </summary>
     private static SchedSpinLock s_lock;
 
+    // Boot kernel root, recorded before process preparation is enabled.
+    // Until the Pager guarantees upper-half coherence, MMIO edits from
+    // another root are refused rather than modifying a private PML4.
+    private static ulong s_kernelRoot;
+    // Once published, every upper slot points at a permanent kernel PDPT.
+    // Never reset this snapshot or replace a published branch.
+    private static ulong[]? s_sharedKernelEntries;
+
     /// <summary>The PAT entry holding write-combining, <see cref="PatWithoutWriteCombining"/> when none does, or <see cref="PatUnread"/>. Read under <see cref="s_lock"/>.</summary>
     private static int s_writeCombiningIndex = PatUnread;
 
@@ -145,6 +154,249 @@ public static unsafe class DeviceMapper
         return EnsureBlockMapped(physBase, writeCombining: true);
     }
 
+    // Called during platform initialization, before private roots exist.
+    // The identity is never changed by later calls or process preparation.
+    internal static void InitializeKernelRoot()
+    {
+        using (s_lock.AcquireIrqSafe())
+        {
+            if (s_kernelRoot == 0 && (X64CpuNative.ReadCr4() & (1UL << 12)) == 0)
+            {
+                Volatile.Write(ref s_kernelRoot, X64CpuNative.ReadCr3() & AddrMask);
+            }
+        }
+    }
+
+    // Before producing the first process template, permanently populate
+    // missing upper slots. Subsequent captures verify the same topology.
+    // Managed allocations occur outside the IRQ-safe writer lock.
+    internal static X64KernelRootTemplate? CaptureKernelRoot()
+    {
+        if (Limine.HHDM.Response == null || !X86Base.IsSupported)
+        {
+            return null;
+        }
+        const int extendedLeaf = unchecked((int)0x80000000);
+        const int addressLeaf = unchecked((int)0x80000008);
+        if (unchecked((uint)X86Base.CpuId(extendedLeaf, 0).Eax) < 0x80000008U)
+        {
+            return null;
+        }
+        int physicalBits = X86Base.CpuId(addressLeaf, 0).Eax & 0xff;
+        if (physicalBits is < 32 or > 52)
+        {
+            return null;
+        }
+        ulong mask = ((1UL << physicalBits) - 1) & AddrMask;
+        ulong hhdm = Limine.HHDM.Response->Offset;
+        var entries = new ulong[X64KernelRootTemplate.UpperEntries];
+        Func<ulong, ulong> allocate = AllocateSharedKernelBranch;
+
+        ulong root;
+        using (s_lock.AcquireIrqSafe())
+        {
+            // Reject five-level paging and NX disabled before interpreting
+            // the root. The current CR3 itself is never modified.
+            if ((X64CpuNative.ReadCr4() & (1UL << 12)) != 0 ||
+                (X64CpuNative.ReadMsr(0xC0000080) & (1UL << 11)) == 0)
+            {
+                return null;
+            }
+            root = s_kernelRoot;
+            if (root == 0 || (root & ~mask) != 0 || hhdm < AddressSpace.KernelSpaceStart ||
+                root > ulong.MaxValue - hhdm)
+            {
+                return null;
+            }
+            // Only the boot root may establish the shared topology.
+            if ((X64CpuNative.ReadCr3() & AddrMask) != root)
+            {
+                return null;
+            }
+            ulong* pml4 = (ulong*)(root + hhdm);
+            var upper = new Span<ulong>(pml4 + X64KernelRootTemplate.UpperEntries, entries.Length);
+            if (s_sharedKernelEntries is null)
+            {
+                if (!X64SharedKernelMappings.TryComplete(upper, root, hhdm, physicalBits, allocate))
+                {
+                    return null;
+                }
+                upper.CopyTo(entries);
+                s_sharedKernelEntries = entries;
+            }
+            else
+            {
+                if (!X64SharedKernelMappings.Matches(s_sharedKernelEntries, upper))
+                {
+                    return null;
+                }
+                upper.CopyTo(entries);
+            }
+        }
+        return X64KernelRootTemplate.Create(root, hhdm, physicalBits, entries);
+    }
+
+    // PageDirectory frames are owned by the kernel, never by a user root.
+    // DeviceMapper never reclaims a published branch.
+    private static ulong AllocateSharedKernelBranch(ulong mask)
+    {
+        void* page = PageAllocator.AllocPages(PageType.PageDirectory, 1, zero: true);
+        if (page == null)
+        {
+            return 0;
+        }
+        ulong physical = PageAllocator.VirtualToPhysical((ulong)page);
+        if (physical == 0 || physical == s_kernelRoot || (physical & ~mask) != 0)
+        {
+            PageAllocator.Free(page);
+            return 0;
+        }
+        return physical;
+    }
+
+    // Read the boot root while holding the existing writer lock. Select an
+    // empty lower slot now, and revalidate it before the native round trip.
+    internal static bool TrySelectProbeAddress(X64KernelRootTemplate template, out ulong address)
+    {
+        address = 0;
+        if (Limine.HHDM.Response == null)
+        {
+            return false;
+        }
+        ulong hhdm = Limine.HHDM.Response->Offset;
+        using (s_lock.AcquireIrqSafe())
+        {
+            ulong root = s_kernelRoot;
+            if (root == 0 || root != template.SourceRoot || hhdm < AddressSpace.KernelSpaceStart ||
+                root > ulong.MaxValue - hhdm || (X64CpuNative.ReadCr3() & AddrMask) != root ||
+                (X64CpuNative.ReadCr4() & (1UL << 12)) != 0)
+            {
+                return false;
+            }
+            var lower = new ReadOnlySpan<ulong>((ulong*)(root + hhdm), X64KernelRootTemplate.UpperEntries);
+            return X64SharedKernelMappings.TryFindDiagnosticAddress(lower, out address);
+        }
+    }
+
+    // Restricted diagnostic. Preserve every boot lower branch
+    // in the temporary private root, apart from the separately owned slot
+    // that was empty on the boot root. Keep the IRQ-safe writer lock until
+    // native restoration and detachment. For controlled user execution the
+    // borrowed branches are supervisor-only, and native code flushes globals.
+    // Return null on success; constant failure strings require no allocation
+    // under the lock. A non-returning native restoration failure never frees
+    // the root or its pages.
+    internal static string? ProbePrivateRoot(X64InactiveProcessPageTable table,
+        X64KernelRootTemplate template, byte bootApicId, ulong probeAddress,
+        ulong stackAddress = 0, ulong expectedCode = 0, ulong expectedArgc = 0, bool execute = false, Span<byte> syscallOutput = default)
+    {
+        if (Limine.HHDM.Response == null || !LocalApic.IsInitialized)
+        {
+            return "HHDM or LAPIC unavailable";
+        }
+        ulong hhdm = Limine.HHDM.Response->Offset;
+        using (s_lock.AcquireIrqSafe())
+        {
+            ulong root = s_kernelRoot;
+            if (root == 0 || root != template.SourceRoot || hhdm < AddressSpace.KernelSpaceStart ||
+                root > ulong.MaxValue - hhdm || s_sharedKernelEntries is null)
+            {
+                return "boot-root identity or shared mappings unavailable";
+            }
+            if (LocalApic.GetId() != bootApicId)
+            {
+                return "not running on the recorded boot CPU";
+            }
+            if ((X64CpuNative.ReadCr3() & AddrMask) != root)
+            {
+                return "current CR3 differs from recorded boot root";
+            }
+            ulong cr4 = X64CpuNative.ReadCr4();
+            if ((cr4 & (1UL << 12)) != 0)
+            {
+                return "five-level paging is enabled";
+            }
+            if ((cr4 & (1UL << 17)) != 0)
+            {
+                return "PCID is enabled";
+            }
+            if (stackAddress != 0 && (cr4 & (1UL << 21)) != 0)
+            {
+                return "SMAP is enabled; ELF word probe requires supervisor access";
+            }
+            if ((X64CpuNative.ReadMsr(0xC0000080) & (1UL << 11)) == 0)
+            {
+                return "NXE is disabled";
+            }
+            ulong* pml4 = (ulong*)(root + hhdm);
+            var lower = new ReadOnlySpan<ulong>(pml4, X64KernelRootTemplate.UpperEntries);
+            var upper = new ReadOnlySpan<ulong>(pml4 + X64KernelRootTemplate.UpperEntries,
+                X64KernelRootTemplate.UpperEntries);
+            if (!X64SharedKernelMappings.Matches(s_sharedKernelEntries, upper))
+            {
+                return "boot upper PML4 topology changed";
+            }
+            if (!table.TryGetDiagnosticRoot(template, root, upper, out ulong processRoot))
+            {
+                return "private PML4 validation failed";
+            }
+            if (!table.TryBorrowDiagnosticLower(lower, probeAddress & ~0xfffUL, supervisorOnly: execute))
+            {
+                return "boot lower PML4 cannot be borrowed safely or probe slot is occupied";
+            }
+            // Every native return means either no switch or verified restore.
+            uint result = execute ?
+                X64CpuNative.RunElfUserProbe(root, processRoot, probeAddress, stackAddress, expectedCode, expectedArgc) :
+                stackAddress == 0 ? X64CpuNative.ProbeProcessRoot(root, processRoot) :
+                X64CpuNative.ProbeElfWords(root, processRoot, probeAddress, stackAddress, expectedCode, expectedArgc);
+            table.DetachDiagnosticLower();
+            if (result == 1 && !syscallOutput.IsEmpty)
+            {
+                fixed (byte* destination = syscallOutput)
+                {
+                    if (X64CpuNative.CopySyscallOutput(destination, (ulong)syscallOutput.Length) != (uint)syscallOutput.Length)
+                    {
+                        result = 19;
+                    }
+                }
+            }
+            return result switch
+            {
+                1 => null,
+                2 => "native check: interrupts enabled or alignment-check flag set",
+                3 => "native check: incompatible CR4",
+                4 => "native check: stack not in higher half",
+                5 => "native check: probe code not in higher half",
+                6 => "native check: invalid private physical CR3",
+                7 => "native check: boot CR3 changed",
+                8 => "native check: private CR3 readback differed; boot CR3 restored",
+                9 => "ELF entry bytes did not match; boot CR3 restored",
+                10 => "ELF initial argc did not match; boot CR3 restored",
+                11 => "native check: unsafe diagnostic word address",
+                12 => "BSP GDT/TSS not installed; run vmring3setup first",
+                13 => "native check: unsupported FS or GS selector",
+                14 => "native user execution already active",
+                15 => "Ring 3 exit frame or computed result differed",
+                16 => "user exception contained; boot CPU state restored",
+                17 => "SYSCALL unavailable or kernel selectors incompatible with STAR",
+                18 => "syscall sequence, argument or exit status differed; boot state restored",
+                19 => "syscall output capture missing after return",
+                _ => "native check: unexpected status"
+            };
+        }
+    }
+
+    // Future SMP IPI adapter: caller supplies the actual dense CPU index
+    // and guarantees IRQs are masked. The native helper checks CR3 and
+    // rejects PCID/LA57. No mapping lock is taken in interrupt context.
+    // Only process (non-global) translations are covered by this flush.
+    internal static bool TryCompleteLocalRetirement(AddressSpaceLifetime.InvalidationRequest request, int actualCpu)
+    {
+        ulong kernelRoot = Volatile.Read(ref s_kernelRoot);
+        return kernelRoot != 0 && request.IsIssued && actualCpu == request.Cpu &&
+            X64CpuNative.FlushProcessTlb(kernelRoot) != 0 && request.TryCompleteAfterFlush(actualCpu);
+    }
+
     private static bool EnsureBlockMapped(ulong physBase, bool writeCombining)
     {
         if (Limine.HHDM.Response == null)
@@ -154,6 +406,10 @@ public static unsafe class DeviceMapper
 
         ulong hhdm = Limine.HHDM.Response->Offset;
         ulong alignedPhys = physBase & Align2MiB;
+        if (hhdm < AddressSpace.KernelSpaceStart || alignedPhys > ulong.MaxValue - hhdm)
+        {
+            return false;
+        }
         ulong virt = alignedPhys + hhdm;
 
         using (s_lock.AcquireIrqSafe())
@@ -174,11 +430,33 @@ public static unsafe class DeviceMapper
     private static bool MapBlock(ulong alignedPhys, ulong virt, ulong hhdm, int patIndex)
     {
         // The tables themselves live in low RAM, which the HHDM covers.
-        ulong* pml4 = (ulong*)((X64CpuNative.ReadCr3() & AddrMask) + hhdm);
+        ulong currentRoot = X64CpuNative.ReadCr3() & AddrMask;
+        if (s_kernelRoot != 0 && currentRoot != s_kernelRoot)
+        {
+            // Until the Pager coordinates remote invalidation, do not report
+            // MMIO success or edit from a process context.
+            return false;
+        }
+        ulong* pml4 = (ulong*)(currentRoot + hhdm);
 
-        // A PML4 entry cannot be a huge page (PS is reserved there), so
-        // null here can only mean the table allocation failed.
-        ulong* pdpt = GetOrCreateTable(pml4, (int)((virt >> Pml4Shift) & TableIndexMask), hhdm);
+        int pml4Index = (int)((virt >> Pml4Shift) & TableIndexMask);
+        ulong* pdpt;
+        if (s_sharedKernelEntries is not null)
+        {
+            // The topology is frozen. Never allocate a replacement top-level
+            // branch or silently accept a changed entry.
+            int sharedIndex = pml4Index - X64KernelRootTemplate.UpperEntries;
+            if ((uint)sharedIndex >= (uint)s_sharedKernelEntries.Length ||
+                !X64SharedKernelMappings.MatchesEntry(s_sharedKernelEntries[sharedIndex], pml4[pml4Index]))
+            {
+                return false;
+            }
+            pdpt = (ulong*)((pml4[pml4Index] & AddrMask) + hhdm);
+        }
+        else
+        {
+            pdpt = GetOrCreateTable(pml4, pml4Index, hhdm);
+        }
         if (pdpt == null)
         {
             return false;

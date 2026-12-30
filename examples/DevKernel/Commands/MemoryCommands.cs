@@ -36,6 +36,48 @@ internal static class MemoryCommands
             },
             new ShellCommand
             {
+                Name = "vmroot",
+                Usage = "vmroot",
+                Description = "Test private x64 CR3 round trip and retirement self-IPI",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64RootProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmelf",
+                Usage = "vmelf",
+                Description = "Load an ELF and verify its entry and initial stack through private CR3",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64ElfProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3setup",
+                Usage = "vmring3setup",
+                Description = "Install permanent BSP user segments and a kernel-entry TSS",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.SetupX64UserEntry()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3check",
+                Usage = "vmring3check",
+                Description = "Inspect live x64 descriptors and prepare the ELF user entry frame",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserEntryCheck()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3",
+                Usage = "vmring3",
+                Description = "Execute fixed ELF at CPL3 and verify kernel return (requires vmring3setup)",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserElfProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmsyscall",
+                Usage = "vmsyscall",
+                Description = "Run ELF SYSCALL write, unknown syscall and exit probe",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64SyscallProbe()),
+            },
+            new ShellCommand
+            {
                 Name = "free",
                 Usage = "free",
                 Description = "Force a heap collection and report freed objects",
