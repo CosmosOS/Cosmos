@@ -53,9 +53,10 @@ public static class NameResolutionPalPlug
 
         if (addressFamily is not (AddressFamily.Unspecified or AddressFamily.InterNetwork))
         {
-            // A plugged IPAddress stores four bytes, so an IPv6 answer has
-            // nothing to be returned in. Refusing the family is honest;
-            // answering with an empty success would read as "no such host".
+            // The socket plugs connect to IPv4 addresses only, so an IPv6
+            // answer names a host the caller cannot reach. Refusing the family
+            // is honest; answering with an empty success would read as "no
+            // such host".
             return SocketError.AddressFamilyNotSupported;
         }
 
@@ -179,7 +180,7 @@ public static class NameResolutionPalPlug
     }
 
     /// <summary>
-    /// Keeps the answers a plugged <see cref="IPAddress"/> can actually carry.
+    /// Keeps the answers a socket can connect to, the IPv4 ones.
     /// </summary>
     private static IPAddress[] ToIPv4Addresses(List<Address> resolved)
     {

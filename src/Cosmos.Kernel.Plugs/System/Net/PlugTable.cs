@@ -8,10 +8,10 @@ namespace Cosmos.Kernel.Plugs.System.Net;
 /// <summary>
 /// A table a plug keeps per object of the type it plugs, keyed by the
 /// object's address (the plugs' <c>GetId</c>), which several threads may use
-/// at once. Every socket shares its plug's tables, as every end point and
-/// address shares theirs, so two threads working on two different sockets
-/// write the same dictionary: a write a preemption cut in two would lose the
-/// other thread's entry, or link a bucket's chain into a loop.
+/// at once. Every socket shares its plug's tables, so two threads working on
+/// two different sockets write the same dictionary: a write a preemption cut
+/// in two would lose the other thread's entry, or link a bucket's chain into a
+/// loop.
 /// <para>
 /// Each call takes the table's own lock, a blocking one, as the dictionary
 /// allocates when it grows; it costs nothing before the scheduler runs. Not

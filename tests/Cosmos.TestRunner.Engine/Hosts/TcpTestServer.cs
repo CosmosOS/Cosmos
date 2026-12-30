@@ -28,11 +28,10 @@ public class TcpTestServer : IDisposable
     /// server then connects to the kernel's TCP server and runs the echo
     /// exchange. Port 5558 is a QEMU <c>hostfwd</c>, so a connect from this
     /// side is accepted by slirp whether or not the guest listens yet, and
-    /// what reaches the guest is slirp's SYN on its own retransmit schedule
-    /// (6 s, then 12 s apart); a connect on a clock therefore misses a
-    /// listener that comes up late, as it does on an arm64 runner without
-    /// KVM (CosmosOS/Cosmos#3361). The request makes the SYN leave while
-    /// the listener is up, by construction.
+    /// the kernel refuses slirp's SYN while nothing listens; a connect on a
+    /// clock therefore misses a listener that comes up late, as it does on
+    /// an arm64 runner without KVM (CosmosOS/Cosmos#3361). The request makes
+    /// the SYN leave while the listener is up, by construction.
     /// </summary>
     public const string ConnectRequest = "tcp-connect";
 

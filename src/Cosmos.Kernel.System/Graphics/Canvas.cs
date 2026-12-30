@@ -984,49 +984,54 @@ public class Canvas
     /// <param name="height">The height of the rectangle in pixels.</param>
     public virtual void DrawRectangle(Color color, int x, int y, int width, int height)
     {
-        if (width <= 0 || height <= 0)
+        if (!ClipRectangle(x, y, width, height, out int left, out int top, out int columns, out int rows))
         {
             return;
         }
 
-        // The far edges sit on the last covered pixel, not one past it, so the
-        // outline covers the same width x height area DrawFilledRectangle fills.
-        int right = x + width - 1;
-        int bottom = y + height - 1;
+        // Retain the original far edges in 64-bit arithmetic. Clipping the
+        // rectangle bounds limits the runs, but must not create new edges.
+        long right = (long)x + width - 1;
+        long bottom = (long)y + height - 1;
+        int lastX = left + columns - 1;
+        int lastY = top + rows - 1;
 
-        if (color.A < 255)
+        if (y == top)
         {
-            DrawLine(color, x, y, right, y);
-            DrawLine(color, x, y, x, bottom);
-            DrawLine(color, x, bottom, right, bottom);
-            DrawLine(color, right, y, right, bottom);
+            DrawHorizontalLine(color, columns, left, top);
+        }
+
+        if (bottom == lastY && bottom != y)
+        {
+            DrawHorizontalLine(color, columns, left, lastY);
+        }
+
+        // The horizontal edges already cover their corners. Restrict the
+        // vertical runs to the interior to blend each visible pixel once.
+        int firstInteriorY = y == top ? top + 1 : top;
+        int endInteriorY = bottom == lastY ? lastY : top + rows;
+        int interiorRows = endInteriorY - firstInteriorY;
+        if (interiorRows <= 0)
+        {
             return;
         }
 
-        // An opaque outline goes through the clipping point primitive, which
-        // drops a pixel whose row or column is outside the canvas; DrawLine
-        // would clamp an off-screen edge onto the border instead. The loop
-        // bounds only avoid walking far off-screen.
-        int argb = color.ToArgb();
-        int firstX = Math.Max(x, 0);
-        int lastX = Math.Min(right, Width - 1);
-        for (int posX = firstX; posX <= lastX; posX++)
+        if (x == left)
         {
-            DrawPoint(argb, posX, y);
-            DrawPoint(argb, posX, bottom);
+            DrawVerticalLine(color, interiorRows, left, firstInteriorY);
         }
 
-        int firstY = Math.Max(y, 0);
-        int lastY = Math.Min(bottom, Height - 1);
-        for (int posY = firstY; posY <= lastY; posY++)
+        if (right == lastX && right != x)
         {
-            DrawPoint(argb, x, posY);
-            DrawPoint(argb, right, posY);
+            DrawVerticalLine(color, interiorRows, lastX, firstInteriorY);
         }
     }
 
     /// <summary>
-    /// Draws a filled rectangle, as a raw fill of every clipped row: no blending.
+    /// Draws a filled rectangle: an opaque color replaces the pixels it covers,
+    /// a translucent one is blended over them as
+    /// <see cref="DrawPoint(Color, int, int)"/> does, and one whose alpha is 0
+    /// draws nothing.
     /// </summary>
     /// <param name="color">The color to draw the rectangle with.</param>
     /// <param name="xStart">The X coordinate of the top-left corner.</param>
@@ -1045,15 +1050,26 @@ public class Canvas
             height = width;
         }
 
-        if (!ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
+        if (color.A == 0 || !ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
         {
             return;
         }
 
         int argb = color.ToArgb();
+        int alpha = color.A;
         for (int row = 0; row < rows; row++)
         {
-            Array.Fill(_buffer, argb, (top + row) * Width + left, columns);
+            Span<int> target = _buffer.AsSpan(((top + row) * Width) + left, columns);
+            if (alpha == byte.MaxValue)
+            {
+                target.Fill(argb);
+                continue;
+            }
+
+            for (int column = 0; column < target.Length; column++)
+            {
+                target[column] = AlphaBlend(argb, target[column], alpha);
+            }
         }
     }
 

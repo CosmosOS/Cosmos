@@ -8,6 +8,13 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <SelfContained>true</SelfContained>
     <PublishTrimmed>true</PublishTrimmed>
+    <!-- A project that sets PublishAot brings in the NativeAOT targets of the
+         .NET SDK, whose publish compiles it again, into a Linux program.
+         Cosmos.Build.Ilc has compiled the kernel by then, and those targets add
+         its patched assembly to a list of ILC inputs that already holds it:
+         "Multiple input files matching same simple name". This turns that
+         second compilation off and leaves the rest of what PublishAot sets. -->
+    <NativeCompilationDuringPublish>false</NativeCompilationDuringPublish>
     <IlcSystemModule>System.Private.CoreLib</IlcSystemModule>
     <!-- Write the generated entry point and driver manifest under obj/ (the
          generated/ folder of the intermediate path), so a kernel author can read

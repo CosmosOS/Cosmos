@@ -1,5 +1,5 @@
 ---
-source_hash: bc852f106b5d8ee2bc14d4a45fb2eef6cd3605c5
+source_hash: 82be2bb9f5847373c5f36dd75176ca8a474ebc13
 ---
 <a id="testing"></a>
 
@@ -447,7 +447,7 @@ ALL TESTS PASSED
 | `TestPass` | 102 | `[TestNumber: 2 LE][DurationMs: 4 LE]` | 测试通过时发送 |
 | `TestFail` | 103 | `[TestNumber: 2 LE][ErrorMessage: UTF-8]` | 断言失败时发送 |
 | `TestSkip` | 104 | `[TestNumber: 2 LE][SkipReason: UTF-8]` | 测试被显式跳过时发送 |
-| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE]` | 测试套件结束时发送一次 |
+| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE][Skipped: 2 LE]` | 测试套件结束时发送一次 |
 | `ArchitectureInfo` | 106 | `[ArchId: 1][CpuCount: 1]` | 内核启动时发送（架构 ID：1=x86，2=x64，3=ARM32，4=ARM64） |
 | `CoverageData` | 107 | `[HitCount: 2 LE][MethodId: 2 LE]...` | 启用覆盖率构建的内核在套件结束后发送 |
 | `TestDestructiveReached` | 108 | `[TestNumber: 2 LE]` | 由 `TR.RunDestructive` 在执行一个不会返回的操作（重启、关机）之前发送 |
@@ -467,7 +467,7 @@ ALL TESTS PASSED
 → TestPass        (testNumber=2, durationMs=12)
 → TestStart       (testNumber=3, testName="Test_IntegerComparison")
 → TestPass        (testNumber=3, durationMs=10)
-→ TestSuiteEnd    (total=3, passed=3, failed=0)
+→ TestSuiteEnd    (total=3, passed=3, failed=0, skipped=0)
 → [0xDE 0xAD 0xBE 0xEF 0xCA 0xFE 0xBA 0xBE]  ← termination marker
 ```
 
@@ -477,7 +477,11 @@ ALL TESTS PASSED
 
 `tests/Cosmos.TestRunner.Engine/Protocol/UartMessageParser.cs` 读取 QEMU 捕获的原始 UART 日志（`uart-output.log`），逐字节扫描魔数签名，验证命令字节和长度，然后分派给相应的解析辅助函数。
 
-损坏检测：通过检查 `total == passed + failed` 来验证 `TestSuiteEnd` 的负载。如果该不变式不成立（例如定时器中断穿插导致 UART 字节损坏），则忽略结束消息，结果回退为逐个跟踪的计数器。
+损坏检测：通过检查 `total == passed + failed + skipped` 来验证 `TestSuiteEnd` 的负载。如果该不变式不成立（例如定时器中断穿插导致 UART 字节损坏），则忽略结束消息，结果回退为逐个跟踪的计数器。
+
+除 `CoverageData` 外，引擎最多读取 1,024 字节的负载，更长的帧会被当作噪声丢弃。因此 `TestRunner` 会截断过长的失败消息或跳过原因，截断后的文本以 `... (cut)` 结尾。
+
+即使失败消息的帧丢失，本次运行仍会判为失败。当 `TestSuiteEnd` 统计的失败测试数多于日志中的失败数时，引擎会把所有没有结果的测试标记为失败；如果每个测试都有结果，则添加一个 `Lost failure` 条目。
 
 <a id="host-requests"></a>
 
@@ -496,7 +500,7 @@ ALL TESTS PASSED
 | `key-press <qcode>` | 按下并释放一个由 QEMU QKeyCode 名称（`a`、`ret`、`spc`……）指定的键；QEMU 在默认的 100 毫秒按住时间后释放它 |
 | `mouse-move <dx> <dy>` | 以设备单位将指针移动 `dx`、`dy`，作为一个带两个相对事件的 `input-send-event` 发送 |
 | `mouse-button <left or middle or right> <down or up>` | 按下或释放一个指针按键 |
-| `tcp-connect` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，并执行 `TEST_FROM_HOST` 回显交换；Network 套件的 `TCP_ServerAccept` 在 `listener.Start()` 之后立即发送该请求，使 SYN 在监听器已启动时发出（端口 5558 是一个 `hostfwd`，slirp 在主机端立即接受连接，并按照自己的重传节奏交付给客户机，先隔 6 秒，再隔 12 秒：按时钟发起的连接会错过启动较晚的监听器，#3361） |
+| `tcp-connect` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，并执行 `TEST_FROM_HOST` 回显交换；Network 套件的 `TCP_ServerAccept` 在 `listener.Start()` 之后立即发送该请求，使 SYN 在监听器已启动时发出（端口 5558 是一个 `hostfwd`，无论客户机是否在监听，slirp 都会在主机端立即接受连接，而内核会拒绝发往无人监听端口的 SYN：按时钟发起的连接会错过启动较晚的监听器，#3361） |
 | `tcp-halfclose` | 将引擎的 TCP 测试服务器连接到内核在端口 5558 上的 TCP 服务器，发送 `HALF_CLOSE_REQUEST`，关闭自己的发送方向，并读取应答直到内核关闭连接；Network 套件的 `TCP_ServerHalfClose` 在 `listener.Start()` 之后立即发送该请求，原因与 `tcp-connect` 相同 |
 
 没有任何回复。测试自行等待变化发生，并且必须在 10 秒内看到它：超过这个时间没有协议消息，引擎就会认为内核已卡死。键盘请求不带索引：一个配置方案最多有一个 `usb-kbd` 键盘；PCI 请求按索引指向配置方案中的可热插拔磁盘（`virtio-blk` 磁盘上的 `"hotplug": true`）。每个单元格都带监视器启动 QEMU；运行中无法执行的请求会被报告并丢弃（`[Monitor] usb-kbd-unplug failed: the profile attaches no USB keyboard`），客户机中的测试会因超时而失败。Storage 套件的 `UsbHotPlug_*` 和 `PciHotPlug_*` 测试，以及 Drivers 套件的 `Usb_Keyboard_*`、`Usb_Mouse_*`、`Ps2_*` 和 `Pci_HotPlug_*` 测试就是示例。

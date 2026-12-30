@@ -110,7 +110,7 @@ internal static unsafe class MethodGcInfoLookup
     }
 
     /// <summary>
-    /// Resolves the GCInfo for the specified instruction pointer using previously resolved CFI data. 
+    /// Resolves the GCInfo for the specified instruction pointer using previously resolved CFI data.
     /// Returns false if the frame has no LSDA.
     /// </summary>
     internal static bool TryGetMethodGcInfo(nuint ip, in MethodCFIInfo cfi, out MethodGcInfo info)

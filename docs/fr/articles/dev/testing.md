@@ -1,5 +1,5 @@
 ---
-source_hash: bc852f106b5d8ee2bc14d4a45fb2eef6cd3605c5
+source_hash: 82be2bb9f5847373c5f36dd75176ca8a474ebc13
 ---
 <a id="testing"></a>
 
@@ -447,7 +447,7 @@ Les commandes propres à l'exécuteur de tests occupent la plage **100-109**. Le
 | `TestPass` | 102 | `[TestNumber: 2 LE][DurationMs: 4 LE]` | Envoyée lorsqu'un test réussit |
 | `TestFail` | 103 | `[TestNumber: 2 LE][ErrorMessage: UTF-8]` | Envoyée lorsqu'une assertion échoue |
 | `TestSkip` | 104 | `[TestNumber: 2 LE][SkipReason: UTF-8]` | Envoyée lorsqu'un test est explicitement ignoré |
-| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE]` | Envoyée une fois, à la fin de la suite de tests |
+| `TestSuiteEnd` | 105 | `[Total: 2 LE][Passed: 2 LE][Failed: 2 LE][Skipped: 2 LE]` | Envoyée une fois, à la fin de la suite de tests |
 | `ArchitectureInfo` | 106 | `[ArchId: 1][CpuCount: 1]` | Envoyée au démarrage du noyau (identifiants d'architecture : 1=x86, 2=x64, 3=ARM32, 4=ARM64) |
 | `CoverageData` | 107 | `[HitCount: 2 LE][MethodId: 2 LE]...` | Envoyée après la fin de la suite par un noyau compilé avec la couverture de code |
 | `TestDestructiveReached` | 108 | `[TestNumber: 2 LE]` | Envoyée par `TR.RunDestructive` juste avant une action qui ne revient jamais (redémarrage, arrêt) |
@@ -467,7 +467,7 @@ Une session typique se présente ainsi :
 → TestPass        (testNumber=2, durationMs=12)
 → TestStart       (testNumber=3, testName="Test_IntegerComparison")
 → TestPass        (testNumber=3, durationMs=10)
-→ TestSuiteEnd    (total=3, passed=3, failed=0)
+→ TestSuiteEnd    (total=3, passed=3, failed=0, skipped=0)
 → [0xDE 0xAD 0xBE 0xEF 0xCA 0xFE 0xBA 0xBE]  ← termination marker
 ```
 
@@ -477,7 +477,11 @@ Une session typique se présente ainsi :
 
 `tests/Cosmos.TestRunner.Engine/Protocol/UartMessageParser.cs` lit le journal UART brut capturé par QEMU (`uart-output.log`), y recherche octet par octet la signature magique, valide l'octet de commande et la longueur, puis transmet le message à la fonction d'analyse appropriée.
 
-Détection de corruption : la charge utile de `TestSuiteEnd` est validée en vérifiant `total == passed + failed`. Si cet invariant n'est pas respecté (par exemple parce qu'une interruption de minuteur intercalée a corrompu des octets UART), le message de fin est ignoré et les résultats se rabattent sur les compteurs suivis individuellement.
+Détection de corruption : la charge utile de `TestSuiteEnd` est validée en vérifiant `total == passed + failed + skipped`. Si cet invariant n'est pas respecté (par exemple parce qu'une interruption de minuteur intercalée a corrompu des octets UART), le message de fin est ignoré et les résultats se rabattent sur les compteurs suivis individuellement.
+
+Le moteur lit des charges utiles de 1 024 octets au plus, sauf pour `CoverageData`, et écarte une trame plus longue comme du bruit. `TestRunner` coupe donc un message trop long, qu'il s'agisse d'un échec ou d'un test ignoré, et le termine par `... (cut)`.
+
+Un échec dont la trame s'est perdue fait quand même échouer l'exécution. Quand `TestSuiteEnd` compte plus de tests en échec que le journal n'en contient, le moteur met en échec tous les tests sans résultat, ou ajoute une entrée `Lost failure` s'ils en ont tous un.
 
 <a id="host-requests"></a>
 
@@ -496,7 +500,7 @@ Un test appelle `TR.RequestHost(request)` lorsqu'il a besoin que la machine soit
 | `key-press <qcode>` | Appuie sur une touche puis la relâche, désignée par son nom QKeyCode de QEMU (`a`, `ret`, `spc`, ...) ; QEMU la relâche après sa durée de maintien par défaut de 100 ms |
 | `mouse-move <dx> <dy>` | Déplace le pointeur de `dx`, `dy` en unités du périphérique, sous la forme d'un seul `input-send-event` portant deux événements relatifs |
 | `mouse-button <left or middle or right> <down or up>` | Appuie sur un bouton du pointeur ou le relâche |
-| `tcp-connect` | Connecte le serveur de test TCP du moteur au serveur TCP du noyau sur le port 5558 et exécute l'échange d'écho `TEST_FROM_HOST` ; le `TCP_ServerAccept` de la suite Network l'envoie juste après `listener.Start()`, si bien que le SYN part pendant que l'écouteur est actif (le port 5558 est un `hostfwd`, que slirp accepte immédiatement côté hôte et livre à l'invité selon son propre calendrier de retransmission, à 6 puis 12 s d'intervalle : une connexion effectuée selon une horloge manquait un écouteur apparu tardivement, #3361) |
+| `tcp-connect` | Connecte le serveur de test TCP du moteur au serveur TCP du noyau sur le port 5558 et exécute l'échange d'écho `TEST_FROM_HOST` ; le `TCP_ServerAccept` de la suite Network l'envoie juste après `listener.Start()`, si bien que le SYN part pendant que l'écouteur est actif (le port 5558 est un `hostfwd`, que slirp accepte immédiatement côté hôte, que l'invité écoute ou non, alors que le noyau refuse un SYN vers un port que personne n'écoute : une connexion lancée à heure fixe manque un écouteur qui démarre tard, #3361) |
 | `tcp-halfclose` | Connecte le serveur de test TCP du moteur au serveur TCP du noyau sur le port 5558, envoie `HALF_CLOSE_REQUEST`, ferme son côté émission et lit la réponse jusqu'à ce que le noyau ferme ; le `TCP_ServerHalfClose` de la suite Network l'envoie juste après `listener.Start()`, pour la même raison que `tcp-connect` |
 
 Rien ne répond. Le test attend lui-même le changement, et doit le constater dans les 10 s : passé ce délai sans message du protocole, le moteur considère que le noyau est figé. Les requêtes clavier ne prennent pas d'indice : un profil a au plus un clavier `usb-kbd` ; les requêtes PCI indexent les disques branchables à chaud du profil (`"hotplug": true` sur un disque `virtio-blk`). Chaque cellule lance QEMU avec un moniteur ; une requête que l'exécution ne peut pas mener à bien est signalée puis abandonnée (`[Monitor] usb-kbd-unplug failed: the profile attaches no USB keyboard`), et le test de l'invité échoue par expiration du délai. Les tests `UsbHotPlug_*` et `PciHotPlug_*` de la suite Storage et les tests `Usb_Keyboard_*`, `Usb_Mouse_*`, `Ps2_*` et `Pci_HotPlug_*` de la suite Drivers en sont des exemples.

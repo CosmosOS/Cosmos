@@ -20,6 +20,12 @@ public class TestResults
     public bool SuiteCompleted { get; set; }
 
     /// <summary>
+    /// How many tests the kernel counted as failed, from a validated
+    /// TestSuiteEnd; 0 until one was read.
+    /// </summary>
+    public int CountedFailures { get; set; }
+
+    /// <summary>
     /// Code coverage data: method IDs that were hit during execution.
     /// Empty if coverage instrumentation was not enabled.
     /// </summary>

@@ -449,6 +449,12 @@ namespace Cosmos.TestRunner.Framework
         private const int HeaderSizeBytes = 7;
         /// <summary>Size in bytes of a little-endian ushort payload field (test number, expected count).</summary>
         private const int UInt16FieldSizeBytes = 2;
+        /// <summary>Longest payload the engine reads (Consts.MaxStandardPayloadBytes): it drops a longer frame, and the test's result with it.</summary>
+        private const int MaxPayloadSizeBytes = 1024;
+        /// <summary>Longest string a payload holds behind its ushort field.</summary>
+        private const int MaxStringSizeBytes = MaxPayloadSizeBytes - UInt16FieldSizeBytes;
+        /// <summary>End of a string that was cut to <see cref="MaxStringSizeBytes"/>.</summary>
+        private const string CutMark = "... (cut)";
         /// <summary>Payload size of a TestPass message: ushort test number + uint duration in ms.</summary>
         private const int TestPassPayloadSizeBytes = 6;
         /// <summary>Payload size of a TestSuiteEnd message: four little-endian ushort counters (total, passed, failed, skipped).</summary>
@@ -492,11 +498,17 @@ namespace Cosmos.TestRunner.Framework
         /// an em dash (U+2014) truncates to 0x14, and a skip reason carrying
         /// one was dropped as noise, which left the test sitting at the pass
         /// its TestStart had already implied. The same held for a failure
-        /// message, so a real failure could be reported green.
+        /// message, so a real failure could be reported green. A string too
+        /// long for a payload the engine reads is cut for the same reason.
         /// </summary>
         /// <param name="str">String to encode.</param>
         private static byte[] EncodeString(string str)
         {
+            if (str.Length > MaxStringSizeBytes)
+            {
+                str = str.Substring(0, MaxStringSizeBytes - CutMark.Length) + CutMark;
+            }
+
             byte[] bytes = new byte[str.Length];
             for (int i = 0; i < str.Length; i++)
             {
