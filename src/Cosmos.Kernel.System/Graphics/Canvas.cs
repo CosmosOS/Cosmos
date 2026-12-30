@@ -61,6 +61,15 @@ public class Canvas
     /// </summary>
     private int[] _buffer;
 
+    // A zero-sized canvas has no dirty regions. A new buffer starts fully
+    // dirty: its initial contents have not been presented yet.
+    private DirtyRegionTracker? _dirtyRegions;
+
+    // GetBuffer hands out a mutable array which callers may retain and write
+    // between presentations. Until that array is replaced, partial updates
+    // cannot safely assume that any pixel is clean.
+    private bool _bufferExposed;
+
     /// <summary>The display this canvas draws on; null for an off-screen canvas.</summary>
     private readonly DisplayDevice? _display;
 
@@ -179,6 +188,26 @@ public class Canvas
     internal bool IsDisplayWithdrawn => _display is not null && _display.IsWithdrawn;
 
     /// <summary>
+    /// Pending dirty rectangles in unspecified order. A conservative superset
+    /// of writes to the base Canvas buffer; valid until the next modification.
+    /// Use from the owning canvas thread.
+    /// </summary>
+    internal ReadOnlySpan<Rectangle> DirtyRegions =>
+        _dirtyRegions is null ? ReadOnlySpan<Rectangle>.Empty : _dirtyRegions.Regions;
+
+    /// <summary>
+    /// Resets pending invalidations after a complete successful presentation.
+    /// A previously exposed buffer remains fully dirty.
+    /// </summary>
+    internal void ClearDirtyRegions()
+    {
+        if (!_bufferExposed)
+        {
+            _dirtyRegions?.Clear();
+        }
+    }
+
+    /// <summary>
     /// Creates an off-screen (buffer-backed) canvas of the given size.
     /// </summary>
     /// <param name="width">The width of the canvas in pixels.</param>
@@ -189,6 +218,7 @@ public class Canvas
         _mode = new Mode(width, height, colorDepth);
         _buffer = new int[width * height];
         _name = OffScreenName;
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -211,6 +241,7 @@ public class Canvas
         ApplyInitialMode(display, requested);
         _mode = ReadMode(display);
         _buffer = new int[_mode.Width * _mode.Height];
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -279,7 +310,11 @@ public class Canvas
     /// Clears the entire canvas with the specified color.
     /// </summary>
     /// <param name="color">The ARGB color to clear the screen with.</param>
-    public virtual void Clear(int color) => Array.Fill(_buffer, color);
+    public virtual void Clear(int color)
+    {
+        Array.Fill(_buffer, color);
+        _dirtyRegions?.MarkAllDirty();
+    }
 
     /// <summary>
     /// Clears the entire canvas with the specified color.
@@ -328,12 +363,14 @@ public class Canvas
             if (color.A != 0)
             {
                 _buffer[index] = AlphaBlend(color.ToArgb(), _buffer[index], color.A);
+                MarkDirty(x, y, 1, 1);
             }
 
             return;
         }
 
         _buffer[index] = color.ToArgb();
+        MarkDirty(x, y, 1, 1);
     }
 
     /// <summary>
@@ -350,6 +387,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = (int)color;
+        MarkDirty(x, y, 1, 1);
     }
 
     /// <summary>
@@ -366,6 +404,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = color;
+        MarkDirty(x, y, 1, 1);
     }
 
     /// <summary>
@@ -425,6 +464,10 @@ public class Canvas
             }
 
             display.Flush(0, 0, columns, rows);
+            if (columns == Width && rows == Height && !_display.IsWithdrawn)
+            {
+                ClearDirtyRegions();
+            }
         }
         catch (InvalidOperationException)
         {
@@ -469,10 +512,14 @@ public class Canvas
     /// Gets the raw pixel buffer of this canvas, <see cref="Width"/> times
     /// <see cref="Height"/> ARGB values, row-major. Never null: a
     /// display-backed canvas is buffered too. The return type stays nullable
-    /// for callers written against the earlier contract.
+    /// for callers written against the earlier contract. Because the array
+    /// is writable and can be retained, this canvas stays fully dirty until
+    /// the backing array is replaced.
     /// </summary>
     public int[]? GetBuffer()
     {
+        _bufferExposed = true;
+        _dirtyRegions?.MarkAllDirty();
         return _buffer;
     }
 
@@ -492,6 +539,7 @@ public class Canvas
             return;
         }
 
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             int sourceIndex = (top - y + row) * width + (left - x);
@@ -537,6 +585,7 @@ public class Canvas
 
         int sourceStart = startIndex + ((top - y) * width) + (left - x);
         int targetStart = (top * Width) + left;
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             Array.Copy(colors, sourceStart + (row * width), _buffer, targetStart + (row * Width), columns);
@@ -630,6 +679,7 @@ public class Canvas
         // destination lands on a source row not yet read, so rows go
         // bottom-up. Within a row Array.Copy handles the overlap itself.
         bool rowsBackward = destinationY > sourceY;
+        MarkDirty(destinationX, destinationY, copyWidth, copyHeight);
 
         for (int r = 0; r < copyHeight; r++)
         {
@@ -1057,6 +1107,7 @@ public class Canvas
 
         int argb = color.ToArgb();
         int alpha = color.A;
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             Span<int> target = _buffer.AsSpan(((top + row) * Width) + left, columns);
@@ -1595,6 +1646,17 @@ public class Canvas
         return [_mode];
     }
 
+    private void ResetDirtyRegionTracker()
+    {
+        _dirtyRegions = Width > 0 && Height > 0 ? new DirtyRegionTracker(Width, Height) : null;
+        _dirtyRegions?.MarkAllDirty();
+    }
+
+    private void MarkDirty(int x, int y, int width, int height)
+    {
+        _dirtyRegions?.MarkDirty(new Rectangle(x, y, width, height));
+    }
+
     /// <summary>
     /// Sizes the buffer to the current mode, discarding its contents: a new
     /// array when the pixel count changed, a clear when two modes of the same
@@ -1607,10 +1669,15 @@ public class Canvas
         if (_buffer.Length != length)
         {
             _buffer = new int[length];
-            return;
+            _bufferExposed = false;
+        }
+        else
+        {
+            // A retained GetBuffer reference still aliases this array.
+            Array.Clear(_buffer);
         }
 
-        Array.Clear(_buffer);
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -1658,6 +1725,7 @@ public class Canvas
 
         int sourceStart = startIndex + ((top - y) * stride) + (left - x);
         int targetStart = (top * Width) + left;
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             ReadOnlySpan<int> sourceRow = pixels.AsSpan(sourceStart + (row * stride), columns);
@@ -1706,6 +1774,10 @@ public class Canvas
         // source row again is a copy of it.
         int previousSourceY = -1;
         bool previousRowOpaque = false;
+
+        // The whole clipped destination is a safe bound even when some
+        // samples are transparent or outside the source image.
+        MarkDirty(left, top, columns, rows);
 
         for (int row = 0; row < rows; row++, positionY += stepY)
         {
