@@ -281,7 +281,12 @@ internal static unsafe partial class GarbageCollector
     /// <remarks>
     /// It takes the first block of the class that fits rather than the largest: a
     /// class can hold every gap a sweep left, and finding the largest walked it
-    /// whole for every refill.
+    /// whole for every refill. The class <paramref name="minSize"/> is filed under
+    /// also holds blocks smaller than it, and may hold nothing else: a thread that
+    /// allocates packets files one such gap per TLAB, and walking them all made
+    /// each refill cost their number. The search gives up after
+    /// <see cref="MaxUnfitBlocks"/> of them; a block that fits further down the
+    /// list waits for a smaller request or for the next sweep.
     /// </remarks>
     private static void* AllocLargestFromFreeListRaw(uint minSize, out uint blockSize)
     {
@@ -291,6 +296,7 @@ internal static unsafe partial class GarbageCollector
             return null;
         }
 
+        int unfit = 0;
         for (int i = NumSizeClasses - 1; i >= 0; i--)
         {
             // Below the top class (which also takes larger blocks) a class holds no
@@ -318,6 +324,11 @@ internal static unsafe partial class GarbageCollector
                     blockSize = (uint)block->Size;
                     MemoryOp.MemSet((byte*)block, 0, (int)blockSize);
                     return block;
+                }
+
+                if (++unfit == MaxUnfitBlocks)
+                {
+                    return null;
                 }
 
                 prev = block;

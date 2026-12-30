@@ -1,5 +1,5 @@
 ---
-source_hash: d2cbe2f379efb79c21910f4fb1b44ef5863aa015
+source_hash: d7fec2fe30f2a526c0eb9b314f46e7e31ca0536d
 ---
 ![猎户座的 212 小时曝光照片](images/orion-gc.jpg)
 
@@ -323,7 +323,7 @@ flowchart TD
     S5 -->|none| FAIL
 ```
 
-`TlabSize` 为 8 KiB。第 3 步让部分存活的段保持可用：清除之后，幸存的对象把空闲空间切成小于 8 KiB 的块，坚持要求完整大小 TLAB 的重新填充在那里总会失败，转而扩展堆；把最大的块整块取作一个比平常小的 TLAB，就能回收利用这部分空间。
+`TlabSize` 为 8 KiB。第 3 步让部分存活的段保持可用：清除之后，幸存的对象把空闲空间切成小于 8 KiB 的块，坚持要求完整大小 TLAB 的重新填充在那里总会失败，转而扩展堆；把最大的块整块取作一个比平常小的 TLAB，就能回收利用这部分空间。查找在遇到 16 个对该对象来说太小的块之后就会放弃（`MaxUnfitBlocks`）：它起始的大小类别可能存有成千上万个 TLAB 剩余的小尾部，全部遍历会让每次重新填充都比上一次更慢。
 
 注意整体的顺序：堆会在尝试垃圾回收之前先扩展。只有当页分配器本身已无内存可给时，`Collect` 才会运行；如果其后的重新填充重试也失败，分配就返回 null。
 
@@ -618,7 +618,7 @@ flowchart TD
 
 ## 测试
 
-[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 100 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
+[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 101 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
 
 - 精确的回收统计（`GC_CollectBasic`、`GC_UnreachableExactCount`），
 - 弱句柄和依赖句柄的行为（`GC_WeakReference`、`GC_DependentHandle`、`GC_DependentHandleCleanup`），以及两个线程同时扩展句柄存储区（`GC_HandleStore_ConcurrentSegmentGrowth`），
@@ -629,7 +629,7 @@ flowchart TD
 - 类型由类型加载器在内核运行期间构建的对象（`GC_RuntimeBuiltType_*`，位于 `RuntimeBuiltTypeTests.cs`）：被标记并与其引用的对象一同保留、能通过内部指针找到、在固定堆上保留，并被清除阶段按其大小跨过，
 - 反复垃圾回收下的多线程分配（`GC_MultithreadChurnUnderCollect`），
 - 当位于引导加载程序栈上的主线程被切换出去时，由工作线程执行的一次垃圾回收（`GC_CollectFromWorkerThread`），
-- TLAB 统计与空隙标记（`GC_TLAB_*`），
+- TLAB 统计、空隙标记，以及存在小空隙时重新填充的开销（`GC_TLAB_*`），
 - 内存信息的接线（`GC_Info_*`），
 - 在执行垃圾回收的线程上进行的终结（`GC_Finalizer_*`，位于 `FinalizerTests.cs`）：终结器每次注册只运行一次且只针对不可达对象，复活、抑制与重新注册（瘦锁旁边的抑制标志、残留在回收再利用的对象头字中的过时标志，以及在已被垃圾回收删除的对象上的情形），与弱句柄和依赖句柄之间的顺序，会分配、触发垃圾回收或抛出异常的终结器，在中断屏蔽时进行的分配，以及待终结数和 `GC.MaxGeneration`，
 - 终结器线程（`GC_FinalizerThread_*`，位于 `FinalizerThreadTests.cs`，首先是 `GC_FinalizerThread_OnByDefault`，它检查 `Kernel.Start` 已打开该线程，并为检查执行垃圾回收线程的那些单元格将其关闭）：启动、停止和重启该线程，等待它的各轮运行，包括被一次停止打断的一轮，以及在该线程上运行的同样的终结器行为。
