@@ -11,6 +11,13 @@ namespace Cosmos.Kernel.System;
 /// </summary>
 public static class ConsoleExtensions
 {
+    /// <summary>Reads a shell command with session-local history. Ordinary Console.ReadLine does not retain input.</summary>
+    /// <returns>The command, or null when the current session has no more input.</returns>
+    public static string? ReadCommandLine()
+    {
+        return SessionManager.CurrentInput?.ReadLine(commandHistory: true);
+    }
+
     extension(Console)
     {
         /// <summary>

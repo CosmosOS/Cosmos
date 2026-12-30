@@ -373,34 +373,12 @@ internal static class FatDirectory
     }
 
     /// <summary>
-    /// Case-insensitive ASCII comparison used for FAT name matching —
-    /// the single comparer shared by the superblock and inode layers.
+    /// Culture-independent case-insensitive FAT name matching. Keep the stored
+    /// directory-entry spelling; compare both long names and short aliases by
+    /// the same ordinal case rule as the VFS mount namespace.
     /// </summary>
-    internal static bool NameEqualsIgnoreCase(string a, string b)
-    {
-        if (a.Length != b.Length)
-        {
-            return false;
-        }
-        for (int i = 0; i < a.Length; i++)
-        {
-            char ac = a[i];
-            char bc = b[i];
-            if (ac is >= 'a' and <= 'z')
-            {
-                ac = (char)(ac - CaseDistance);
-            }
-            if (bc is >= 'a' and <= 'z')
-            {
-                bc = (char)(bc - CaseDistance);
-            }
-            if (ac != bc)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    internal static bool NameEqualsIgnoreCase(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     internal static void WriteLfnEntries(
         Span<byte> dest,

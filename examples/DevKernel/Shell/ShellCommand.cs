@@ -40,14 +40,14 @@ internal sealed class ShellCommand
     /// <summary>True when <paramref name="token"/> is this command's name or one of its aliases.</summary>
     public bool Matches(string token)
     {
-        if (string.Equals(Name, token, StringComparison.Ordinal))
+        if (string.Equals(Name, token, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         for (int i = 0; i < Aliases.Length; i++)
         {
-            if (string.Equals(Aliases[i], token, StringComparison.Ordinal))
+            if (string.Equals(Aliases[i], token, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

@@ -81,9 +81,20 @@ internal sealed class CommandShell
             return;
         }
 
-        string token = tokens[0].ToLower();
+        string token = tokens[0];
         if (!TryResolve(token, out ShellCommand? command))
         {
+            // As in Cosmospolitan, built-ins and their aliases take precedence.
+            string[] arguments = new string[tokens.Length - 1];
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                arguments[i] = tokens[i + 1];
+            }
+            if (DiskCommandLoader.TryExecute(token, arguments))
+            {
+                return;
+            }
+
             Terminal.Error($"\"{token}\" is not a command");
             Terminal.Info("Type 'help' for available commands.");
             return;
@@ -129,5 +140,7 @@ internal sealed class CommandShell
             Console.ResetColor();
             Console.WriteLine(command.Description);
         }
+
+        DiskCommandLoader.PrintAvailable();
     }
 }

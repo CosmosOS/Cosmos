@@ -34,8 +34,12 @@ public static partial class VfsManager
         }
     }
 
-    private static readonly Dictionary<string, IVfsFileSystemType> s_registeredTypes = new(StringComparer.Ordinal);
-    private static readonly string s_directorySeparatorString = Path.DirectorySeparatorChar.ToString();
+    private static readonly Dictionary<string, IVfsFileSystemType> s_registeredTypes = new(StringComparer.OrdinalIgnoreCase);
+    // VFS paths are slash-separated on every host, independently of the
+    // host BCL's Path.DirectorySeparatorChar.
+    private const char DirectorySeparator = '/';
+    private static readonly string s_directorySeparatorString = "/";
+    internal const StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 
     /// <summary>
     /// The mount table. Replaced on every change, never changed in place:
@@ -138,6 +142,14 @@ public static partial class VfsManager
             return false;
         }
 
+        string normalizedMountPoint = NormalizeMountPoint(mountPoint);
+        // Reject known duplicates before opening the driver. Check again under
+        // the mount-table lock before publication to cover concurrent mounts.
+        if (FindExactMount(s_mounts, normalizedMountPoint) is not null)
+        {
+            return false;
+        }
+
         if (!fileSystemType.TryMount(source, flags, out IVfsSuperblock? superblock))
         {
             return false;
@@ -146,7 +158,6 @@ public static partial class VfsManager
         // A volume the driver cannot write is read-only whatever the caller
         // asked for, so the mount records what it will enforce.
         MountFlags effectiveFlags = superblock.IsReadOnly ? flags | MountFlags.ReadOnly : flags;
-        string normalizedMountPoint = NormalizeMountPoint(mountPoint);
         VfsMount made = new(name, source.ToString(), normalizedMountPoint, fileSystemType, superblock, partition, effectiveFlags);
         bool added;
         s_mountLock.Acquire();
@@ -157,7 +168,8 @@ public static partial class VfsManager
             // manager marks a disk as leaving before it detaches its
             // mounts: either this mount is in the table for that detach to
             // find, or the mark is already set here.
-            added = partition is null || StorageManager.AcceptsMounts(partition.Host);
+            added = FindExactMount(s_mounts, normalizedMountPoint) is null &&
+                (partition is null || StorageManager.AcceptsMounts(partition.Host));
             if (added)
             {
                 s_mounts = [.. s_mounts, made];
@@ -170,8 +182,8 @@ public static partial class VfsManager
 
         if (!added)
         {
-            // The superblock is left unflushed, like the ones DetachMounts
-            // takes out: the disk takes no more writes.
+            // Do not flush a rejected, unpublished superblock: a different
+            // mount may now own the volume, or the device may have gone.
             return false;
         }
 
@@ -285,7 +297,7 @@ public static partial class VfsManager
             List<VfsMount> kept = new(s_mounts.Length);
             foreach (VfsMount current in s_mounts)
             {
-                if (removed is null && string.Equals(current.MountPoint, normalizedMountPoint, StringComparison.Ordinal))
+                if (removed is null && string.Equals(current.MountPoint, normalizedMountPoint, PathComparison))
                 {
                     removed = current;
                 }
@@ -378,7 +390,7 @@ public static partial class VfsManager
         for (int i = 0; i < mounts.Length; i++)
         {
             VfsMount current = mounts[i];
-            if (string.Equals(current.Name, name, StringComparison.Ordinal)
+            if (string.Equals(current.Name, name, PathComparison)
                 && source.SequenceEqual(current.Source))
             {
                 return true;
@@ -395,19 +407,24 @@ public static partial class VfsManager
     public static bool TryGetMount(string mountPoint, [NotNullWhen(true)] out VfsMount? mount)
     {
         string normalizedMountPoint = NormalizeMountPoint(mountPoint);
-        VfsMount[] mounts = s_mounts;
-        for (int i = 0; i < mounts.Length; i++)
+        mount = FindExactMount(s_mounts, normalizedMountPoint);
+        return mount is not null;
+    }
+
+    // One identity comparison for lookup, publication and mount-point guards.
+    // Accept a captured table; callers that mutate it hold s_mountLock.
+    internal static VfsMount? FindExactMount(IReadOnlyList<VfsMount> mounts, string normalizedMountPoint)
+    {
+        for (int i = 0; i < mounts.Count; i++)
         {
             VfsMount current = mounts[i];
-            if (string.Equals(current.MountPoint, normalizedMountPoint, StringComparison.Ordinal))
+            if (string.Equals(current.MountPoint, normalizedMountPoint, PathComparison))
             {
-                mount = current;
-                return true;
+                return current;
             }
         }
 
-        mount = null;
-        return false;
+        return null;
     }
 
     /// <summary>
@@ -560,7 +577,7 @@ public static partial class VfsManager
                 return true;
             }
 
-            string[] parts = relativePath.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+            string[] parts = relativePath.Split(DirectorySeparator, StringSplitOptions.RemoveEmptyEntries);
             bool restarted = false;
 
             for (int i = 0; i < parts.Length; i++)
@@ -601,7 +618,7 @@ public static partial class VfsManager
                         : string.Empty;
 
                     string parentPath = BuildParentPath(mount.MountPoint, parts, i);
-                    string newTarget = target.Length > 0 && target[0] == Path.DirectorySeparatorChar
+                    string newTarget = target.Length > 0 && target[0] == DirectorySeparator
                         ? target
                         : parentPath.Length == 1
                             ? $"{s_directorySeparatorString}{target}"
@@ -609,7 +626,7 @@ public static partial class VfsManager
 
                     if (!string.IsNullOrEmpty(remaining))
                     {
-                        newTarget = $"{newTarget.TrimEnd(Path.DirectorySeparatorChar)}{s_directorySeparatorString}{remaining}";
+                        newTarget = $"{newTarget.TrimEnd(DirectorySeparator)}{s_directorySeparatorString}{remaining}";
                     }
 
                     currentPath = newTarget;
@@ -665,19 +682,19 @@ public static partial class VfsManager
     /// trailing /) covers <paramref name="path"/> on a path-segment boundary:
     /// "/mnt" covers "/mnt" and "/mnt/x" but not "/mntx".
     /// </summary>
-    private static bool MountCovers(string mountPoint, string path)
+    internal static bool MountCovers(string mountPoint, string path)
     {
         if (mountPoint == s_directorySeparatorString)
         {
             return true;
         }
 
-        if (!path.StartsWith(mountPoint, StringComparison.Ordinal))
+        if (!path.StartsWith(mountPoint, PathComparison))
         {
             return false;
         }
 
-        return path.Length == mountPoint.Length || path[mountPoint.Length] == Path.DirectorySeparatorChar;
+        return path.Length == mountPoint.Length || path[mountPoint.Length] == DirectorySeparator;
     }
 
     /// <summary>
@@ -698,11 +715,13 @@ public static partial class VfsManager
     /// </summary>
     /// <param name="path">The absolute path to look up.</param>
     /// <returns>The mount, or null for a path nothing covers.</returns>
-    internal static VfsMount? FindMount(string path)
+    internal static VfsMount? FindMount(string path) => FindMount(s_mounts, path);
+
+    // Longest-prefix selection against a mount-table snapshot, also exercised by host tests.
+    internal static VfsMount? FindMount(IReadOnlyList<VfsMount> mounts, string path)
     {
         VfsMount? bestMatch = null;
-        VfsMount[] mounts = s_mounts;
-        for (int i = 0; i < mounts.Length; i++)
+        for (int i = 0; i < mounts.Count; i++)
         {
             VfsMount candidate = mounts[i];
             if (!MountCovers(candidate.MountPoint, path))
@@ -719,7 +738,7 @@ public static partial class VfsManager
         return bestMatch ?? (MountCovers(TemporaryDirectory, path) ? TemporaryStorage.s_mount : null);
     }
 
-    private static string NormalizeMountPoint(string mountPoint)
+    internal static string NormalizeMountPoint(string mountPoint)
     {
         if (string.IsNullOrWhiteSpace(mountPoint))
         {
@@ -729,28 +748,28 @@ public static partial class VfsManager
         string normalized = mountPoint;
         if (!normalized.StartsWith(s_directorySeparatorString, StringComparison.Ordinal))
         {
-            normalized = Path.Combine(s_directorySeparatorString, normalized);
+            normalized = s_directorySeparatorString + normalized;
         }
 
         if (normalized.Length > 1 && normalized.EndsWith(s_directorySeparatorString, StringComparison.Ordinal))
         {
-            normalized = normalized.TrimEnd(Path.DirectorySeparatorChar);
+            normalized = normalized.TrimEnd(DirectorySeparator);
         }
 
-        return normalized;
+        return normalized.Length == 0 ? s_directorySeparatorString : normalized;
     }
 
-    private static string TrimMountPrefix(string mountPoint, string path)
+    internal static string TrimMountPrefix(string mountPoint, string path)
     {
         if (mountPoint == s_directorySeparatorString)
         {
-            return path.TrimStart(Path.DirectorySeparatorChar);
+            return path.TrimStart(DirectorySeparator);
         }
 
-        string trimmed = path.StartsWith(mountPoint, StringComparison.Ordinal)
+        string trimmed = MountCovers(mountPoint, path)
             ? path.Substring(mountPoint.Length)
             : path;
 
-        return trimmed.TrimStart(Path.DirectorySeparatorChar);
+        return trimmed.TrimStart(DirectorySeparator);
     }
 }

@@ -48,6 +48,7 @@ public abstract class ConsoleSession
     private const int InputQueueCapacity = 64;
 
     private readonly Queue<KeyEvent> _input = new(InputQueueCapacity);
+    private readonly CommandHistory _commandHistory = new();
     private int _closed;
 
     /// <summary>
@@ -475,7 +476,7 @@ public abstract class ConsoleSession
     /// or the next one entered through the line editor.
     /// </summary>
     /// <returns>The line without its terminator, or null once the session is closed.</returns>
-    internal string? ReadLine()
+    internal string? ReadLine(bool commandHistory = false)
     {
         if (_pendingLine.Length > 0)
         {
@@ -484,7 +485,7 @@ public abstract class ConsoleSession
             return rest;
         }
 
-        return LineEditor.ReadLine(this);
+        return LineEditor.ReadLine(this, commandHistory ? _commandHistory : null);
     }
 
     /// <summary>Makes sure a character is pending, reading the next line when none is.</summary>

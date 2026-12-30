@@ -1,0 +1,10 @@
+[
+  { "name": "HOST.ELF", "mode": "probe" },
+  { "name": "PRINT.ELF", "mode": "print", "source": "Print.txt" },
+  { "name": "ARGS.ELF", "mode": "args" },
+  { "name": "RETCODE.ELF", "mode": "exit" },
+  { "name": "FAULT.ELF", "mode": "fault" },
+  { "name": "SCRIPT.ELF", "mode": "script", "source": "Script.txt" },
+  { "name": "BUDGET.ELF", "mode": "budget" },
+  { "name": "LOOP.ELF", "mode": "loop" }
+]

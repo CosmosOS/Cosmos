@@ -5,23 +5,15 @@ using Cosmos.Kernel.System.Input;
 
 namespace Cosmos.Kernel.System.Sessions;
 
-/// <summary>
-/// Reads one line from a session with the console's line editing: typing
-/// inserts at the cursor, Backspace and Delete remove around it, the arrows
-/// and Home and End move it. What is typed is echoed to the session, so a
-/// remote terminal sees it the way the screen does.
-/// </summary>
+/// <summary>Edits input at the live cursor, with optional shell history and local scrollback.</summary>
 internal static class LineEditor
 {
-    /// <summary>Reads a line, echoing it, and ends it with a new line once Enter is pressed.</summary>
-    /// <param name="session">The session to read from and echo to.</param>
-    /// <returns>The line without its terminator, or null when the session closed first.</returns>
-    public static string? ReadLine(ConsoleSession session)
+    /// <summary>Reads a line, echoing it, or returns null when the session closes.</summary>
+    public static string? ReadLine(ConsoleSession session, CommandHistory? history = null)
     {
         StringBuilder line = new();
-
-        // Position of the cursor within the line.
         int cursor = 0;
+        history?.Begin();
 
         while (true)
         {
@@ -31,21 +23,35 @@ internal static class LineEditor
                 return null;
             }
 
+            // Page keys only change the local viewport, not the pending input.
+            if (key.Key is Key.PageUp or Key.PageDown)
+            {
+                if (!session.IsRemote)
+                {
+                    session.Screen.ScrollPage(key.Key == Key.PageUp ? 1 : -1);
+                    session.Flush();
+                }
+                continue;
+            }
+
+            // Editing always happens at the live prompt.
+            session.Screen.ShowLatestOutput();
             switch (key.Key)
             {
                 case Key.Enter:
+                    MoveBy(session, line.Length - cursor);
                     session.Write('\n');
                     session.Flush();
-                    return line.ToString();
+                    string completed = line.ToString();
+                    history?.Record(completed);
+                    return completed;
 
                 case Key.Backspace:
                     if (cursor > 0)
                     {
-                        line.Remove(cursor - 1, 1);
-                        cursor--;
-                        session.MoveCursorLeft();
-                        RedrawTail(session, line, cursor);
-                        session.Flush();
+                        line.Remove(--cursor, 1);
+                        MoveBy(session, -1);
+                        RedrawTail(session, line, cursor, 1);
                     }
                     break;
 
@@ -53,8 +59,21 @@ internal static class LineEditor
                     if (cursor < line.Length)
                     {
                         line.Remove(cursor, 1);
-                        RedrawTail(session, line, cursor);
-                        session.Flush();
+                        RedrawTail(session, line, cursor, 1);
+                    }
+                    break;
+
+                case Key.UpArrow:
+                    if (history?.Previous(line.ToString()) is { } previous)
+                    {
+                        ReplaceLine(session, line, ref cursor, previous);
+                    }
+                    break;
+
+                case Key.DownArrow:
+                    if (history?.Next() is { } next)
+                    {
+                        ReplaceLine(session, line, ref cursor, next);
                     }
                     break;
 
@@ -62,8 +81,7 @@ internal static class LineEditor
                     if (cursor > 0)
                     {
                         cursor--;
-                        session.MoveCursorLeft();
-                        session.Flush();
+                        MoveBy(session, -1);
                     }
                     break;
 
@@ -71,84 +89,100 @@ internal static class LineEditor
                     if (cursor < line.Length)
                     {
                         cursor++;
-                        session.MoveCursorRight();
-                        session.Flush();
+                        MoveBy(session, 1);
                     }
                     break;
 
                 case Key.Home:
-                    while (cursor > 0)
-                    {
-                        cursor--;
-                        session.MoveCursorLeft();
-                    }
-
-                    session.Flush();
+                    MoveBy(session, -cursor);
+                    cursor = 0;
                     break;
 
                 case Key.End:
-                    while (cursor < line.Length)
-                    {
-                        cursor++;
-                        session.MoveCursorRight();
-                    }
-
-                    session.Flush();
+                    MoveBy(session, line.Length - cursor);
+                    cursor = line.Length;
                     break;
 
                 default:
-                    if (key.KeyChar != '\0')
+                    char value = key.KeyChar;
+                    if (value != '\0')
                     {
-                        Insert(session, line, ref cursor, key.KeyChar);
-                        session.Flush();
+                        // A shell command remains short enough to edit on a single
+                        // live screen, even when it wraps at the right margin.
+                        // Keep normal Console.ReadLine input free of this shell limit.
+                        if (history is null || line.Length < MaxCommandLength(session))
+                        {
+                            // A shell tab is whitespace, not an invisible multi-cell edit.
+                            if (history is not null && value == '\t')
+                            {
+                                value = ' ';
+                            }
+
+                            if (history is null || !char.IsControl(value))
+                            {
+                                line.Insert(cursor, value);
+                                cursor++;
+                                RedrawTail(session, line, cursor - 1, 0, advance: 1);
+                            }
+                        }
                     }
                     break;
             }
+
+            session.Flush();
         }
     }
 
-    /// <summary>Inserts a character at the cursor and moves the cursor past it.</summary>
-    private static void Insert(ConsoleSession session, StringBuilder line, ref int cursor, char value)
+    // Leave one complete row for the prompt and one cell for the end caret.
+    private static int MaxCommandLength(ConsoleSession session) =>
+        Math.Max(1, Math.Min(4096, (session.Rows - 1) * session.Cols - 1));
+
+    /// <summary>Moves across row boundaries without modifying screen cells.</summary>
+    private static void MoveBy(ConsoleSession session, int amount)
     {
-        if (cursor == line.Length)
+        if (amount == 0)
         {
-            line.Append(value);
-            cursor++;
-            session.Write(value);
             return;
         }
 
-        line.Insert(cursor, value);
-        cursor++;
-
-        // Where the cursor goes once the rest of the line is redrawn.
-        int left = session.CursorLeft + 1;
-        int top = session.CursorTop;
-
-        for (int i = cursor - 1; i < line.Length; i++)
-        {
-            session.Write(line[i]);
-        }
-
-        session.SetCursorPosition(left, top);
+        int position = session.CursorTop * session.Cols + session.CursorLeft;
+        position = Math.Clamp(position + amount, 0, session.Rows * session.Cols - 1);
+        session.SetCursorPosition(position % session.Cols, position / session.Cols);
     }
 
-    /// <summary>
-    /// Redraws the line from the cursor on after a character was removed:
-    /// the rest of the line moves one column left, and the column it leaves
-    /// is blanked. The cursor stays where it was.
-    /// </summary>
-    private static void RedrawTail(ConsoleSession session, StringBuilder line, int cursor)
+    /// <summary>Replaces the current input, erases surplus characters and ends at the new caret.</summary>
+    private static void ReplaceLine(ConsoleSession session, StringBuilder line, ref int cursor, string replacement)
     {
-        int left = session.CursorLeft;
-        int top = session.CursorTop;
+        // If a terminal has been resized, do not silently truncate a command.
+        // Leave the current editable input in place rather than recall an oversized line.
+        if (replacement.Length > MaxCommandLength(session))
+        {
+            return;
+        }
 
-        for (int i = cursor; i < line.Length; i++)
+        MoveBy(session, -cursor);
+        int surplus = Math.Max(0, line.Length - replacement.Length);
+        // Write the replacement and erase the old tail. Work back from the
+        // resulting live cursor, so a redraw that scrolls stays correctly aligned.
+        line.Clear();
+        line.Append(replacement);
+        RedrawTail(session, line, 0, surplus, advance: line.Length);
+        cursor = line.Length;
+    }
+
+    /// <summary>Redraws from the caret and backs up from the resulting screen position.</summary>
+    private static void RedrawTail(ConsoleSession session, StringBuilder line, int start, int blanks, int advance = 0)
+    {
+        for (int i = start; i < line.Length; i++)
         {
             session.Write(line[i]);
         }
 
-        session.Write(' ');
-        session.SetCursorPosition(left, top);
+        for (int i = 0; i < blanks; i++)
+        {
+            session.Write(' ');
+        }
+
+        MoveBy(session, -(line.Length - start + blanks - advance));
     }
 }

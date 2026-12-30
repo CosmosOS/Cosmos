@@ -1,5 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using Cosmos.Kernel.Drivers.Input;
+
 namespace Cosmos.Kernel.Drivers.Virtio.Input.VirtioInput;
 
 /// <summary>
@@ -107,13 +109,24 @@ internal static class VirtioInputKeyMap
             58 => 0x3A,  // KEY_CAPSLOCK -> Caps Lock
             100 => RightAltScanCode, // KEY_RIGHTALT -> Right Alt
 
-            // Arrow keys (extended)
-            103 => 0x48, // KEY_UP -> Up
-            105 => 0x4B, // KEY_LEFT -> Left
-            106 => 0x4D, // KEY_RIGHT -> Right
-            108 => 0x50, // KEY_DOWN -> Down
+            // Dedicated navigation keys; do not alias the keypad.
+            102 => KeyboardNavigationScanCodes.Home,
+            103 => KeyboardNavigationScanCodes.Up,
+            104 => KeyboardNavigationScanCodes.PageUp,
+            105 => KeyboardNavigationScanCodes.Left,
+            106 => KeyboardNavigationScanCodes.Right,
+            107 => KeyboardNavigationScanCodes.End,
+            108 => KeyboardNavigationScanCodes.Down,
+            109 => KeyboardNavigationScanCodes.PageDown,
+            110 => KeyboardNavigationScanCodes.Insert,
+            111 => KeyboardNavigationScanCodes.Delete,
 
-            98 => 0x61, // KEY_KPSLASH -> Numpad Divide
+            // Linux keypad codes 71 through 83 match unprefixed set 1.
+            69 => 0x45, // NumLock
+            >= 71 and <= 83 => (byte)linuxCode,
+            55 => 0x37, // keypad star
+            96 => 0x1C, // keypad Enter
+            98 => 0x61, // keypad divide
 
             _ => 0x00    // Unknown key
         };

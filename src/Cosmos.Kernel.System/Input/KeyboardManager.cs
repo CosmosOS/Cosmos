@@ -9,6 +9,7 @@ using Cosmos.Kernel.HAL.Devices.Input;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
 using Cosmos.Kernel.HAL.DriverKit.Threading;
 using Cosmos.Kernel.HAL.Structures;
+using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Input.Layouts;
 using Cosmos.Kernel.System.Sessions;
 
@@ -216,6 +217,10 @@ public static class KeyboardManager
     /// </summary>
     private static void Enqueue(KeyEvent keyEvent)
     {
+        if (ForegroundCommandCancellation.TryConsume(keyEvent))
+        {
+            return;
+        }
         if (KeyRouter is { } router)
         {
             router(keyEvent);

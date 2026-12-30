@@ -36,6 +36,82 @@ internal static class MemoryCommands
             },
             new ShellCommand
             {
+                Name = "vmroot",
+                Usage = "vmroot",
+                Description = "Test private x64 CR3 round trip and retirement self-IPI",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64RootProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmelf",
+                Usage = "vmelf",
+                Description = "Load an ELF and verify its entry and initial stack through private CR3",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64ElfProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3setup",
+                Usage = "vmring3setup",
+                Description = "Install permanent BSP user segments and a kernel-entry TSS",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.SetupX64UserEntry()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3check",
+                Usage = "vmring3check",
+                Description = "Inspect live x64 descriptors and prepare the ELF user entry frame",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserEntryCheck()),
+            },
+            new ShellCommand
+            {
+                Name = "vmring3",
+                Usage = "vmring3",
+                Description = "Execute fixed ELF at CPL3 and verify kernel return (requires vmring3setup)",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserElfProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmsyscall",
+                Usage = "vmsyscall",
+                Description = "Run ELF SYSCALL read, write, unknown syscall and exit probe",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64SyscallProbe()),
+            },
+            new ShellCommand
+            {
+                Name = "vmelfinstall",
+                Usage = "vmelfinstall <path>",
+                Description = "Write a new approved diagnostic ELF to a mounted filesystem",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.InstallX64SyscallProbeFile(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmelfload",
+                Usage = "vmelfload <path>",
+                Description = "Prepare and retire a static x64 ELF from disk without executing it",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.PrepareX64ElfFile(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmsyscallfile",
+                Usage = "vmsyscallfile <path>",
+                Description = "Run the approved disk-backed syscall diagnostic (requires vmring3setup)",
+                MinArgs = 1,
+                MaxArgs = 1,
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64SyscallFileProbe(context.ResolveNormalized(args[0]))),
+            },
+            new ShellCommand
+            {
+                Name = "vmuaccess",
+                Usage = "vmuaccess",
+                Description = "Verify bounded user memory copies on an inactive ELF",
+                Execute = static (context, args) => Terminal.Info(ProcessAddressSpaceDiagnostics.RunX64UserCopyProbe()),
+            },
+            new ShellCommand
+            {
                 Name = "free",
                 Usage = "free",
                 Description = "Force a heap collection and report freed objects",

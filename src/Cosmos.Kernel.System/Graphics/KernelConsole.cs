@@ -27,6 +27,7 @@ public class KernelConsole
 
     // Cell buffer - stores all characters and their colors
     private Cell[] _cells;
+    private readonly TerminalScrollback<Cell> _scrollback = new();
 
     // Current colors
     private uint _foregroundColor = (uint)Color.White.ToArgb();
@@ -122,6 +123,7 @@ public class KernelConsole
                     Cols = Canvas.Width / _charWidth;
                     Rows = Canvas.Height / _charHeight;
                     _cells = new Cell[Cols * Rows];
+                    _scrollback.Reset(Cols);
 
                     ClearCells();
 
@@ -302,6 +304,7 @@ public class KernelConsole
         Cols = canvas.Width / _charWidth;
         Rows = canvas.Height / _charHeight;
         _cells = new Cell[Cols * Rows];
+        _scrollback.Reset(Cols);
 
         ClearCells();
     }
@@ -329,6 +332,7 @@ public class KernelConsole
         Cols = cols;
         Rows = rows;
         _cells = new Cell[Cols * Rows];
+        _scrollback.Reset(Cols);
         _visible = false;
 
         ClearCells();
@@ -463,6 +467,7 @@ public class KernelConsole
                 _cells = cells;
                 Cols = cols;
                 Rows = rows;
+                _scrollback.Reset(Cols);
                 _cursorX = Math.Min(_cursorX, cols - 1);
                 _cursorY -= dropped;
                 _cursorDrawn = false;
@@ -611,7 +616,7 @@ public class KernelConsole
     /// </summary>
     private void DrawCursor()
     {
-        if (!_visible || !_cursorVisible || _cursorDrawn || !FitsCanvas(_cursorX, _cursorY))
+        if (!_visible || !_cursorVisible || _cursorDrawn || _scrollback.Offset != 0 || !FitsCanvas(_cursorX, _cursorY))
         {
             return;
         }
@@ -653,9 +658,9 @@ public class KernelConsole
     /// <summary>
     /// Draws a character at a specific cell position.
     /// </summary>
-    private void DrawCharAt(int col, int row)
+    private void DrawCharAt(int col, int row, bool viewport = false)
     {
-        if (!_visible || !FitsCanvas(col, row))
+        if (!_visible || (_scrollback.Offset != 0 && !viewport) || !FitsCanvas(col, row))
         {
             return;
         }
@@ -666,7 +671,7 @@ public class KernelConsole
             return;
         }
 
-        ref Cell cell = ref _cells[index];
+        Cell cell = viewport ? _scrollback.DisplayCell(_cells, row, col) : _cells[index];
         int pixelX = col * _charWidth;
         int pixelY = row * _charHeight;
 
@@ -710,7 +715,7 @@ public class KernelConsole
         {
             for (int col = 0; col < Cols; col++)
             {
-                DrawCharAt(col, row);
+                DrawCharAt(col, row, viewport: true);
             }
         }
 
@@ -928,8 +933,19 @@ public class KernelConsole
     /// </summary>
     private void Scroll()
     {
+        bool refreshHistory = _scrollback.RememberTopRow(_cells);
         Array.Copy(_cells, Cols, _cells, 0, (Rows - 1) * Cols);
         Array.Fill(_cells, Cell.Empty(_foregroundColor, _backgroundColor), (Rows - 1) * Cols, Cols);
+
+        if (_scrollback.Offset != 0)
+        {
+            if (refreshHistory)
+            {
+                RedrawInternal();
+            }
+
+            return;
+        }
 
         if (!_visible)
         {
@@ -966,6 +982,51 @@ public class KernelConsole
         }
     }
 
+    /// <summary>Moves the local viewport one page without moving the live cursor.</summary>
+    internal void ScrollPage(int direction)
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            _lock.Acquire();
+            try
+            {
+                EraseCursor();
+                if (_scrollback.Page(direction, Rows))
+                {
+                    RedrawInternal();
+                }
+                else
+                {
+                    DrawCursor();
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+    }
+
+    /// <summary>Returns from scrollback to the current output.</summary>
+    internal void ShowLatestOutput()
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            _lock.Acquire();
+            try
+            {
+                if (_scrollback.ShowLatest())
+                {
+                    RedrawInternal();
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+    }
+
     /// <summary>
     /// Clears the entire screen.
     /// Thread-safe.
@@ -978,6 +1039,7 @@ public class KernelConsole
             try
             {
                 EraseCursor();
+                _scrollback.Reset(Cols);
                 ClearCells();
                 if (_visible)
                 {
