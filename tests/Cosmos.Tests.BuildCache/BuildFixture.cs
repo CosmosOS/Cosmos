@@ -232,11 +232,12 @@ public class BuildFixture
     /// Run <c>dotnet build</c> from inside <paramref name="projectDir"/> with no
     /// runtime identifier, which is what the Build command of Visual Studio
     /// runs. Such a build publishes nowhere, so no publish folder is kept out
-    /// of the project's items on its account.
+    /// of the project's items on its account. <paramref name="arguments"/> go
+    /// after the standard ones.
     /// </summary>
-    public BuildResult DotnetBuild(string projectDir)
+    public BuildResult DotnetBuild(string projectDir, params string[] arguments)
     {
-        return Run(Dotnet(projectDir, "build", "-c", "Debug"));
+        return Run(Dotnet(projectDir, ["build", "-c", "Debug", .. arguments]));
     }
 
     /// <summary>

@@ -5,4 +5,5 @@
   </PropertyGroup>
 
   <UsingTask TaskName="Cosmos.Build.Ilc.Tasks.SortAutoInitialedAssemblies" AssemblyFile="$(MSBuildThisFileDirectory)\..\tasks\netstandard2.0\Cosmos.Build.Ilc.dll"/>
+  <UsingTask TaskName="Cosmos.Build.Ilc.Tasks.CheckThrowingMethods" AssemblyFile="$(MSBuildThisFileDirectory)\..\tasks\netstandard2.0\Cosmos.Build.Ilc.dll"/>
 </Project>

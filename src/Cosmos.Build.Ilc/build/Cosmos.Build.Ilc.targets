@@ -114,6 +114,11 @@
       <IlcArg Include="--nativelib"/>
       <IlcArg Include="--noinlinetls"/>
       <IlcArg Include="--scanreflection"/>
+      <!-- A method ILC cannot compile, because a library needs an assembly the
+           kernel does not have, gets a body that throws instead of stopping
+           the compilation. The .NET SDK passes it too, under the same
+           property. CheckThrowingMethods reads which methods they are. -->
+      <IlcArg Condition="'$(IlcResilient)' != 'false'" Include="--resilient"/>
       <!-- DWARF 4, the default. With gdwarf-5 ILC writes a version 5 header over the
            version 4 sections (.debug_ranges, .debug_loc), which a version 5 reader
            does not look at: gdb then has no value for a local that changes register. -->
@@ -178,6 +183,11 @@
   </Target>
 
   <Target Name="_CompileWithIlcCore">
+    <!-- With the resilient mode ILC writes its object before CheckThrowingMethods
+         can fail the build. The hash of the compilation before it would vouch
+         for that object once the inputs are what they were, so it goes first. -->
+    <Delete Files="$(_IlcCacheFile)" />
+
     <Message Importance="High" Text="[ILC] Compiling: %(ManagedBinary.Identity) with RSP: %(ManagedBinary.RspFile)"/>
     <Exec
       Command="&quot;$(IlcToolsPath)ilc&quot; @&quot;%(ManagedBinary.RspFile)&quot;"
@@ -185,7 +195,13 @@
       IgnoreExitCode="false"
       StandardOutputImportance="High"
       StandardErrorImportance="High"
-    />
+      ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="_IlcOutputLine" />
+    </Exec>
+
+    <CheckThrowingMethods CompilerOutput="@(_IlcOutputLine)"
+                          References="@(ReferencePath)"
+                          PlugAssemblies="@(PlugReference)" />
 
     <Message Importance="High" Text="[ILC] Output: %(ManagedBinary.OutputFile)"/>
 

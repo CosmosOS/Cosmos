@@ -1,5 +1,5 @@
 ---
-source_hash: ee61aff975b1787e32ccfaf0cf29273e348482b2
+source_hash: 4d4fa5035dfc785490b003ab3a9c1e69abc54411
 ---
 <a id="overview"></a>
 
@@ -32,6 +32,7 @@ flowchart TD
 | `IlcIntermediateOutputPath` | 写入 `.ilc.rsp` 和 `.o` 文件的目录。 | `$(IntermediateOutputPath)/cosmos/native/` |
 | `IlcSystemModule` | 用作 ILCompiler 入口点的系统模块。 | `System.Private.CoreLib` |
 | `UnmanagedEntryPointsAssembly` | 其方法通过 `--generateunmanagedentrypoints` 导出的程序集。 | `Cosmos.Kernel.Runtime` |
+| `IlcResilient` | 向 `ilc` 传递 `--resilient`，使其无法编译的库方法不会中断构建。设为 `false` 时，任何此类方法都是错误。 | `true` |
 
 ---
 
@@ -56,7 +57,8 @@ flowchart TD
 2. **WriteIlcRsp** 创建 `$(IlcIntermediateOutputPath)$(AssemblyName).ilc.rsp`，从 `$(IntermediateOutputPath)/cosmos` 收集修补后的程序集，从 `cosmos/ref` 收集引用，并加入 `--runtimeknob` 和 `--feature` 标志等 ILCompiler 选项。
 3. **CheckIlcCache** 对输入程序集、引用程序集和响应文件计算一个 SHA-256 哈希，并将其与上一次编译留下的 `.ilc-hash` 进行比较。响应文件是有意纳入键中的：在内核的 `.csproj` 中切换一个功能开关不会改变任何程序集，只会改变响应文件中的 `--runtimeknob` 参数，如果键只基于程序集计算，就会保留按旧值编译的目标文件。
 4. **CompileWithIlc** 使用生成的响应文件执行 `ilc`，在 `$(IlcIntermediateOutputPath)` 中生成 `$(AssemblyName).o`，并写入新的哈希。哈希一致时，该步骤会被跳过，日志中输出 `ILC cache hit`。
-5. 原生二进制文件随后可以进一步打包，例如集成到引导加载程序中。
+5. **CheckThrowingMethods** 是同一步骤中的一个任务，它读取 `ilc` 针对无法编译的方法输出的信息，例如某个方法需要内核中没有的程序集。`ilc` 会为这样的方法生成一个在调用时抛出异常的方法体。如果该方法位于内核引用的库中，则报告警告 `IL1005`，因为从不调用该方法的内核无需它也能运行。如果该方法位于内核、plug 程序集、Cosmos 程序集或 .NET 程序集中，则报告错误 `IL1005`，构建失败。跳过编译的构建不会重复输出这些警告。
+6. 原生二进制文件随后可以进一步打包，例如集成到引导加载程序中。
 
 ---
 
