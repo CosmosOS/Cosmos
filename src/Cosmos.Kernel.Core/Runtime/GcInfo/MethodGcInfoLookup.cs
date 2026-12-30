@@ -12,6 +12,8 @@
 //   instruction range, returned via TryGetMethodCFI).
 // - The precise GC stack scan uses TryGetMethodGcInfo.
 
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Bridge;
 
 namespace Cosmos.Kernel.Core.Runtime.GcInfo;
@@ -19,6 +21,33 @@ namespace Cosmos.Kernel.Core.Runtime.GcInfo;
 /// <summary>Maps an instruction pointer to its method's GCInfo blob, LSDA, and CFI data.</summary>
 internal static unsafe class MethodGcInfoLookup
 {
+    /// <summary>
+    /// One entry in the <c>.eh_frame_hdr</c> binary search table.
+    /// Both offsets are relative to the start of the header.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct FdeIndexEntry
+    {
+        public readonly int StartOffset;
+        public readonly int FdeOffset;
+    }
+
+    /// <summary>
+    /// Fixed portion of a Cosmos <c>.eh_frame</c> FDE with a 32-bit length,
+    /// a PC-relative signed 32-bit initial location and a 32-bit address range.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct FdeHeader
+    {
+        // Length excludes the length field itself.
+        public readonly uint Length;
+        // Distance backwards from this field to the associated CIE.
+        public readonly uint CiePointer;
+        // Signed displacement from this field to the start of the code.
+        public readonly int InitialLocation;
+        public readonly uint AddressRange;
+    }
+
     // LSDA "unwind block" flags (UnixNativeCodeManager.cpp).
     public const byte UBF_FUNC_KIND_MASK = 0x03;
     public const byte UBF_FUNC_KIND_ROOT = 0x00;
@@ -184,20 +213,32 @@ internal static unsafe class MethodGcInfoLookup
         }
 
         // Fallback to .eh_frame Scan
+        return TryScanEhFrame(ip, ehFrameStart, ehFrameEnd, ref info);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryScanEhFrame(nuint ip, byte* ehFrameStart, byte* ehFrameEnd, ref MethodCFIInfo info)
+    {
         byte* record = ehFrameStart;
         while (ehFrameEnd - record >= 8)
         {
-            uint length = *(uint*)record;
+            uint length = ((FdeHeader*)record)->Length;
             if (length < 4 || length == uint.MaxValue || length > ehFrameEnd - record - 4)
             {
                 break;
             }
 
-            if (IsFde(record, ehFrameStart, length) && TryDecodeFde(record, ip, out info))
+            byte* current = record;
+            record += 4L + length;
+
+            // Require the fixed fields and an augmentation length byte before reading the range.
+            // Only a possible hit needs the CIE offset check.
+            if (length >= sizeof(FdeHeader) - sizeof(uint) + 1 && CoversIp(current, ip) &&
+                IsFde(current, ehFrameStart, length) &&
+                TryDecodeFde(current, ip, out info))
             {
                 return true;
             }
-            record += 4L + length;
         }
 
         return false;
@@ -230,10 +271,12 @@ internal static unsafe class MethodGcInfoLookup
 
         byte* table = header + 12;
         uint count = *(uint*)(header + 8);
-        if (count == 0 || count > (headerEnd - table) / 8)
+        if (count == 0 || count > (headerEnd - table) / sizeof(FdeIndexEntry))
         {
             return false;
         }
+
+        FdeIndexEntry* entries = (FdeIndexEntry*)table;
 
         // Upper bound: the last entry with PC-begin <= ip is the candidate.
         uint low = 0;
@@ -241,8 +284,7 @@ internal static unsafe class MethodGcInfoLookup
         while (low < high)
         {
             uint mid = low + ((high - low) >> 1);
-            byte* entry = table + 8L * mid;
-            if ((nuint)(header + *(int*)entry) <= ip)
+            if ((nuint)(header + entries[mid].StartOffset) <= ip)
             {
                 low = mid + 1;
             }
@@ -257,16 +299,16 @@ internal static unsafe class MethodGcInfoLookup
             return false;
         }
 
-        byte* candidate = table + 8L * (low - 1);
-        byte* fde = header + *(int*)(candidate + 4);
+        ref readonly FdeIndexEntry candidate = ref entries[low - 1];
+        byte* fde = header + candidate.FdeOffset;
         if (fde < start || fde >= end || end - fde < 8)
         {
             return false;
         }
 
-        uint length = *(uint*)fde;
+        uint length = ((FdeHeader*)fde)->Length;
         if (length == uint.MaxValue || length > end - fde - 4 || !IsFde(fde, start, length) ||
-            fde + 8 + *(int*)(fde + 8) != header + *(int*)candidate)
+            fde + 8 + ((FdeHeader*)fde)->InitialLocation != header + candidate.StartOffset)
         {
             return false;
         }
@@ -278,23 +320,31 @@ internal static unsafe class MethodGcInfoLookup
     private static bool IsFde(byte* record, byte* start, uint length)
     {
         // CIE offset, initial PC, range and at least one augmentation length byte.
-        uint cieOffset = *(uint*)(record + 4);
+        uint cieOffset = ((FdeHeader*)record)->CiePointer;
         return length >= 13 && cieOffset > 4 && cieOffset <= record + 4 - start;
+    }
+
+    // Skip the decoder for unrelated records in the sequential scan.
+    // The shared decoder still checks coverage for indexed candidates.
+    private static bool CoversIp(byte* record, nuint ip)
+    {
+        nuint begin = (nuint)(record + 8 + ((FdeHeader*)record)->InitialLocation);
+        return ip >= begin && ip < begin + ((FdeHeader*)record)->AddressRange;
     }
 
     /// <summary>Decodes a bounded FDE.</summary>
     private static bool TryDecodeFde(byte* record, nuint ip, out MethodCFIInfo info)
     {
         info = default;
-        nuint begin = (nuint)(record + 8 + *(int*)(record + 8));
-        nuint limit = begin + *(uint*)(record + 12);
+        nuint begin = (nuint)(record + 8 + ((FdeHeader*)record)->InitialLocation);
+        nuint limit = begin + ((FdeHeader*)record)->AddressRange;
         if (ip < begin || ip >= limit)
         {
             return false;
         }
 
-        byte* end = record + 4 + *(uint*)record;
-        byte* p = record + 16;
+        byte* end = record + 4 + ((FdeHeader*)record)->Length;
+        byte* p = record + sizeof(FdeHeader);
         if (!TryReadULEB128(ref p, end, out uint size))
         {
             return false;
@@ -302,7 +352,7 @@ internal static unsafe class MethodGcInfoLookup
 
         info.MethodStart = begin;
         info.MethodEnd = limit;
-        info.pCIE = record + 4 - *(uint*)(record + 4);
+        info.pCIE = record + 4 - ((FdeHeader*)record)->CiePointer;
         if (size != 0 && *(int*)p != 0)
         {
             info.pLSDA = p + *(int*)p;
