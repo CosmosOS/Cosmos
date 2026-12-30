@@ -26,7 +26,7 @@ public enum SchedulerThreadState : byte
     /// <summary>Terminated, awaiting cleanup.</summary>
     Dead,
 
-    /// <summary>Terminating, waiting for the reaper.</summary>
+    /// <summary>Terminating. Awaiting the final context switch.</summary>
     Exiting
 }
 

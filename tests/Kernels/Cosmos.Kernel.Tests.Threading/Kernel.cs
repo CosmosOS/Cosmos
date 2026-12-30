@@ -22,7 +22,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 93;
+    private const int ExpectedTestCount = 95;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -222,6 +222,8 @@ public class Kernel : Sys.Kernel
         TR.Run("MainThread_RecordToString_Works", TestRecordToStringOnMainThread);
         TR.Run("Thread_MaxStackSize_IsHonored", TestThreadMaxStackSizeHonored);
         TR.Run("Thread_MaxStackSize_TinyRequestIsFloored", TestThreadTinyStackSizeFloored);
+        TR.Run("Thread_Exit_IgnoresWaitTransitions", TestExitIgnoresWaitTransitions);
+        TR.Run("Thread_Kill_TimedWaiter_StaysDead", TestKilledTimedWaiterStaysDead);
         TR.Run("Thread_Kill_ProtectedReaper", TestKillProtectedReaper);
         TR.Run("Thread_Exit_ReclaimsStacks", TestThreadStackReclamation);
         TR.Run("Thread_Kill_Queued_StopsManagedSide", TestKillQueuedThreadStopsManagedSide);
@@ -1110,6 +1112,68 @@ public class Kernel : Sys.Kernel
         }
 
         return s_pingPongTurn == turn;
+    }
+
+    private static void TestExitIgnoresWaitTransitions()
+    {
+        SchedulerThreadState afterBlock = default;
+        SchedulerThreadState afterSleep = default;
+        SysThread worker = new(() =>
+        {
+            SchedulerThread current = CurrentSchedulerThread()!;
+            // Keep the final switch pending while exercising both wait transitions.
+            using var scope = SchedulerManager.MaskInterrupts();
+            SchedulerDiagnostics.RequestKill(current.Id);
+            SchedulerManager.BlockThread(current.CpuId, current);
+            afterBlock = current.State;
+            SchedulerManager.MarkSleeping(current.CpuId, current, KillJoinTimeoutMs);
+            afterSleep = current.State;
+        });
+
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs), "self-termination must release joiners");
+        Assert.True(afterBlock == SchedulerThreadState.Exiting, "blocking must preserve Exiting");
+        Assert.True(afterSleep == SchedulerThreadState.Exiting, "sleeping must preserve Exiting");
+    }
+
+    private static Cosmos.Kernel.Core.Scheduler.Mutex? s_lateWakeMutex;
+    private static ConditionVariable? s_lateWakeCondition;
+
+    private static void TimedWaiterWorker()
+    {
+        s_lateWakeMutex!.Acquire();
+        s_lateWakeCondition!.WaitTimeout(s_lateWakeMutex, KillJoinTimeoutMs);
+        s_lateWakeMutex.Release();
+    }
+
+    /// <summary>
+    /// A timed waiter whose deadline passed sits in the run queue while its
+    /// condition still lists it. Killed there, it must stay dead when the
+    /// condition is signalled: its stack is gone.
+    /// </summary>
+    private static void TestKilledTimedWaiterStaysDead()
+    {
+        s_lateWakeMutex = new Cosmos.Kernel.Core.Scheduler.Mutex();
+        s_lateWakeCondition = new ConditionVariable();
+        Assert.True(KernelThread.TryStart(TimedWaiterWorker, out SchedulerThread? waiter), "the waiter must start");
+        for (int i = 0; i < KillVictimPollRetries && waiter!.State != SchedulerThreadState.Sleeping; i++)
+        {
+            TimerManager.Wait(1);
+        }
+
+        Assert.True(waiter!.State == SchedulerThreadState.Sleeping, "the waiter must be sleeping before the deadline");
+        ThreadKillResult result;
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            // What the tick does at the deadline, before the waiter runs again.
+            SchedulerManager.ReadyThread(waiter!.CpuId, waiter);
+            result = SchedulerDiagnostics.RequestKill(waiter.Id);
+            s_lateWakeCondition.Signal();
+        }
+
+        Assert.Equal((int)ThreadKillResult.Killed, (int)result, "the timed-out waiter must be killed while queued");
+        Assert.Equal((int)SchedulerThreadState.Dead, (int)waiter.State,
+            "a killed thread must stay dead when what it waited on is signalled");
     }
 
     private static void TestKillProtectedReaper()

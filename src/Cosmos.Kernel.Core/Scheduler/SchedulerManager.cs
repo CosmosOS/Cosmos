@@ -624,7 +624,10 @@ public static class SchedulerManager
             // Ready thread is queued and a Running one is on its CPU, and
             // the run queue must never hold a thread twice (see
             // ScheduleFromInterrupt for what a second entry does).
-            if (thread.State == SchedulerThreadState.Ready || thread.State == SchedulerThreadState.Running)
+            // A late condition signal can reach a killed timed waiter after
+            // its stack has already been handed to the reaper.
+            if (thread.State is SchedulerThreadState.Ready or SchedulerThreadState.Running or
+                SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
             {
                 return;
             }
@@ -660,6 +663,12 @@ public static class SchedulerManager
 
         using (InternalCpu.DisableInterruptsScope())
         {
+            // Preserve the exit state until the final context switch.
+            if (thread.State is SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
+            {
+                return;
+            }
+
             PerCpuState state = s_cpuStates[cpuId];
 
             thread.State = SchedulerThreadState.Blocked;
@@ -925,6 +934,12 @@ public static class SchedulerManager
 
         using (InternalCpu.DisableInterruptsScope())
         {
+            // Preserve the exit state until the final context switch.
+            if (thread.State is SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
+            {
+                return;
+            }
+
             PerCpuState cpuState = s_cpuStates[cpuId];
 
             ulong timestamp = GetTimestamp();
