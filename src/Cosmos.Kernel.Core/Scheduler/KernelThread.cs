@@ -53,7 +53,7 @@ internal static unsafe partial class KernelThread
 #if ARCH_X64
     [LibraryImport("*", EntryPoint = "_native_x64_get_code_selector")]
     [SuppressGCTransition]
-    private static partial ulong GetCurrentCodeSelector();
+    internal static partial ulong GetCurrentCodeSelector();
 #endif
 
     /// <summary>

@@ -160,6 +160,7 @@ Cosmos.Kernel.System.Diagnostics.ThreadKillResult.MarkedForExit = 2 -> Cosmos.Ke
 Cosmos.Kernel.System.Diagnostics.ThreadKillResult.NotFound = 0 -> Cosmos.Kernel.System.Diagnostics.ThreadKillResult
 Cosmos.Kernel.System.Diagnostics.ThreadKillResult.RefusedBlocked = 4 -> Cosmos.Kernel.System.Diagnostics.ThreadKillResult
 Cosmos.Kernel.System.Diagnostics.ThreadKillResult.RefusedIdle = 3 -> Cosmos.Kernel.System.Diagnostics.ThreadKillResult
+Cosmos.Kernel.System.Diagnostics.ThreadKillResult.RefusedProtected = 5 -> Cosmos.Kernel.System.Diagnostics.ThreadKillResult
 Cosmos.Kernel.System.FileSystem.Ext2.Ext2FileSystemType
 Cosmos.Kernel.System.FileSystem.Ext2.Ext2FileSystemType.Ext2FileSystemType() -> void
 Cosmos.Kernel.System.FileSystem.Ext2.Ext2FileSystemType.Ext2FileSystemType(Cosmos.Kernel.HAL.Devices.Storage.IBlockDevice! device) -> void

@@ -107,5 +107,7 @@ internal class LibraryInitializer
         // Enable scheduler (timer will start invoking it)
         SchedulerManager.IsRunning = true;
         Serial.WriteString("[SCHED] Scheduler enabled\n");
+
+        SchedulerManager.InitializeReaperThread();
     }
 }

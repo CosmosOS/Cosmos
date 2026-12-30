@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.Core.Scheduler.Stride;
 using Cosmos.Kernel.System.Diagnostics;
@@ -21,7 +22,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 91;
+    private const int ExpectedTestCount = 93;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -221,6 +222,8 @@ public class Kernel : Sys.Kernel
         TR.Run("MainThread_RecordToString_Works", TestRecordToStringOnMainThread);
         TR.Run("Thread_MaxStackSize_IsHonored", TestThreadMaxStackSizeHonored);
         TR.Run("Thread_MaxStackSize_TinyRequestIsFloored", TestThreadTinyStackSizeFloored);
+        TR.Run("Thread_Kill_ProtectedReaper", TestKillProtectedReaper);
+        TR.Run("Thread_Exit_ReclaimsStacks", TestThreadStackReclamation);
         TR.Run("Thread_Kill_Queued_StopsManagedSide", TestKillQueuedThreadStopsManagedSide);
         TR.Run("ScheduleFromInterrupt_UnregisteredCpu_IsNoOp", TestScheduleFromInterruptIgnoresUnregisteredCpu);
         TR.Run("Mutex_IdleThreadContention_KeepsTicketAccounting", TestMutexIdleThreadContention);
@@ -1107,6 +1110,42 @@ public class Kernel : Sys.Kernel
         }
 
         return s_pingPongTurn == turn;
+    }
+
+    private static void TestKillProtectedReaper()
+    {
+        SchedulerThread reaper = SchedulerManager.ReaperThread!;
+        Assert.Equal((int)ThreadKillResult.RefusedProtected, (int)SchedulerDiagnostics.RequestKill(reaper.Id),
+            "the reaper must survive a diagnostic kill request");
+    }
+
+    private static unsafe void TestThreadStackReclamation()
+    {
+        nuint stackBase = 0;
+        PageType initialType = PageType.Empty;
+        SysThread worker = new(() =>
+        {
+            // Capture the address before the scheduler clears StackBase on exit.
+            stackBase = CurrentSchedulerThread()!.StackBase;
+            initialType = PageAllocator.GetPageType((void*)stackBase);
+        });
+
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs), "worker must exit");
+        Assert.True(initialType != PageType.Empty, "worker stack page must be allocated");
+
+        // Join can finish before the reaper runs. Inspect only allocator metadata.
+        const int pollMs = 1;
+        for (int elapsed = 0; elapsed < ExitGraceWaitMs; elapsed += pollMs)
+        {
+            if (PageAllocator.GetPageType((void*)stackBase) == PageType.Empty)
+            {
+                return;
+            }
+            TimerManager.Wait(pollMs);
+        }
+
+        Assert.True(PageAllocator.GetPageType((void*)stackBase) == PageType.Empty, "the reaper must free the worker's stack page");
     }
 
     /// <summary>

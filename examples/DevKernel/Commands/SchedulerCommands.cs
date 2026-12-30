@@ -253,6 +253,9 @@ internal static class SchedulerCommands
             case ThreadKillResult.RefusedBlocked:
                 Terminal.Error("Thread " + threadId + " is neither running nor queued; it may be blocked, sleeping, never started, or already marked for exit");
                 break;
+            case ThreadKillResult.RefusedProtected:
+                Terminal.Error("Cannot safely terminate this thread");
+                break;
             case ThreadKillResult.RefusedIdle:
                 Terminal.Error("Cannot kill idle thread " + threadId);
                 break;

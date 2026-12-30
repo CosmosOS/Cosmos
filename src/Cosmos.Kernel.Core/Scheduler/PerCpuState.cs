@@ -40,6 +40,9 @@ public sealed class PerCpuState : SchedulerExtensible
     /// </summary>
     public SchedulerThread? IdleThread { get; internal set; }
 
+    // Hold the outgoing stack until this CPU has completed the native switch.
+    internal SchedulerThread? PendingTermination { get; set; }
+
     // Set by ReadyThread when it wakes a thread (typically an ISR-side
     // InterruptEvent.Signal); consumed by ReschedulePendingFromIrq on
     // hardware-IRQ exit so the woken thread runs immediately instead of

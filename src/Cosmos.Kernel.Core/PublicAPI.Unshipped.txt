@@ -55,6 +55,7 @@
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Blocked = 3 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Created = 0 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Dead = 5 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
+[COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Exiting = 6 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Ready = 1 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Running = 2 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
 [COSMOS0001]Cosmos.Kernel.Core.Scheduler.SchedulerThreadState.Sleeping = 4 -> Cosmos.Kernel.Core.Scheduler.SchedulerThreadState
