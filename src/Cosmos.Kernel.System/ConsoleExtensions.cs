@@ -38,10 +38,11 @@ public static class ConsoleExtensions
         /// <see cref="Console.BackgroundColor"/> then reads the nearest of
         /// the sixteen console colors.
         /// </summary>
-        /// <param name="color">The color to set to.</param>
+        /// <param name="color">The color to set to. Its alpha doesn't count: it gets forced to 255.</param>
         /// <exception cref="InvalidOperationException">There is no console yet.</exception>
         public static void SetBackgroundColor(Color color)
         {
+            color = Color.FromArgb(byte.MaxValue, color.R, color.G, color.B);
             SessionManager.RequireCurrent().ExactBackgroundColor = color;
         }
 

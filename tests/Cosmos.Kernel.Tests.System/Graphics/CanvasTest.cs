@@ -83,5 +83,43 @@ public class CanvasTest
             Assert.That(canvas.GetRawPointColor(10, 10), Is.EqualTo(red));
             Assert.That(canvas.GetRawPointColor(63, 47), Is.EqualTo(red));
         }
+
+        // Whether alpha blending is actually performed on DrawFilledRectangle
+        [Test]
+        public void BlendsColorsWithExistingPixels()
+        {
+            Canvas canvas = new(64, 48);
+
+            Color translucent = Color.FromArgb(128, Color.Red);
+
+            canvas.DrawFilledRectangle(Color.Red, 5, 5, 5, 5);
+            canvas.DrawFilledRectangle(translucent, 10, 5, 5, 5);
+            canvas.DrawFilledRectangle(Color.Empty, 15, 5, 5, 5);
+
+            int red = Color.Red.ToArgb();
+            int translucentArgb = translucent.ToArgb();
+            int emptyArgb = Color.Empty.ToArgb();
+
+            Assert.That(canvas.GetRawPointColor(5, 5), Is.EqualTo(red));
+            Assert.That(canvas.GetRawPointColor(10, 5), Is.EqualTo(translucentArgb));
+            Assert.That(canvas.GetRawPointColor(15, 5), Is.EqualTo(emptyArgb));
+        }
+
+        // A new canvas is transparent, and there a raw fill and a blend leave
+        // the same pixel. Over an opaque background they differ.
+        [Test]
+        public void BlendsOverAnOpaqueCanvasAsDrawPointDoes()
+        {
+            Color translucent = Color.FromArgb(128, Color.Red);
+            Canvas canvas = new(64, 48);
+            canvas.Clear(Color.Blue);
+            canvas.DrawPoint(translucent, 0, 0);
+
+            canvas.DrawFilledRectangle(translucent, 10, 5, 5, 5);
+            canvas.DrawFilledRectangle(Color.Transparent, 20, 5, 5, 5);
+
+            Assert.That(canvas.GetRawPointColor(10, 5), Is.EqualTo(canvas.GetRawPointColor(0, 0)));
+            Assert.That(canvas.GetRawPointColor(20, 5), Is.EqualTo(Color.Blue.ToArgb()));
+        }
     }
 }

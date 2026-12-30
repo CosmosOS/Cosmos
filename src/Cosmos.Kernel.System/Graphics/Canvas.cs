@@ -1028,7 +1028,10 @@ public class Canvas
     }
 
     /// <summary>
-    /// Draws a filled rectangle, as a raw fill of every clipped row: no blending.
+    /// Draws a filled rectangle: an opaque color replaces the pixels it covers,
+    /// a translucent one is blended over them as
+    /// <see cref="DrawPoint(Color, int, int)"/> does, and one whose alpha is 0
+    /// draws nothing.
     /// </summary>
     /// <param name="color">The color to draw the rectangle with.</param>
     /// <param name="xStart">The X coordinate of the top-left corner.</param>
@@ -1047,15 +1050,26 @@ public class Canvas
             height = width;
         }
 
-        if (!ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
+        if (color.A == 0 || !ClipRectangle(xStart, yStart, width, height, out int left, out int top, out int columns, out int rows))
         {
             return;
         }
 
         int argb = color.ToArgb();
+        int alpha = color.A;
         for (int row = 0; row < rows; row++)
         {
-            Array.Fill(_buffer, argb, (top + row) * Width + left, columns);
+            Span<int> target = _buffer.AsSpan(((top + row) * Width) + left, columns);
+            if (alpha == byte.MaxValue)
+            {
+                target.Fill(argb);
+                continue;
+            }
+
+            for (int column = 0; column < target.Length; column++)
+            {
+                target[column] = AlphaBlend(argb, target[column], alpha);
+            }
         }
     }
 
