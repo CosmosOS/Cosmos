@@ -24,7 +24,23 @@ public static class TcpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis, string hostname, int port)
     {
-        Connect(aThis, hostname, port);
+        ConnectOrClose(aThis, hostname, port);
+    }
+
+    // The constructor's connect. When it fails nobody gets the client, so its
+    // socket is closed here, as .NET's constructor closes it. Not in the
+    // constructor's plug: the patcher copies no try block into a constructor.
+    private static void ConnectOrClose(TcpClient client, string hostname, int port)
+    {
+        try
+        {
+            Connect(client, hostname, port);
+        }
+        catch
+        {
+            Dispose(client, true);
+            throw;
+        }
     }
 
     [PlugMember(".ctor")]
@@ -89,32 +105,57 @@ public static class TcpClientPlug
     [PlugMember]
     public static void Connect(TcpClient aThis, string hostname, int port)
     {
-        IPAddress address = IPAddress.Parse(hostname);
-        int id = GetId(aThis);
-
-        // Create socket if not exists
-        if (!s_clientSockets.TryGetValue(id, out var socket))
+        // The socket comes before the lookup, which can take seconds: when
+        // another thread closes the client meanwhile, the connect throws
+        // instead of opening a new socket.
+        Socket socket = GetOrCreateSocket(aThis);
+        if (IPAddress.TryParse(hostname, out IPAddress? address))
         {
-            socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            s_clientSockets[id] = socket;
+            socket.Connect(address, port);
+        }
+        else
+        {
+            ConnectToAny(socket, Dns.GetHostAddresses(hostname), port);
+        }
+    }
+
+    // Tries the addresses of a name in turn until one connects, as .NET's
+    // Socket.Connect does, and throws the last one's error when none does.
+    private static void ConnectToAny(Socket socket, IPAddress[] addresses, int port)
+    {
+        SocketException? error = null;
+        foreach (IPAddress address in addresses)
+        {
+            try
+            {
+                socket.Connect(address, port);
+                return;
+            }
+            catch (SocketException ex)
+            {
+                error = ex;
+            }
         }
 
-        socket.Connect(address, port);
+        throw error ?? new SocketException((int)SocketError.HostNotFound);
     }
 
     [PlugMember]
     public static void Connect(TcpClient aThis, IPAddress address, int port)
     {
-        int id = GetId(aThis);
+        GetOrCreateSocket(aThis).Connect(address, port);
+    }
 
-        // Create socket if not exists
-        if (!s_clientSockets.TryGetValue(id, out var socket))
+    private static Socket GetOrCreateSocket(TcpClient client)
+    {
+        int id = GetId(client);
+        if (!s_clientSockets.TryGetValue(id, out Socket? socket))
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             s_clientSockets[id] = socket;
         }
 
-        socket.Connect(address, port);
+        return socket;
     }
 
     [PlugMember]

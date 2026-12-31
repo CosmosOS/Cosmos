@@ -403,6 +403,13 @@ public class Kernel : Sys.Kernel
     private const string MustNotListen = "InvalidOperationException: You may not perform this operation after calling the Listen method.";
     private static string? s_connectCallOutcome;
 
+    // The cells on a host name given to a client: the port they connect and
+    // send to, and the addresses of the name's two hosts, s_scriptedPeer and
+    // s_keptArrayDecoy, as text.
+    private const ushort NamedHostPort = 4180;
+    private const string FirstHost = "192.168.77.9";
+    private const string SecondHost = "192.168.77.10";
+
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
     // -1 for an exception, and the error of a SocketException it threw;
@@ -504,7 +511,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 125);
+        TR.Start("Network Tests", expectedTests: 130);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -690,6 +697,14 @@ public class Kernel : Sys.Kernel
         TR.Run("Socket_ConnectOnListener", TestSocketConnectOnListener);
         TR.Run("Socket_ConnectRetries", TestSocketConnectRetries);
         TR.Run("Socket_NewAtDroppedAddress", TestSocketNewAtDroppedAddress);
+
+        // A host name given to a client: resolved, its addresses tried in
+        // turn, and the errors of a name that leads nowhere
+        TR.Run("TcpClient_ConnectsToName", TestTcpClientConnectsToName);
+        TR.Run("TcpClient_NameRefused", TestTcpClientNameRefused);
+        TR.Run("TcpClient_ClosedDuringLookup", TestTcpClientClosedDuringLookup);
+        TR.Run("UdpClient_SendsToName", TestUdpClientSendsToName);
+        TR.Run("Clients_UnknownNameThrows", TestClientsUnknownNameThrows);
 
         // .NET's addresses and end points: compared, hashed and formatted by
         // their value, of both IP versions, and what a socket does with an
@@ -8108,6 +8123,192 @@ public class Kernel : Sys.Kernel
         {
             CloseScriptedPeer(scripted, second);
         }
+    }
+
+    // ==================== Host names in the clients ====================
+
+    /// <summary>
+    /// Runs <paramref name="cell"/> with the second adapter as the primary
+    /// one and a name server on its network, whose names all lead to
+    /// <see cref="FirstHost"/> then <see cref="SecondHost"/>. The plug keeps
+    /// what it resolved for a minute, so each cell has names of its own.
+    /// </summary>
+    private static void RunWithNamedHosts(Action<NamedHosts> cell)
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Address[] nameservers = [.. DnsConfig.Nameservers];
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            SetNameservers(s_secondGateway);
+            CacheHost(s_secondGateway, new MacAddress(s_secondGatewayMac));
+            CacheHost(s_scriptedPeer, new MacAddress(s_scriptedPeerMac));
+            CacheHost(s_keptArrayDecoy, new MacAddress(s_keptArrayDecoyMac));
+
+            NamedHosts hosts = new() { Addresses = [s_scriptedPeer, s_keptArrayDecoy] };
+            primary.Taken = hosts.Answer;
+            cell(hosts);
+        }
+        finally
+        {
+            primary.Taken = null;
+            SetNameservers(nameservers);
+            ForgetHosts(s_secondGateway, s_scriptedPeer, s_keptArrayDecoy);
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    private static void SetNameservers(params ReadOnlySpan<Address> nameservers)
+    {
+        while (DnsConfig.Nameservers.Count > 0)
+        {
+            DnsConfig.Remove(DnsConfig.Nameservers[0]);
+        }
+
+        foreach (Address nameserver in nameservers)
+        {
+            DnsConfig.Add(nameserver);
+        }
+    }
+
+    /// <summary>The end point the client <paramref name="connect"/> returns is connected to, or how the call ended.</summary>
+    private static string ConnectedTo(Func<DotNetTcpClient> connect)
+    {
+        DotNetTcpClient? client = null;
+        string outcome = OutcomeOf(() => client = connect());
+        if (client is null)
+        {
+            return outcome;
+        }
+
+        string remote = client.Connected ? client.Client.RemoteEndPoint!.ToString()! : "a client that is not connected";
+        client.Close();
+        return remote;
+    }
+
+    private static DotNetTcpClient ConnectTcpClient(string host)
+    {
+        DotNetTcpClient client = new();
+        client.Connect(host, NamedHostPort);
+        return client;
+    }
+
+    private static void TestTcpClientConnectsToName()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            string second = SecondHost + ":" + NamedHostPort;
+            string asText = ConnectedTo(() => ConnectTcpClient(SecondHost));
+            Assert.True(asText == second, "Connect should take an address as text and connect to " + second + ", got " + asText);
+
+            hosts.Connects.Clear();
+            hosts.Refusing = [s_scriptedPeer];
+            string connected = ConnectedTo(() => ConnectTcpClient("two.cosmos.test"));
+            string constructed = ConnectedTo(() => new DotNetTcpClient("two.cosmos.test", NamedHostPort));
+            Assert.True(connected == second && constructed == second,
+                "A name whose first address refuses should connect to " + second + ", got " + connected + " from Connect and " + constructed + " from the constructor");
+
+            const string inTurn = FirstHost + ", " + SecondHost;
+            string tried = string.Join(", ", hosts.Connects);
+            Assert.True(tried == inTurn + ", " + inTurn, "Each connect should try " + inTurn + ", got " + tried);
+        });
+    }
+
+    private static void TestTcpClientNameRefused()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            hosts.Refusing = hosts.Addresses;
+            string refused = ConnectedTo(() => ConnectTcpClient("refused.cosmos.test"));
+            Assert.True(refused == SocketErrorOutcome(SocketError.ConnectionRefused) && hosts.Connects.Count == 2,
+                "A name whose two addresses refuse should throw " + SocketErrorOutcome(SocketError.ConnectionRefused) + " after both, got " + refused + " after " + hosts.Connects.Count);
+        });
+    }
+
+    // The lookup takes as long as the name server does, and another thread
+    // may close the client meanwhile: here the name server does, as it gets
+    // the query.
+    private static void TestTcpClientClosedDuringLookup()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            DotNetTcpClient client = new();
+            hosts.Asked = client.Close;
+            string outcome = OutcomeOf(() => client.Connect("closing.cosmos.test", NamedHostPort));
+            Assert.True(outcome == SocketDisposed && hosts.Connects.Count == 0,
+                "A client closed during the lookup should throw " + SocketDisposed + " and send no SYN, got " + outcome + " and " + hosts.Connects.Count + " SYN");
+        });
+    }
+
+    private static void TestUdpClientSendsToName()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            byte[] data = [1, 2, 3];
+            string outcome = OutcomeOf(() =>
+            {
+                using DotNetUdpClient connected = new(0);
+                connected.Connect("first.cosmos.test", NamedHostPort);
+                connected.Send(data, data.Length);
+
+                using DotNetUdpClient constructed = new("first.cosmos.test", NamedHostPort);
+                constructed.Send(data, data.Length);
+
+                using DotNetUdpClient sender = new(0);
+                sender.Send(data, data.Length, "first.cosmos.test", NamedHostPort);
+                sender.Send(data, data.Length, SecondHost, NamedHostPort);
+            });
+
+            string first = FirstHost + ":" + NamedHostPort + " 010203";
+            string expected = first + ", " + first + ", " + first + ", " + SecondHost + ":" + NamedHostPort + " 010203";
+            string sent = string.Join(", ", hosts.Datagrams);
+            Assert.True(outcome == "no exception" && sent == expected, "The datagrams should be " + expected + ", got " + outcome + " and " + sent);
+        });
+    }
+
+    // Runs a constructor of a client on an object that has run one: what it
+    // leaves when it throws can then be read.
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = ".ctor")]
+    private static extern void ConstructAgain(DotNetTcpClient client, string hostname, int port);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = ".ctor")]
+    private static extern void ConstructAgain(DotNetUdpClient client, string hostname, int port);
+
+    private static void TestClientsUnknownNameThrows()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            hosts.Addresses = [];
+            const string name = "unknown.cosmos.test";
+            byte[] data = [1, 2, 3];
+            using DotNetTcpClient tcpClient = new();
+            using DotNetUdpClient udpClient = new(0);
+            using DotNetTcpClient tcpConstructed = new();
+            using DotNetUdpClient udpConstructed = new(0);
+            udpConstructed.Close();
+
+            string[] outcomes =
+            [
+                OutcomeOf(() => tcpClient.Connect(name, NamedHostPort)),
+                OutcomeOf(() => ConstructAgain(tcpConstructed, name, NamedHostPort)),
+                OutcomeOf(() => udpClient.Connect(name, NamedHostPort)),
+                OutcomeOf(() => ConstructAgain(udpConstructed, name, NamedHostPort)),
+                OutcomeOf(() => udpClient.Send(data, data.Length, name, NamedHostPort)),
+            ];
+            string notFound = SocketErrorOutcome(SocketError.HostNotFound);
+            Assert.True(Array.TrueForAll(outcomes, outcome => outcome == notFound),
+                "A name that does not exist should throw " + notFound + " from each of the five calls, got " + string.Join(", ", outcomes));
+
+            // Nobody gets a client whose constructor throws, to close it.
+            Assert.True(tcpConstructed.Client is null && udpConstructed.Client is null,
+                "A constructor that throws should close its socket, TcpClient's is " + (tcpConstructed.Client is null ? "closed" : "open")
+                + " and UdpClient's " + (udpConstructed.Client is null ? "closed" : "open"));
+        });
     }
 
     // ==================== Socket plug tables ====================

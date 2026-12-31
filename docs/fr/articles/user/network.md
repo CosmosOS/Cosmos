@@ -1,5 +1,5 @@
 ---
-source_hash: 4de97bd611cdeac3acc2a6300d211aaf9d884a09
+source_hash: 466e8c165495fd6443f55118643d692ab8944a21
 ---
 <a id="network"></a>
 
@@ -230,6 +230,8 @@ udpClient.Close();
 <!-- screenshot: la console affiche l'écho UDP renvoyé par l'hôte -->
 ![UDP](images/network-udp.png)
 
+Le constructeur, `Connect` et `Send` acceptent aussi un nom d'hôte, comme dans `udpClient.Send(message, message.Length, "example.com", 4242)`. Les datagrammes partent vers la première adresse du nom.
+
 <a id="tcp-client"></a>
 
 ## Client TCP
@@ -266,6 +268,8 @@ Les octets envoyés par le serveur attendent dans le tampon de réception de la 
 `Write` rend la main dès que les octets sont dans le tampon d'envoi de la connexion, et non quand le serveur les a reçus. Ce tampon contient 32 Kio : la connexion y puise aussi vite que le serveur dit pouvoir accepter les octets, et renvoie tout ce que le réseau perd. Quand le tampon est plein, `Write` attend que le serveur fasse de la place. Un serveur qui cesse de lire le garde plein aussi longtemps qu'il le veut sans que la connexion échoue : définissez donc `WriteTimeout` (le `SendTimeout` du socket) pour borner l'appel entier, au-delà duquel `Write` lève une `IOException`. Les octets déjà mis en file partent quand même. `Close` garde lui aussi ce que le tampon contient encore : les octets partent avant la fin de la connexion, et `Close` attend jusqu'à 5 secondes que le serveur en accuse réception, puis laisse le reste à la pile.
 
 `Connect` lève une `SocketException` quand le serveur refuse la connexion (`SocketError.ConnectionRefused`) ou ne répond pas dans les 5 secondes (`SocketError.TimedOut`). Un serveur qui envoie sa réponse et ferme aussitôt, comme le fait un serveur HTTP qui répond à `Connection: close`, se lit de la même façon : `Read` renvoie ce qu'il a envoyé, puis 0. Fermez ensuite le client, car la connexion ne prend fin que lorsque votre côté ferme aussi.
+
+`Connect` et le constructeur acceptent aussi un nom d'hôte, comme dans `new TcpClient("example.com", 80)`. Le nom est résolu comme avec `Dns.GetHostAddresses` ([DNS](#dns) ci-dessous) : le noyau a donc besoin d'un serveur de noms. Un nom peut avoir plusieurs adresses : elles sont essayées l'une après l'autre jusqu'à ce qu'une connexion aboutisse et, si aucune n'aboutit, vous recevez l'exception de la dernière. Un nom qui n'existe pas lève lui aussi une `SocketException` (`SocketError.HostNotFound`).
 
 Une fois connectée, la connexion échoue quand le serveur la réinitialise, ou cesse d'accuser réception des octets que vous avez écrits pendant une centaine de secondes sur un réseau local (davantage sur un lien lent). Dès lors `Write` lève une `IOException`, et `Read` renvoie ce qui était déjà arrivé, puis en lève une aussi. Une connexion qui n'a rien à envoyer ne remarque pas qu'un serveur a disparu : définissez `ReadTimeout` pour borner un `Read` qui l'attend. Une boucle sur `DataAvailable` comme celle ci-dessus ne se termine jamais sur une connexion qui a échoué, puisque plus rien n'arrive : appelez `Read` pour apprendre l'échec.
 
@@ -624,6 +628,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | Envoyer un ping à une adresse IPv6 | `Icmpv6Client.Connect(dest)`, `SendEcho()`, `Receive(ref source, timeout)` |
 | Envoyer et recevoir des datagrammes UDP | `System.Net.Sockets.UdpClient` |
 | Se connecter à un serveur TCP | `TcpClient.Connect(address, port)`, `TcpClient.GetStream()` |
+| Se connecter à un serveur TCP par son nom | `TcpClient.Connect(hostname, port)` |
 | Accepter des connexions TCP | `TcpListener.Start()`, `Pending()`, `AcceptTcpClient()` |
 | Récupérer une page en HTTP ou HTTPS | `HttpClient.Get(requestUri)`, `HttpClient.GetString(requestUri)` |
 | Servir des requêtes HTTP | `new HttpListener("http", port)`, `Start()`, `GetContext()` |

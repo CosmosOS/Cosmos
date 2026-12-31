@@ -213,6 +213,8 @@ udpClient.Close();
 <!-- screenshot: console showing the UDP echo received back from the host -->
 ![UDP](images/network-udp.png)
 
+The constructor, `Connect` and `Send` also take a host name, as in `udpClient.Send(message, message.Length, "example.com", 4242)`. The datagrams go to the first address the name resolves to.
+
 ## TCP client
 
 TCP also goes through the standard .NET classes: `TcpClient`, `TcpListener` and `NetworkStream`.
@@ -247,6 +249,8 @@ The bytes the server sends wait in the connection's receive buffer until `Read` 
 `Write` returns once the bytes are in the connection's send buffer, not once the server has them. The buffer holds 32 KiB: the connection sends from it as fast as the server says it can take the bytes, and sends again whatever the network loses. When the buffer is full, `Write` waits for the server to make room. A server that stops reading keeps it full for as long as it wants without the connection failing, so set `WriteTimeout` (the socket's `SendTimeout`) to bound the whole call, past which `Write` throws an `IOException`. The bytes it already queued still go out. `Close` keeps what the buffer still holds as well: the bytes go out before the end of the connection, and `Close` waits up to 5 seconds for the server to acknowledge them, then leaves the rest to the stack.
 
 `Connect` throws a `SocketException` when the server refuses the connection (`SocketError.ConnectionRefused`) or does not answer within 5 seconds (`SocketError.TimedOut`). A server that sends its answer and closes at once, as an HTTP server answering `Connection: close` does, is read the same way: `Read` returns what it sent, then 0. Close the client after that, since the connection ends only when your side closes too.
+
+`Connect` and the constructor also take a host name, as in `new TcpClient("example.com", 80)`. The name is looked up as `Dns.GetHostAddresses` does ([DNS](#dns) below), so the kernel needs a nameserver. A name can have several addresses: they are tried in turn until one connects, and when none does you get the exception of the last one. A name that does not exist throws a `SocketException` as well (`SocketError.HostNotFound`).
 
 Once connected, the connection fails when the server resets it, or stops acknowledging the bytes you wrote for about 100 seconds on a local network (longer over a slow link). From then on `Write` throws an `IOException`, and `Read` returns what had already arrived, then throws one too. A connection with nothing to send does not notice a server that went away, so set `ReadTimeout` to bound a `Read` that waits on one. A `DataAvailable` loop like the one above never ends on a failed connection, since nothing more arrives: call `Read` to hear of the failure.
 
@@ -595,6 +599,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | Ping an IPv6 address | `Icmpv6Client.Connect(dest)`, `SendEcho()`, `Receive(ref source, timeout)` |
 | Send and receive UDP datagrams | `System.Net.Sockets.UdpClient` |
 | Connect to a TCP server | `TcpClient.Connect(address, port)`, `TcpClient.GetStream()` |
+| Connect to a TCP server by name | `TcpClient.Connect(hostname, port)` |
 | Accept TCP connections | `TcpListener.Start()`, `Pending()`, `AcceptTcpClient()` |
 | Fetch a page over HTTP or HTTPS | `HttpClient.Get(requestUri)`, `HttpClient.GetString(requestUri)` |
 | Serve HTTP requests | `new HttpListener("http", port)`, `Start()`, `GetContext()` |

@@ -1,5 +1,5 @@
 ---
-source_hash: 4de97bd611cdeac3acc2a6300d211aaf9d884a09
+source_hash: 466e8c165495fd6443f55118643d692ab8944a21
 ---
 <a id="network"></a>
 
@@ -230,6 +230,8 @@ udpClient.Close();
 <!-- screenshot: 控制台显示从主机回传的 UDP 回显 -->
 ![UDP](images/network-udp.png)
 
+构造函数、`Connect` 和 `Send` 也接受主机名，例如 `udpClient.Send(message, message.Length, "example.com", 4242)`。数据报会发往该名称解析出的第一个地址。
+
 <a id="tcp-client"></a>
 
 ## TCP 客户端
@@ -266,6 +268,8 @@ tcpClient.Close();
 `Write` 在字节进入连接的发送缓冲区后就返回，而不是等服务器收到之后。该缓冲区容量为 32 KiB：服务器表示能接收多快，连接就以多快的速度从中发送，并重传网络丢失的任何数据。缓冲区满时，`Write` 会等待服务器腾出空间。停止读取的服务器可以让缓冲区一直保持满的状态，而连接不会因此失败，所以请设置 `WriteTimeout`（即套接字的 `SendTimeout`）来限定整个调用的时长，超时后 `Write` 会抛出 `IOException`。已经排入队列的字节仍会发出。`Close` 同样会保留缓冲区中尚未发出的内容：这些字节会在连接结束前发出，`Close` 最多等待 5 秒让服务器确认收到，之后把剩下的交给协议栈处理。
 
 服务器拒绝连接（`SocketError.ConnectionRefused`）或 5 秒内没有应答（`SocketError.TimedOut`）时，`Connect` 会抛出 `SocketException`。服务器发送应答后立即关闭（例如 HTTP 服务器响应 `Connection: close` 时）的情况，读取方式相同：`Read` 先返回服务器发送的内容，然后返回 0。之后请关闭客户端，因为只有你这一端也关闭后，连接才会结束。
+
+`Connect` 和构造函数也接受主机名，例如 `new TcpClient("example.com", 80)`。名称的解析方式与 `Dns.GetHostAddresses` 相同（见下文的 [DNS](#dns)），因此内核需要一个域名服务器。一个名称可以有多个地址：内核会依次尝试，直到有一个连接成功；如果全部失败，你会收到最后一个地址的异常。名称不存在时，同样会抛出 `SocketException`（`SocketError.HostNotFound`）。
 
 连接建立后，如果服务器重置连接，或者在局域网上约 100 秒内不再确认你写入的字节（链路较慢时更久），连接就会失败。此后 `Write` 会抛出 `IOException`，而 `Read` 会先返回已经到达的数据，然后同样抛出异常。没有数据要发送的连接察觉不到服务器已经消失，因此请设置 `ReadTimeout` 来限定等待它的 `Read`。像上面那样的 `DataAvailable` 循环在失败的连接上永远不会结束，因为不会再有数据到达：请调用 `Read` 来得知失败。
 
@@ -624,6 +628,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | Ping 一个 IPv6 地址 | `Icmpv6Client.Connect(dest)`、`SendEcho()`、`Receive(ref source, timeout)` |
 | 发送和接收 UDP 数据报 | `System.Net.Sockets.UdpClient` |
 | 连接到 TCP 服务器 | `TcpClient.Connect(address, port)`、`TcpClient.GetStream()` |
+| 按名称连接到 TCP 服务器 | `TcpClient.Connect(hostname, port)` |
 | 接受 TCP 连接 | `TcpListener.Start()`、`Pending()`、`AcceptTcpClient()` |
 | 通过 HTTP 或 HTTPS 获取网页 | `HttpClient.Get(requestUri)`、`HttpClient.GetString(requestUri)` |
 | 处理 HTTP 请求 | `new HttpListener("http", port)`、`Start()`、`GetContext()` |
