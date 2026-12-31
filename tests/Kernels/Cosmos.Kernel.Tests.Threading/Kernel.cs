@@ -22,7 +22,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 95;
+    private const int ExpectedTestCount = 96;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -222,6 +222,7 @@ public class Kernel : Sys.Kernel
         TR.Run("MainThread_RecordToString_Works", TestRecordToStringOnMainThread);
         TR.Run("Thread_MaxStackSize_IsHonored", TestThreadMaxStackSizeHonored);
         TR.Run("Thread_MaxStackSize_TinyRequestIsFloored", TestThreadTinyStackSizeFloored);
+        TR.Run("Thread_SelfKill_CollectReturnsBuffer", TestSelfKilledThreadCollects);
         TR.Run("Thread_Exit_IgnoresWaitTransitions", TestExitIgnoresWaitTransitions);
         TR.Run("Thread_Kill_TimedWaiter_StaysDead", TestKilledTimedWaiterStaysDead);
         TR.Run("Thread_Kill_ProtectedReaper", TestKillProtectedReaper);
@@ -1112,6 +1113,27 @@ public class Kernel : Sys.Kernel
         }
 
         return s_pingPongTurn == turn;
+    }
+
+    private static byte[]? s_selfKillArray;
+
+    private static unsafe void TestSelfKilledThreadCollects()
+    {
+        bool returned = false;
+        SysThread worker = new(() =>
+        {
+            SchedulerThread current = CurrentSchedulerThread()!;
+            // Keep the final switch pending while the thread collects.
+            using var scope = SchedulerManager.MaskInterrupts();
+            SchedulerDiagnostics.RequestKill(current.Id);
+            s_selfKillArray = new byte[64];
+            MemoryDiagnostics.Collect();
+            returned = current._allocContext.AllocPtr == null;
+        });
+
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs));
+        Assert.True(returned, "a collection must take back the allocation buffer of the thread it runs on");
     }
 
     private static void TestExitIgnoresWaitTransitions()
