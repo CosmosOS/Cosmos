@@ -1118,23 +1118,43 @@ public class Kernel : Sys.Kernel
 
     private static byte[]? s_selfKillArray;
 
+    /// <summary>
+    /// Runs a thread that kills itself, then <paramref name="afterKill"/>
+    /// before its final switch, which the mask keeps pending. A kernel thread:
+    /// the exit callback of a managed one takes a CoreLib lock, and when
+    /// another thread holds it the callback parks, which panics under the mask.
+    /// </summary>
+    /// <returns>True once the thread has left the CPU for good.</returns>
+    private static bool RunMaskedSelfKill(Action<SchedulerThread> afterKill)
+    {
+        bool started = KernelThread.TryStart(() =>
+        {
+            SchedulerThread current = CurrentSchedulerThread()!;
+            using var scope = SchedulerManager.MaskInterrupts();
+            SchedulerDiagnostics.RequestKill(current.Id);
+            afterKill(current);
+        }, out SchedulerThread? thread);
+
+        for (int i = 0; i < KillJoinTimeoutMs && started && thread!.State != SchedulerThreadState.Dead; i++)
+        {
+            TimerManager.Wait(1);
+        }
+
+        return started && thread!.State == SchedulerThreadState.Dead;
+    }
+
     private static unsafe void TestSelfKilledThreadCollects()
     {
         bool returned = false;
-        SysThread worker = new(() =>
+        bool ended = RunMaskedSelfKill(current =>
         {
-            SchedulerThread current = CurrentSchedulerThread()!;
-            // Keep the final switch pending while the thread collects.
-            using var scope = SchedulerManager.MaskInterrupts();
-            SchedulerDiagnostics.RequestKill(current.Id);
             s_selfKillArray = new byte[64];
             MemoryDiagnostics.Collect();
             returned = current._allocContext.AllocPtr == null;
         });
 
-        worker.Start();
-        Assert.True(worker.Join(KillJoinTimeoutMs));
         Assert.True(returned, "a collection must take back the allocation buffer of the thread it runs on");
+        Assert.True(ended, "a thread that kills itself must leave the CPU");
     }
 
     private const int EndedThreadAttempts = 20;
@@ -1205,22 +1225,22 @@ public class Kernel : Sys.Kernel
     {
         SchedulerThreadState afterBlock = default;
         SchedulerThreadState afterSleep = default;
-        SysThread worker = new(() =>
+        bool ended = RunMaskedSelfKill(current =>
         {
-            SchedulerThread current = CurrentSchedulerThread()!;
-            // Keep the final switch pending while exercising both wait transitions.
-            using var scope = SchedulerManager.MaskInterrupts();
-            SchedulerDiagnostics.RequestKill(current.Id);
             SchedulerManager.BlockThread(current.CpuId, current);
             afterBlock = current.State;
             SchedulerManager.MarkSleeping(current.CpuId, current, KillJoinTimeoutMs);
             afterSleep = current.State;
         });
 
-        worker.Start();
-        Assert.True(worker.Join(KillJoinTimeoutMs), "self-termination must release joiners");
         Assert.True(afterBlock == SchedulerThreadState.Exiting, "blocking must preserve Exiting");
         Assert.True(afterSleep == SchedulerThreadState.Exiting, "sleeping must preserve Exiting");
+        Assert.True(ended, "a thread that kills itself must leave the CPU");
+
+        // Not masked: the exit callback of a managed thread may have to wait.
+        SysThread worker = new(() => SchedulerDiagnostics.RequestKill(CurrentSchedulerThread()!.Id));
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs), "self-termination must release joiners");
     }
 
     private static Cosmos.Kernel.Core.Scheduler.Mutex? s_lateWakeMutex;
