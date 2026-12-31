@@ -356,8 +356,6 @@ internal static unsafe partial class GarbageCollector
             segment->Bump = newBump;
             segment->UsedSize += size;
             segment->MarkObject((nint)result);
-            s_currentSegment = segment;
-            s_lastSegment = segment;
             return result;
         }
 
@@ -366,9 +364,15 @@ internal static unsafe partial class GarbageCollector
 
     /// <summary>
     /// Slow allocation path without incrementing <see cref="s_totalAllocatedBytes"/>.
-    /// Walks the segments from <see cref="s_lastSegment"/>, as <see cref="AllocateObjectSlow"/>
-    /// does, and allocates a new one if needed. Used by TLAB refill.
+    /// Walks the segments forward, as <see cref="AllocateObjectSlow"/> does, and allocates a new
+    /// one if needed. Used by TLAB refill.
     /// </summary>
+    /// <remarks>
+    /// A request larger than a TLAB walks from <see cref="s_lastLargeSegment"/>, the others from
+    /// <see cref="s_lastSegment"/>. With one position for both, a request no partly filled segment
+    /// had room for moved it past all of them, and the refills that followed took new segments
+    /// until the next sweep, beside the room the heap had.
+    /// </remarks>
     private static void* AllocateObjectSlowRaw(uint size)
     {
         if (s_segmentManager.Segments == null)
@@ -376,30 +380,47 @@ internal static unsafe partial class GarbageCollector
             return null;
         }
 
-        if (s_lastSegment == null)
+        bool isLarge = size > TlabSize;
+        GCSegment* segment = isLarge ? s_lastLargeSegment : s_lastSegment;
+        if (segment == null)
         {
-            s_lastSegment = s_segmentManager.Segments;
+            segment = s_segmentManager.Segments;
         }
 
-        for (GCSegment* seg = s_lastSegment; seg != null; seg = seg->Next)
+        void* result = null;
+        while (segment != null)
         {
-            void* result = BumpAllocInSegmentRaw(seg, size);
+            result = BumpAllocInSegmentRaw(segment, size);
             if (result != null)
             {
-                return result;
+                break;
             }
+
+            segment = segment->Next;
         }
 
-        GCSegment* newSegment = s_segmentManager.AllocateSegment(size);
-        if (newSegment == null)
+        if (result == null)
         {
-            return null;
+            segment = s_segmentManager.AllocateSegment(size);
+            if (segment == null)
+            {
+                return null;
+            }
+
+            result = BumpAllocInSegmentRaw(segment, size);
         }
 
-        s_lastSegment = newSegment;
-        s_currentSegment = newSegment;
+        if (isLarge)
+        {
+            s_lastLargeSegment = segment;
+        }
+        else
+        {
+            s_lastSegment = segment;
+            s_currentSegment = segment;
+        }
 
-        return BumpAllocInSegmentRaw(newSegment, size);
+        return result;
     }
 
     /// <summary>

@@ -28,7 +28,7 @@ public class Kernel : Sys.Kernel
         Serial.WriteString("[GarbageCollector] Starting tests...\n");
 
         TR.Start("GarbageCollector Tests",
-            expectedTests: 54 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
+            expectedTests: 55 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
 
         // First: Kernel.Start turned the finalizer thread on, CosmosEnableFinalizerThread being on
         // in this kernel. The cells below check the collector with the finalizers run inline, on
@@ -106,6 +106,7 @@ public class Kernel : Sys.Kernel
         TR.Run("GC_TLAB_SurvivalAfterCollect", TestTlabSurvivalAfterCollect);
         TR.Run("GC_TLAB_GapStampedOnCollect", TestTlabGapStampedOnCollect);
         TR.Run("GC_TLAB_RefillCostIgnoresUnfitGaps", TestTlabRefillCostIgnoresUnfitGaps);
+        TR.Run("GC_TLAB_RefillsUseRoomPastLargeRequest", TestTlabRefillsUseRoomPastLargeRequest);
 
         // Finalizer Tests
         FinalizerTests.RunAll();
@@ -1824,6 +1825,54 @@ public class Kernel : Sys.Kernel
 
         Array.Sort(samples);
         return samples[samples.Length / 2];
+    }
+
+    // GC_TLAB_RefillsUseRoomPastLargeRequest. A survivor every so many bytes of garbage leaves
+    // partly filled segments behind a collection, with room at their end.
+    private const int SparseSurvivorCount = 100;
+    private const int SparseGarbageLength = 1000;
+    private const int SparseGarbagePerSurvivor = 64;
+
+    // Larger than the room any of those segments can have.
+    private const int LargeRequestLength = 200_000;
+
+    // What the heap may take beside the large request: a few segments for what else runs.
+    private const ulong SparseGrowthAllowance = 256 * 1024;
+
+    private static void TestTlabRefillsUseRoomPastLargeRequest()
+    {
+        // A request that fits in none of the partly filled segments must not have the refills
+        // that follow it skip them: what they need fits in the room the heap has.
+        byte[][] survivors = AllocateSparseSurvivors();
+        CoreGC.Collect();
+
+        ulong committed = CoreGC.GetCommittedGcSegmentsBytes();
+        ulong listed = CoreGC.GetFragmentedBytes();
+        ulong room = committed - CoreGC.GetHeapSizeBytes();
+        Assert.True(room >= 4 * SparseGrowthAllowance, $"TLAB: the segments must have room at their end, {room} bytes");
+
+        AllocateGarbage(1, LargeRequestLength);
+        AllocateGarbage((int)((listed + (room / 2)) / SparseGarbageLength), SparseGarbageLength);
+        ulong grown = CoreGC.GetCommittedGcSegmentsBytes() - committed;
+        Serial.WriteString($"[GC_TLAB_SparseRoom] {room} bytes at the ends, {listed} listed, grown by {grown}\n");
+
+        Assert.True(grown <= LargeRequestLength + SparseGrowthAllowance,
+            $"TLAB: the heap grew by {grown} bytes with {room} free at the segments' ends");
+        Assert.Equal(SparseSurvivorCount, survivors.Length, "TLAB: the survivors must outlive the measure");
+        GC.KeepAlive(survivors);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[][] AllocateSparseSurvivors()
+    {
+        byte[][] survivors = new byte[SparseSurvivorCount][];
+        for (int i = 0; i < survivors.Length; i++)
+        {
+            survivors[i] = new byte[SparseGarbageLength];
+            AllocateGarbage(SparseGarbagePerSurvivor, SparseGarbageLength);
+        }
+
+        return survivors;
     }
 }
 
