@@ -22,7 +22,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 96;
+    private const int ExpectedTestCount = 97;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -223,6 +223,7 @@ public class Kernel : Sys.Kernel
         TR.Run("Thread_MaxStackSize_IsHonored", TestThreadMaxStackSizeHonored);
         TR.Run("Thread_MaxStackSize_TinyRequestIsFloored", TestThreadTinyStackSizeFloored);
         TR.Run("Thread_SelfKill_CollectReturnsBuffer", TestSelfKilledThreadCollects);
+        TR.Run("Thread_Exit_ReleasesThreadStatics", TestEndedThreadReleasesItsStatics);
         TR.Run("Thread_Exit_IgnoresWaitTransitions", TestExitIgnoresWaitTransitions);
         TR.Run("Thread_Kill_TimedWaiter_StaysDead", TestKilledTimedWaiterStaysDead);
         TR.Run("Thread_Kill_ProtectedReaper", TestKillProtectedReaper);
@@ -1134,6 +1135,70 @@ public class Kernel : Sys.Kernel
         worker.Start();
         Assert.True(worker.Join(KillJoinTimeoutMs));
         Assert.True(returned, "a collection must take back the allocation buffer of the thread it runs on");
+    }
+
+    private const int EndedThreadAttempts = 20;
+
+    [ThreadStatic]
+    private static object? t_endedThreadObject;
+    private static WeakReference? s_endedThreadObject;
+    private static volatile uint s_endedThreadId;
+    private static volatile bool s_endedThreadRelease;
+
+    private static void ThreadStaticWorker()
+    {
+        t_endedThreadObject = new object();
+        s_endedThreadObject = new WeakReference(t_endedThreadObject);
+        s_endedThreadId = CurrentSchedulerThread()!.Id;
+        while (!s_endedThreadRelease)
+        {
+            SysThread.Yield();
+        }
+    }
+
+    /// <summary>
+    /// A thread that ended has left the CPU but waits for the next interrupt
+    /// before its stack is queued. A collection in between must not find the
+    /// objects its thread statics hold alive.
+    /// </summary>
+    private static void TestEndedThreadReleasesItsStatics()
+    {
+        bool collected = false;
+        bool alive = false;
+
+        // An interrupt can queue the stack before the masked section below
+        // sees the thread: try again with another one.
+        for (int attempt = 0; attempt < EndedThreadAttempts && !collected; attempt++)
+        {
+            s_endedThreadId = 0;
+            s_endedThreadRelease = false;
+            SysThread worker = new(ThreadStaticWorker);
+            worker.Start();
+            while (s_endedThreadId == 0)
+            {
+                SysThread.Yield();
+            }
+
+            s_endedThreadRelease = true;
+            for (int i = 0; i < KillVictimPollRetries && !collected; i++)
+            {
+                SysThread.Yield();
+
+                // Masked: the interrupt that queues the stack waits for the collection.
+                using (SchedulerManager.MaskInterrupts())
+                {
+                    if (SchedulerManager.GetCpuState(0)!.PendingTermination?.Id == s_endedThreadId)
+                    {
+                        MemoryDiagnostics.Collect();
+                        alive = s_endedThreadObject!.IsAlive;
+                        collected = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(collected, "a collection must run before the stack of the ended thread is queued");
+        Assert.False(alive, "the thread statics of an ended thread must not keep their objects alive");
     }
 
     private static void TestExitIgnoresWaitTransitions()

@@ -1331,6 +1331,9 @@ public static class SchedulerManager
                 else if (prev.State == SchedulerThreadState.Exiting)
                 {
                     state.PendingTermination = prev;
+
+                    // Off the CPU for good: what its thread statics hold is garbage now.
+                    prev.GetThreadStaticStorage() = null;
                 }
             }
 
