@@ -133,7 +133,7 @@ Both heaps keep their segments in a singly linked list, each owned by its own `G
 <img src="images/diagrams/gc-segment-chains.svg" alt="The two segment chains, drawn identically. Regular heap: Segments points at Seg 0 (FULL), Next links lead through Seg 1 (SEMIFULL) and elided further segments to Seg N (FREE), then null; TailSegment points at Seg N; s_lastSegment and s_currentSegment point at Seg 1. Pinned heap: the same shape with Pin 0 (FULL) and Pin 1 (SEMIFULL) through Pin N (FREE) to null; TailSegment points at Pin N and s_currentPinnedSegment at Pin 1." style="width:100%;min-width:620px;max-width:760px">
 </div>
 
-`s_lastSegment` is the segment where the next bump attempt starts; `s_currentSegment` mirrors it (every update site assigns both the same segment). Objects allocated with the `GC_ALLOC_PINNED_OBJECT_HEAP` flag go to the pinned chain instead.
+`s_lastSegment` is the segment where the next bump attempt starts; `s_currentSegment` mirrors it (every update site assigns both the same segment). `s_lastLargeSegment` is the same position for requests larger than a TLAB, which have their own (see [TLAB refill](#tlab-refill)). Objects allocated with the `GC_ALLOC_PINNED_OBJECT_HEAP` flag go to the pinned chain instead.
 
 After each collection the segments of both chains are regrouped in FULL, SEMIFULL, FREE order, and empty segments spanning more than one page are returned to the page allocator (see [Segment reordering](#segment-reordering)).
 
@@ -271,9 +271,9 @@ flowchart TD
     (AllocLargestFromFreeListRaw)"}
     S3 -->|"found: taken whole as a
     smaller-than-usual TLAB"| OK
-    S3 -->|none| S4{"4. Walk all segments from
-    s_lastSegment (wrapping once),
-    else a new segment
+    S3 -->|none| S4{"4. Walk the segments on from
+    s_lastSegment, or s_lastLargeSegment
+    above TlabSize, else a new segment
     (AllocateObjectSlowRaw)"}
     S4 -->|space found| OK
     S4 -->|none| Q{"5. Request smaller
@@ -289,6 +289,8 @@ flowchart TD
 ```
 
 `TlabSize` is 8 KiB. Step 3 is what keeps a partially live segment usable: after a sweep, surviving objects chop the free space into blocks smaller than 8 KiB, so a refill that insisted on a full-size TLAB would always fail there and grow the heap instead; taking the largest block whole as a smaller-than-usual TLAB recycles that space. The search gives up after 16 blocks too small for the object (`MaxUnfitBlocks`), because the size class it starts from can hold thousands of small TLAB tails, and walking them all would make every refill slower than the last.
+
+Step 4 only moves forward between two collections, so that filling the heap takes time in line with its size. A request larger than `TlabSize` moves a position of its own, `s_lastLargeSegment`: a 1 MB buffer fits in no partly filled segment, and if it moved `s_lastSegment` past them, the refills that follow would take new segments and leave that room unused until the next sweep.
 
 Note the overall ordering: the heap grows before a collection is attempted. `Collect` only runs once the page allocator itself has nothing left to give, and if the refill retry after it also fails, allocation returns null.
 
@@ -501,7 +503,7 @@ The pinned heap is swept with the same walk, minus the free-block branch; its fr
 
 ### Segment reordering
 
-After the sweep, each chain is regrouped in one pass into FULL segments first, then SEMIFULL, then FREE. Empty segments larger than one page are handed back to the page allocator; empty single-page segments are kept as ready capacity. `s_lastSegment` (and `s_currentPinnedSegment` for the pinned chain) is pointed at the first semifull segment, or the first free one, so the next allocation lands in available space. Both reorders mark the heap range dirty, and `Collect` recomputes the bounding box at the end.
+After the sweep, each chain is regrouped in one pass into FULL segments first, then SEMIFULL, then FREE. Empty segments larger than one page are handed back to the page allocator; empty single-page segments are kept as ready capacity. `s_lastSegment` (and `s_currentPinnedSegment` for the pinned chain) is pointed at the first semifull segment, or the first free one, and `s_lastLargeSegment` with it, so the next allocation lands in available space. Both reorders mark the heap range dirty, and `Collect` recomputes the bounding box at the end.
 
 ---
 
@@ -557,7 +559,7 @@ Retiring the conservative path is the keystone: once every thread can be scanned
 
 ## Tests
 
-The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 101 tests (`make test KERNEL=GarbageCollector`). Highlights:
+The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 102 tests (`make test KERNEL=GarbageCollector`). Highlights:
 
 - exact collection accounting (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - weak and dependent handle behavior (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), and the handle store growing under two threads at once (`GC_HandleStore_ConcurrentSegmentGrowth`),
@@ -568,7 +570,7 @@ The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](
 - objects of a type the type loader builds while the kernel runs (`GC_RuntimeBuiltType_*`, in `RuntimeBuiltTypeTests.cs`): marked and kept with what they reference, found behind an interior pointer, kept on the pinned heap, and stepped over by the sweep by their size,
 - multithreaded allocation under repeated collections (`GC_MultithreadChurnUnderCollect`),
 - a collection run by a worker thread while the main thread, on the bootloader stack, is switched out (`GC_CollectFromWorkerThread`),
-- TLAB accounting, gap stamping and the cost of a refill beside small gaps (`GC_TLAB_*`),
+- TLAB accounting, gap stamping, the cost of a refill beside small gaps, and the room refills still use after a large request (`GC_TLAB_*`),
 - the memory info wiring (`GC_Info_*`),
 - finalization on the collecting thread (`GC_Finalizer_*`, in `FinalizerTests.cs`): finalizers run once per registration and only for unreachable objects, resurrection, suppression and re-registration (the suppressed flag beside the thin lock, left stale in a recycled header word, and on an object a collection dropped), the order against weak and dependent handles, finalizers that allocate, collect or throw, allocations made with interrupts masked, and the pending count and `GC.MaxGeneration`,
 - the finalizer thread (`GC_FinalizerThread_*`, in `FinalizerThreadTests.cs`, and `GC_FinalizerThread_OnByDefault` first of all, which checks `Kernel.Start` turned it on and turns it off for the cells that check the collecting thread): starting, stopping and restarting it, waiting for its passes, including one a stop cuts into, and the same finalizer behavior run from that thread.

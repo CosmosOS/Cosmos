@@ -269,6 +269,7 @@ internal static unsafe partial class GarbageCollector
         s_segmentManager.Segments = newHead;
         s_segmentManager.TailSegment = tail;
         s_lastSegment = semiHead != null ? semiHead : freeHead;
+        s_lastLargeSegment = s_lastSegment;
         s_currentSegment = s_lastSegment;
     }
 

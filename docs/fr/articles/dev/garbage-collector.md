@@ -1,5 +1,5 @@
 ---
-source_hash: d7fec2fe30f2a526c0eb9b314f46e7e31ca0536d
+source_hash: 0df77318f523b2668685fda59035ddb40f6ac103
 ---
 ![Une pose de 212 heures de la constellation d'Orion](images/orion-gc.jpg)
 
@@ -152,7 +152,7 @@ Les deux tas conservent leurs segments dans une liste simplement chaînée, chac
 <img src="images/diagrams/gc-segment-chains.svg" alt="Les deux chaînes de segments, dessinées de façon identique. Tas ordinaire : Segments pointe sur Seg 0 (FULL), les liens Next mènent à Seg 1 (SEMIFULL) puis, après d'autres segments omis, à Seg N (FREE), puis à null ; TailSegment pointe sur Seg N ; s_lastSegment et s_currentSegment pointent sur Seg 1. Tas épinglé : la même forme avec Pin 0 (FULL) et Pin 1 (SEMIFULL) jusqu'à Pin N (FREE), puis null ; TailSegment pointe sur Pin N et s_currentPinnedSegment sur Pin 1." style="width:100%;min-width:620px;max-width:760px">
 </div>
 
-`s_lastSegment` est le segment où commence la prochaine tentative d'allocation par incrément de pointeur ; `s_currentSegment` en est le reflet (chaque site de mise à jour leur affecte le même segment). Les objets alloués avec l'indicateur `GC_ALLOC_PINNED_OBJECT_HEAP` vont plutôt dans la chaîne épinglée.
+`s_lastSegment` est le segment où commence la prochaine tentative d'allocation par incrément de pointeur ; `s_currentSegment` en est le reflet (chaque site de mise à jour leur affecte le même segment). `s_lastLargeSegment` joue le même rôle pour les demandes plus grandes qu'un TLAB, qui ont leur propre position (voir [Recharge du TLAB](#tlab-refill)). Les objets alloués avec l'indicateur `GC_ALLOC_PINNED_OBJECT_HEAP` vont plutôt dans la chaîne épinglée.
 
 Après chaque collecte, les segments des deux chaînes sont regroupés dans l'ordre FULL, SEMIFULL, FREE, et les segments vides qui s'étendent sur plus d'une page sont rendus à l'allocateur de pages (voir [Réordonnancement des segments](#segment-reordering)).
 
@@ -302,9 +302,9 @@ flowchart TD
     (AllocLargestFromFreeListRaw)"}
     S3 -->|"found: taken whole as a
     smaller-than-usual TLAB"| OK
-    S3 -->|none| S4{"4. Walk all segments from
-    s_lastSegment (wrapping once),
-    else a new segment
+    S3 -->|none| S4{"4. Walk the segments on from
+    s_lastSegment, or s_lastLargeSegment
+    above TlabSize, else a new segment
     (AllocateObjectSlowRaw)"}
     S4 -->|space found| OK
     S4 -->|none| Q{"5. Request smaller
@@ -320,6 +320,8 @@ flowchart TD
 ```
 
 `TlabSize` vaut 8 Kio. L'étape 3 est ce qui garde utilisable un segment partiellement vivant : après un balayage, les objets survivants découpent l'espace libre en blocs de moins de 8 Kio, si bien qu'une recharge qui exigerait un TLAB de taille normale échouerait toujours à cet endroit et agrandirait le tas à la place ; prendre le plus grand bloc entier comme TLAB plus petit que d'habitude recycle cet espace. La recherche abandonne après 16 blocs trop petits pour l'objet (`MaxUnfitBlocks`) : la classe de taille par laquelle elle commence peut contenir des milliers de petites fins de TLAB, et les parcourir toutes rendrait chaque recharge plus lente que la précédente.
+
+Entre deux collectes, l'étape 4 ne fait qu'avancer : remplir le tas prend ainsi un temps proportionnel à sa taille. Une demande plus grande que `TlabSize` fait avancer sa propre position, `s_lastLargeSegment` : un tampon de 1 Mo ne tient dans aucun segment à moitié plein, et s'il faisait passer `s_lastSegment` au-delà de ces segments, les recharges suivantes prendraient de nouveaux segments et laisseraient cette place inutilisée jusqu'au balayage suivant.
 
 Notez l'ordre général : le tas grandit avant toute tentative de collecte. `Collect` ne s'exécute qu'une fois que l'allocateur de pages lui-même n'a plus rien à donner, et si la nouvelle tentative de recharge qui la suit échoue aussi, l'allocation renvoie null.
 
@@ -550,7 +552,7 @@ Le tas épinglé est balayé avec le même parcours, sans la branche des blocs l
 
 ### Réordonnancement des segments
 
-Après le balayage, chaque chaîne est regroupée en une seule passe : d'abord les segments FULL, puis SEMIFULL, puis FREE. Les segments vides de plus d'une page sont rendus à l'allocateur de pages ; les segments vides d'une seule page sont conservés comme capacité disponible. `s_lastSegment` (et `s_currentPinnedSegment` pour la chaîne épinglée) est dirigé vers le premier segment à moitié plein, ou à défaut le premier segment libre, pour que la prochaine allocation tombe dans de l'espace disponible. Les deux réordonnancements marquent la plage du tas comme modifiée, et `Collect` recalcule la boîte englobante à la fin.
+Après le balayage, chaque chaîne est regroupée en une seule passe : d'abord les segments FULL, puis SEMIFULL, puis FREE. Les segments vides de plus d'une page sont rendus à l'allocateur de pages ; les segments vides d'une seule page sont conservés comme capacité disponible. `s_lastSegment` (et `s_currentPinnedSegment` pour la chaîne épinglée) est dirigé vers le premier segment à moitié plein, ou à défaut le premier segment libre, et `s_lastLargeSegment` avec lui, pour que la prochaine allocation tombe dans de l'espace disponible. Les deux réordonnancements marquent la plage du tas comme modifiée, et `Collect` recalcule la boîte englobante à la fin.
 
 ---
 
@@ -612,7 +614,7 @@ Retirer le chemin conservateur est la clé de voûte : une fois que chaque threa
 
 ## Tests
 
-La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 101 tests (`make test KERNEL=GarbageCollector`). Points saillants :
+La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 102 tests (`make test KERNEL=GarbageCollector`). Points saillants :
 
 - comptabilité exacte des collectes (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - comportement des handles faibles et dépendants (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), et magasin de handles qui grandit sous deux threads à la fois (`GC_HandleStore_ConcurrentSegmentGrowth`),
@@ -623,7 +625,7 @@ La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageColle
 - objets d'un type que le chargeur de types construit pendant que le noyau tourne (`GC_RuntimeBuiltType_*`, dans `RuntimeBuiltTypeTests.cs`) : marqués et conservés avec ce qu'ils référencent, retrouvés derrière un pointeur intérieur, conservés sur le tas épinglé, et enjambés par le balayage selon leur taille,
 - allocation multithread sous des collectes répétées (`GC_MultithreadChurnUnderCollect`),
 - une collecte lancée par un thread de travail pendant que le thread principal, sur la pile du chargeur d'amorçage, n'est pas en cours d'exécution (`GC_CollectFromWorkerThread`),
-- comptabilité des TLAB, estampillage des trous et coût d'une recharge à côté de petits trous (`GC_TLAB_*`),
+- comptabilité des TLAB, estampillage des trous, coût d'une recharge à côté de petits trous et place que les recharges utilisent encore après une grosse demande (`GC_TLAB_*`),
 - câblage des informations mémoire (`GC_Info_*`),
 - finalisation sur le thread qui collecte (`GC_Finalizer_*`, dans `FinalizerTests.cs`) : finaliseurs exécutés une fois par inscription et seulement pour les objets inatteignables, résurrection, annulation et réinscription (l'indicateur d'annulation à côté du verrou léger, laissé périmé dans un mot d'en-tête recyclé, et sur un objet qu'une collecte a retiré), l'ordre par rapport aux handles faibles et dépendants, les finaliseurs qui allouent, lancent une collecte ou lèvent une exception, les allocations effectuées avec les interruptions masquées, ainsi que le nombre d'objets en attente et `GC.MaxGeneration`,
 - le thread de finalisation (`GC_FinalizerThread_*`, dans `FinalizerThreadTests.cs`, et avant tout `GC_FinalizerThread_OnByDefault`, qui vérifie que `Kernel.Start` l'a activé et le désactive pour les cellules qui testent le thread qui collecte) : son démarrage, son arrêt et son redémarrage, l'attente de ses passes, y compris une passe interrompue par un arrêt, et le même comportement des finaliseurs exécuté depuis ce thread.

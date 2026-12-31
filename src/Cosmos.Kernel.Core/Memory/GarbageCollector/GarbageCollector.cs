@@ -142,9 +142,14 @@ internal static unsafe partial class GarbageCollector
     private static GCSegment* s_currentSegment;
 
     /// <summary>
-    /// Last segment where allocation succeeded (used as a fast-path hint).
+    /// Last segment where a TLAB refill succeeded (used as a fast-path hint).
     /// </summary>
     private static GCSegment* s_lastSegment;
+
+    /// <summary>
+    /// Last segment where a request larger than a TLAB succeeded: where the next one starts looking.
+    /// </summary>
+    private static GCSegment* s_lastLargeSegment;
 
     /// <summary>
     /// Segment Manager of the GC Heap
@@ -317,6 +322,7 @@ internal static unsafe partial class GarbageCollector
         // Allocate initial segment
         s_currentSegment = s_segmentManager.AllocateSegment(MaxSegmentSize);
         s_lastSegment = s_currentSegment;
+        s_lastLargeSegment = s_currentSegment;
         if (s_segmentManager.Segments == null)
         {
             Serial.WriteString("[GC] ERROR: Failed to allocate initial segment\n");

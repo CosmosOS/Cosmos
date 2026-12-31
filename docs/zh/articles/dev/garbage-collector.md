@@ -1,5 +1,5 @@
 ---
-source_hash: d7fec2fe30f2a526c0eb9b314f46e7e31ca0536d
+source_hash: 0df77318f523b2668685fda59035ddb40f6ac103
 ---
 ![猎户座的 212 小时曝光照片](images/orion-gc.jpg)
 
@@ -154,7 +154,7 @@ GC 堆上的每个对象都以一个 [`GCObject`](https://github.com/CosmosOS/Co
 <img src="images/diagrams/gc-segment-chains.svg" alt="两条段链，画法相同。常规堆：Segments 指向 Seg 0（FULL），Next 链接经过 Seg 1（SEMIFULL）和省略的其他段到达 Seg N（FREE），然后是 null；TailSegment 指向 Seg N；s_lastSegment 和 s_currentSegment 指向 Seg 1。固定堆：形状相同，从 Pin 0（FULL）、Pin 1（SEMIFULL）一直到 Pin N（FREE），再到 null；TailSegment 指向 Pin N，s_currentPinnedSegment 指向 Pin 1。" style="width:100%;min-width:620px;max-width:760px">
 </div>
 
-`s_lastSegment` 是下一次指针碰撞尝试开始的段；`s_currentSegment` 与它保持一致（每个更新点都给两者赋同一个段）。带 `GC_ALLOC_PINNED_OBJECT_HEAP` 标志分配的对象则进入固定链。
+`s_lastSegment` 是下一次指针碰撞尝试开始的段；`s_currentSegment` 与它保持一致（每个更新点都给两者赋同一个段）。`s_lastLargeSegment` 对大于一个 TLAB 的请求起同样的作用，这类请求有自己的位置（见 [TLAB 重新填充](#tlab-refill)）。带 `GC_ALLOC_PINNED_OBJECT_HEAP` 标志分配的对象则进入固定链。
 
 每次垃圾回收之后，两条链中的段都按 FULL、SEMIFULL、FREE 的顺序重新分组，跨越多于一页的空段会归还给页分配器（参见[段重排](#segment-reordering)）。
 
@@ -306,9 +306,9 @@ flowchart TD
     (AllocLargestFromFreeListRaw)"}
     S3 -->|"found: taken whole as a
     smaller-than-usual TLAB"| OK
-    S3 -->|none| S4{"4. Walk all segments from
-    s_lastSegment (wrapping once),
-    else a new segment
+    S3 -->|none| S4{"4. Walk the segments on from
+    s_lastSegment, or s_lastLargeSegment
+    above TlabSize, else a new segment
     (AllocateObjectSlowRaw)"}
     S4 -->|space found| OK
     S4 -->|none| Q{"5. Request smaller
@@ -324,6 +324,8 @@ flowchart TD
 ```
 
 `TlabSize` 为 8 KiB。第 3 步让部分存活的段保持可用：清除之后，幸存的对象把空闲空间切成小于 8 KiB 的块，坚持要求完整大小 TLAB 的重新填充在那里总会失败，转而扩展堆；把最大的块整块取作一个比平常小的 TLAB，就能回收利用这部分空间。查找在遇到 16 个对该对象来说太小的块之后就会放弃（`MaxUnfitBlocks`）：它起始的大小类别可能存有成千上万个 TLAB 剩余的小尾部，全部遍历会让每次重新填充都比上一次更慢。
+
+在两次回收之间，第 4 步只向前移动，因此填满堆所需的时间与堆的大小成正比。大于 `TlabSize` 的请求移动的是它自己的位置 `s_lastLargeSegment`：1 MB 的缓冲区放不进任何半满的段，如果它让 `s_lastSegment` 越过这些段，之后的重新填充就会取用新的段，那些空间要到下一次清除才能再用。
 
 注意整体的顺序：堆会在尝试垃圾回收之前先扩展。只有当页分配器本身已无内存可给时，`Collect` 才会运行；如果其后的重新填充重试也失败，分配就返回 null。
 
@@ -554,7 +556,7 @@ flowchart TD
 
 ### 段重排
 
-清除之后，每条链都在一轮中重新分组：先是 FULL 段，然后是 SEMIFULL 段，最后是 FREE 段。大于一页的空段归还给页分配器；单页的空段则保留，作为现成的容量。`s_lastSegment`（对固定链而言是 `s_currentPinnedSegment`）指向第一个半满段，没有则指向第一个空闲段，使下一次分配落在可用空间中。两次重排都会把堆范围标记为已失效，`Collect` 在最后重新计算边界框。
+清除之后，每条链都在一轮中重新分组：先是 FULL 段，然后是 SEMIFULL 段，最后是 FREE 段。大于一页的空段归还给页分配器；单页的空段则保留，作为现成的容量。`s_lastSegment`（对固定链而言是 `s_currentPinnedSegment`）指向第一个半满段，没有则指向第一个空闲段，`s_lastLargeSegment` 也随之指向同一个段，使下一次分配落在可用空间中。两次重排都会把堆范围标记为已失效，`Collect` 在最后重新计算边界框。
 
 ---
 
@@ -618,7 +620,7 @@ flowchart TD
 
 ## 测试
 
-[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 101 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
+[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 102 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
 
 - 精确的回收统计（`GC_CollectBasic`、`GC_UnreachableExactCount`），
 - 弱句柄和依赖句柄的行为（`GC_WeakReference`、`GC_DependentHandle`、`GC_DependentHandleCleanup`），以及两个线程同时扩展句柄存储区（`GC_HandleStore_ConcurrentSegmentGrowth`），
@@ -629,7 +631,7 @@ flowchart TD
 - 类型由类型加载器在内核运行期间构建的对象（`GC_RuntimeBuiltType_*`，位于 `RuntimeBuiltTypeTests.cs`）：被标记并与其引用的对象一同保留、能通过内部指针找到、在固定堆上保留，并被清除阶段按其大小跨过，
 - 反复垃圾回收下的多线程分配（`GC_MultithreadChurnUnderCollect`），
 - 当位于引导加载程序栈上的主线程被切换出去时，由工作线程执行的一次垃圾回收（`GC_CollectFromWorkerThread`），
-- TLAB 统计、空隙标记，以及存在小空隙时重新填充的开销（`GC_TLAB_*`），
+- TLAB 统计、空隙标记，存在小空隙时重新填充的开销，以及大请求之后重新填充仍会使用的空间（`GC_TLAB_*`），
 - 内存信息的接线（`GC_Info_*`），
 - 在执行垃圾回收的线程上进行的终结（`GC_Finalizer_*`，位于 `FinalizerTests.cs`）：终结器每次注册只运行一次且只针对不可达对象，复活、抑制与重新注册（瘦锁旁边的抑制标志、残留在回收再利用的对象头字中的过时标志，以及在已被垃圾回收删除的对象上的情形），与弱句柄和依赖句柄之间的顺序，会分配、触发垃圾回收或抛出异常的终结器，在中断屏蔽时进行的分配，以及待终结数和 `GC.MaxGeneration`，
 - 终结器线程（`GC_FinalizerThread_*`，位于 `FinalizerThreadTests.cs`，首先是 `GC_FinalizerThread_OnByDefault`，它检查 `Kernel.Start` 已打开该线程，并为检查执行垃圾回收线程的那些单元格将其关闭）：启动、停止和重启该线程，等待它的各轮运行，包括被一次停止打断的一轮，以及在该线程上运行的同样的终结器行为。
