@@ -63,10 +63,31 @@ public static class UdpClientPlug
         s_clientSockets[id] = socket;
         s_active[id] = false;
 
-        // Connect to remote endpoint
-        IPAddress address = IPAddress.Parse(hostname);
-        socket.Connect(address, port);
-        s_active[id] = true;
+        ConnectOrClose(aThis, hostname, port);
+    }
+
+    // The constructor's connect. When it fails nobody gets the client, so its
+    // socket is closed here, as .NET's constructor closes it. Not in the
+    // constructor's plug: the patcher copies no try block into a constructor.
+    private static void ConnectOrClose(UdpClient client, string hostname, int port)
+    {
+        try
+        {
+            Connect(client, hostname, port);
+        }
+        catch
+        {
+            Dispose(client, true);
+            throw;
+        }
+    }
+
+    // The first address of a host name, or the address hostname already is.
+    // The others are not tried: a UDP socket waits for no answer when it
+    // connects or sends, so a host that is not there fails neither.
+    private static IPAddress Resolve(string hostname)
+    {
+        return Dns.GetHostAddresses(hostname)[0];
     }
 
     [PlugMember("get_Client")]
@@ -98,14 +119,13 @@ public static class UdpClientPlug
     [PlugMember]
     public static void Connect(UdpClient aThis, string hostname, int port)
     {
-        IPAddress address = IPAddress.Parse(hostname);
         int id = GetId(aThis);
         if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             return;
         }
 
-        socket.Connect(address, port);
+        socket.Connect(Resolve(hostname), port);
         s_active[id] = true;
     }
 
@@ -159,16 +179,13 @@ public static class UdpClientPlug
     [PlugMember]
     public static int Send(UdpClient aThis, byte[] dgram, int bytes, string hostname, int port)
     {
-        IPAddress address = IPAddress.Parse(hostname);
-        var endPoint = new IPEndPoint(address, port);
-
         int id = GetId(aThis);
         if (!s_clientSockets.TryGetValue(id, out var socket))
         {
             throw new InvalidOperationException("UdpClient socket not initialized");
         }
 
-        return socket.SendTo(dgram, 0, bytes, SocketFlags.None, endPoint);
+        return socket.SendTo(dgram, 0, bytes, SocketFlags.None, new IPEndPoint(Resolve(hostname), port));
     }
 
     [PlugMember]

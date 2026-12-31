@@ -24,14 +24,33 @@ public static class TcpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis, string hostname, int port)
     {
-        Connect(aThis, hostname, port);
+        ConnectOrClose(aThis, hostname, port);
+    }
+
+    // The constructor's connect. When it fails nobody gets the client, so its
+    // socket is closed here, as .NET's constructor closes it. Not in the
+    // constructor's plug: the patcher copies no try block into a constructor.
+    private static void ConnectOrClose(TcpClient client, string hostname, int port)
+    {
+        try
+        {
+            Connect(client, hostname, port);
+        }
+        catch
+        {
+            Dispose(client, true);
+            throw;
+        }
     }
 
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis, AddressFamily family)
     {
-        // Create socket with specified address family
-        var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        // The constructor without a family comes here with Unknown, and
+        // leaves the choice to the socket's, as .NET's does.
+        Socket socket = family == AddressFamily.Unknown
+            ? new Socket(SocketType.Stream, ProtocolType.Tcp)
+            : new Socket(family, SocketType.Stream, ProtocolType.Tcp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
     }
@@ -89,32 +108,31 @@ public static class TcpClientPlug
     [PlugMember]
     public static void Connect(TcpClient aThis, string hostname, int port)
     {
-        IPAddress address = IPAddress.Parse(hostname);
-        int id = GetId(aThis);
+        GetOrCreateSocket(aThis).Connect(hostname, port);
+    }
 
-        // Create socket if not exists
-        if (!s_clientSockets.TryGetValue(id, out var socket))
-        {
-            socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            s_clientSockets[id] = socket;
-        }
-
-        socket.Connect(address, port);
+    [PlugMember]
+    public static void Connect(TcpClient aThis, IPAddress[] ipAddresses, int port)
+    {
+        GetOrCreateSocket(aThis).Connect(ipAddresses, port);
     }
 
     [PlugMember]
     public static void Connect(TcpClient aThis, IPAddress address, int port)
     {
-        int id = GetId(aThis);
+        GetOrCreateSocket(aThis).Connect(address, port);
+    }
 
-        // Create socket if not exists
-        if (!s_clientSockets.TryGetValue(id, out var socket))
+    private static Socket GetOrCreateSocket(TcpClient client)
+    {
+        int id = GetId(client);
+        if (!s_clientSockets.TryGetValue(id, out Socket? socket))
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             s_clientSockets[id] = socket;
         }
 
-        socket.Connect(address, port);
+        return socket;
     }
 
     [PlugMember]

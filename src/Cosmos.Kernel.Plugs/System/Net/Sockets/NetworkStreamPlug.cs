@@ -57,10 +57,10 @@ public static class NetworkStreamPlug
         ArgumentNullException.ThrowIfNull(socket);
 
         // .NET checks Blocking, Connected and SocketType. The socket plug
-        // keeps neither Blocking nor SocketType, and its Connected turns false
-        // once the peer has closed its side, where .NET's stays true: a
-        // client's request and its FIN can both arrive before Accept returns,
-        // and the request is still to be read.
+        // keeps no Blocking, only a stream socket holds a connection, and the
+        // plug's Connected turns false once the peer has closed its side,
+        // where .NET's stays true: a client's request and its FIN can both
+        // arrive before Accept returns, and the request is still to be read.
         if (!SocketPlug.HoldsConnection(socket))
         {
             throw new IOException("The operation is not allowed on non-connected sockets.");
