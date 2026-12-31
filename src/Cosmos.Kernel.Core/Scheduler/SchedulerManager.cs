@@ -25,6 +25,12 @@ public static class SchedulerManager
     private static bool s_enabled;
     private static uint s_nextThreadId;
 
+    // Dead thread's stack cleanup fields.
+    internal static SchedulerThread? ReaperThread { get; private set; }
+    private static nuint s_reaperHead;
+    private static SpinLock s_reaperLock;
+    private static InterruptEvent s_reaperEvent = null!;
+
     // Global thread registry: tracks ALL live threads across all states
     // (Running, Ready, Blocked, Sleeping). Used by GC to scan all thread stacks.
     // Allocated once at init to avoid heap allocations during GC.
@@ -618,7 +624,10 @@ public static class SchedulerManager
             // Ready thread is queued and a Running one is on its CPU, and
             // the run queue must never hold a thread twice (see
             // ScheduleFromInterrupt for what a second entry does).
-            if (thread.State == SchedulerThreadState.Ready || thread.State == SchedulerThreadState.Running)
+            // A late condition signal can reach a killed timed waiter after
+            // its stack has already been handed to the reaper.
+            if (thread.State is SchedulerThreadState.Ready or SchedulerThreadState.Running or
+                SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
             {
                 return;
             }
@@ -654,6 +663,12 @@ public static class SchedulerManager
 
         using (InternalCpu.DisableInterruptsScope())
         {
+            // Preserve the exit state until the final context switch.
+            if (thread.State is SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
+            {
+                return;
+            }
+
             PerCpuState state = s_cpuStates[cpuId];
 
             thread.State = SchedulerThreadState.Blocked;
@@ -672,6 +687,11 @@ public static class SchedulerManager
     {
         ThrowIfCpuStateNotInitialized();
         ThrowIfSchedulerNotSet();
+
+        if (thread.State is SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
+        {
+            return;
+        }
 
         // The managed side of the thread has to be stopped too: its Stopped
         // state, its joiners' event, and any mutex it held. CoreLib's exit
@@ -728,9 +748,20 @@ public static class SchedulerManager
                 }
             }
 
-            thread.State = SchedulerThreadState.Dead;
+            thread.State = SchedulerThreadState.Exiting;
             s_currentScheduler.OnThreadExit(state, thread);
             UnregisterThread(thread);
+
+            // A queued or abandoned thread will never be switched out again.
+            if (ReferenceEquals(state.CurrentThread, thread))
+            {
+                state._needReschedule = true;
+            }
+            else
+            {
+                QueueForReclamation(thread);
+            }
+
             Serial.WriteString("[SCHED] ExitThread: OnThreadExit done\n");
         }
     }
@@ -903,6 +934,12 @@ public static class SchedulerManager
 
         using (InternalCpu.DisableInterruptsScope())
         {
+            // Preserve the exit state until the final context switch.
+            if (thread.State is SchedulerThreadState.Exiting or SchedulerThreadState.Dead)
+            {
+                return;
+            }
+
             PerCpuState cpuState = s_cpuStates[cpuId];
 
             ulong timestamp = GetTimestamp();
@@ -1142,11 +1179,14 @@ public static class SchedulerManager
             return;
         }
 
+        // Ensure Pending Termination is handled.
+        CompletePendingTermination(state);
+
         // Check and wake up sleeping threads whose timeout has expired
         CheckSleepingThreads(elapsedNs);
 
         // Update timing and check if preemption needed
-        bool needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+        bool needsReschedule = state.CurrentThread.State == SchedulerThreadState.Exiting || s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
 
         if (needsReschedule)
         {
@@ -1220,6 +1260,7 @@ public static class SchedulerManager
             return;
         }
 
+        CompletePendingTermination(state);
         ScheduleFromInterrupt(cpuId, currentRsp);
     }
 
@@ -1287,6 +1328,13 @@ public static class SchedulerManager
                     prev.State = SchedulerThreadState.Ready;
                     s_currentScheduler.OnThreadYield(state, prev);
                 }
+                else if (prev.State == SchedulerThreadState.Exiting)
+                {
+                    state.PendingTermination = prev;
+
+                    // Off the CPU for good: what its thread statics hold is garbage now.
+                    prev.GetThreadStaticStorage() = null;
+                }
             }
 
             // Switch to next thread
@@ -1310,6 +1358,108 @@ public static class SchedulerManager
         }
     }
 
+    private static void CompletePendingTermination(PerCpuState state)
+    {
+        if (state.PendingTermination is { } thread)
+        {
+            state.PendingTermination = null;
+            QueueForReclamation(thread);
+        }
+    }
+
+    private static void QueueForReclamation(SchedulerThread thread)
+    {
+        bool signal;
+
+        using (s_reaperLock.AcquireIrqSafe())
+        {
+            thread.State = SchedulerThreadState.Dead;
+            nuint stack = thread.StackBase;
+
+            if (stack == 0)
+            {
+                return;
+            }
+
+            // Clear the thread's stack fields.
+            thread.StackBase = 0;
+            thread.StackPointer = 0;
+            thread.StackSize = 0;
+
+            // Wake the reaper only for the first stack in each batch.
+            signal = s_reaperHead == 0;
+
+            unsafe
+            {
+                // Override the start of the stack with a pointer 
+                // to the next stack in queue (or zero if this is the first item).
+                *(nuint*)stack = s_reaperHead;
+            }
+
+            s_reaperHead = stack;
+        }
+
+        if (signal)
+        {
+            s_reaperEvent.Signal();
+        }
+    }
+
+    internal static unsafe void InitializeReaperThread()
+    {
+        s_reaperEvent = new InterruptEvent();
+        SchedulerThread reaper = new()
+        {
+            Id = AllocateThreadId(),
+            CpuId = 0,
+            State = SchedulerThreadState.Created
+        };
+
+        GCHandle<Action> handle = new(ReaperThreadMain);
+        nuint parameter = (nuint)GCHandle<Action>.ToIntPtr(handle);
+        nuint entryPoint = (nuint)(delegate* unmanaged<IntPtr, void>)&ThreadNative.EntryPointStub;
+
+#if ARCH_ARM64
+        reaper.InitializeStack(entryPoint, 0, parameter);
+#else
+        reaper.InitializeStack(entryPoint, (ushort)KernelThread.GetCurrentCodeSelector(), parameter);
+#endif
+
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            ReaperThread = reaper;
+            CreateThread(reaper.CpuId, reaper);
+            ReadyThread(reaper.CpuId, reaper);
+        }
+    }
+
+    private static unsafe void ReaperThreadMain()
+    {
+        while (true)
+        {
+            // Wait for a new head.
+            s_reaperEvent.Wait();
+
+            nuint head;
+
+            // Detach the batch so producers can enqueue while we free it.
+            using (s_reaperLock.AcquireIrqSafe())
+            {
+                head = s_reaperHead;
+                s_reaperHead = 0;
+            }
+
+            // Walk dead thread stacks.
+            while (head != 0)
+            {
+                nuint next = *(nuint*)head;
+
+                Memory.MemoryOp.Free((void*)head);
+
+                head = next;
+            }
+        }
+    }
     // ========== Platform-specific ==========
 
     private static void DoContextSwitch(SchedulerThread? prev, SchedulerThread? next)

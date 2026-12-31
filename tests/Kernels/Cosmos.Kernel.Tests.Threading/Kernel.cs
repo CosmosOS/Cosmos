@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.Core.Scheduler.Stride;
 using Cosmos.Kernel.System.Diagnostics;
@@ -21,7 +22,7 @@ namespace Cosmos.Kernel.Tests.Threading;
 public class Kernel : Sys.Kernel
 {
     /// <summary>Total number of tests announced to the test runner for this suite.</summary>
-    private const int ExpectedTestCount = 91;
+    private const int ExpectedTestCount = 97;
 
     /// <summary>Lock/unlock increment iterations each worker thread performs in the lock and spinlock contention tests.</summary>
     private const int LockIterationsPerThread = 100;
@@ -221,6 +222,12 @@ public class Kernel : Sys.Kernel
         TR.Run("MainThread_RecordToString_Works", TestRecordToStringOnMainThread);
         TR.Run("Thread_MaxStackSize_IsHonored", TestThreadMaxStackSizeHonored);
         TR.Run("Thread_MaxStackSize_TinyRequestIsFloored", TestThreadTinyStackSizeFloored);
+        TR.Run("Thread_SelfKill_CollectReturnsBuffer", TestSelfKilledThreadCollects);
+        TR.Run("Thread_Exit_ReleasesThreadStatics", TestEndedThreadReleasesItsStatics);
+        TR.Run("Thread_Exit_IgnoresWaitTransitions", TestExitIgnoresWaitTransitions);
+        TR.Run("Thread_Kill_TimedWaiter_StaysDead", TestKilledTimedWaiterStaysDead);
+        TR.Run("Thread_Kill_ProtectedReaper", TestKillProtectedReaper);
+        TR.Run("Thread_Exit_ReclaimsStacks", TestThreadStackReclamation);
         TR.Run("Thread_Kill_Queued_StopsManagedSide", TestKillQueuedThreadStopsManagedSide);
         TR.Run("ScheduleFromInterrupt_UnregisteredCpu_IsNoOp", TestScheduleFromInterruptIgnoresUnregisteredCpu);
         TR.Run("Mutex_IdleThreadContention_KeepsTicketAccounting", TestMutexIdleThreadContention);
@@ -1107,6 +1114,209 @@ public class Kernel : Sys.Kernel
         }
 
         return s_pingPongTurn == turn;
+    }
+
+    private static byte[]? s_selfKillArray;
+
+    /// <summary>
+    /// Runs a thread that kills itself, then <paramref name="afterKill"/>
+    /// before its final switch, which the mask keeps pending. A kernel thread:
+    /// the exit callback of a managed one takes a CoreLib lock, and when
+    /// another thread holds it the callback parks, which panics under the mask.
+    /// </summary>
+    /// <returns>True once the thread has left the CPU for good.</returns>
+    private static bool RunMaskedSelfKill(Action<SchedulerThread> afterKill)
+    {
+        bool started = KernelThread.TryStart(() =>
+        {
+            SchedulerThread current = CurrentSchedulerThread()!;
+            using var scope = SchedulerManager.MaskInterrupts();
+            SchedulerDiagnostics.RequestKill(current.Id);
+            afterKill(current);
+        }, out SchedulerThread? thread);
+
+        for (int i = 0; i < KillJoinTimeoutMs && started && thread!.State != SchedulerThreadState.Dead; i++)
+        {
+            TimerManager.Wait(1);
+        }
+
+        return started && thread!.State == SchedulerThreadState.Dead;
+    }
+
+    private static unsafe void TestSelfKilledThreadCollects()
+    {
+        bool returned = false;
+        bool ended = RunMaskedSelfKill(current =>
+        {
+            s_selfKillArray = new byte[64];
+            MemoryDiagnostics.Collect();
+            returned = current._allocContext.AllocPtr == null;
+        });
+
+        Assert.True(returned, "a collection must take back the allocation buffer of the thread it runs on");
+        Assert.True(ended, "a thread that kills itself must leave the CPU");
+    }
+
+    private const int EndedThreadAttempts = 20;
+
+    [ThreadStatic]
+    private static object? t_endedThreadObject;
+    private static WeakReference? s_endedThreadObject;
+    private static volatile uint s_endedThreadId;
+    private static volatile bool s_endedThreadRelease;
+
+    private static void ThreadStaticWorker()
+    {
+        t_endedThreadObject = new object();
+        s_endedThreadObject = new WeakReference(t_endedThreadObject);
+        s_endedThreadId = CurrentSchedulerThread()!.Id;
+        while (!s_endedThreadRelease)
+        {
+            SysThread.Yield();
+        }
+    }
+
+    /// <summary>
+    /// A thread that ended has left the CPU but waits for the next interrupt
+    /// before its stack is queued. A collection in between must not find the
+    /// objects its thread statics hold alive.
+    /// </summary>
+    private static void TestEndedThreadReleasesItsStatics()
+    {
+        bool collected = false;
+        bool alive = false;
+
+        // An interrupt can queue the stack before the masked section below
+        // sees the thread: try again with another one.
+        for (int attempt = 0; attempt < EndedThreadAttempts && !collected; attempt++)
+        {
+            s_endedThreadId = 0;
+            s_endedThreadRelease = false;
+            SysThread worker = new(ThreadStaticWorker);
+            worker.Start();
+            while (s_endedThreadId == 0)
+            {
+                SysThread.Yield();
+            }
+
+            s_endedThreadRelease = true;
+            for (int i = 0; i < KillVictimPollRetries && !collected; i++)
+            {
+                SysThread.Yield();
+
+                // Masked: the interrupt that queues the stack waits for the collection.
+                using (SchedulerManager.MaskInterrupts())
+                {
+                    if (SchedulerManager.GetCpuState(0)!.PendingTermination?.Id == s_endedThreadId)
+                    {
+                        MemoryDiagnostics.Collect();
+                        alive = s_endedThreadObject!.IsAlive;
+                        collected = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(collected, "a collection must run before the stack of the ended thread is queued");
+        Assert.False(alive, "the thread statics of an ended thread must not keep their objects alive");
+    }
+
+    private static void TestExitIgnoresWaitTransitions()
+    {
+        SchedulerThreadState afterBlock = default;
+        SchedulerThreadState afterSleep = default;
+        bool ended = RunMaskedSelfKill(current =>
+        {
+            SchedulerManager.BlockThread(current.CpuId, current);
+            afterBlock = current.State;
+            SchedulerManager.MarkSleeping(current.CpuId, current, KillJoinTimeoutMs);
+            afterSleep = current.State;
+        });
+
+        Assert.True(afterBlock == SchedulerThreadState.Exiting, "blocking must preserve Exiting");
+        Assert.True(afterSleep == SchedulerThreadState.Exiting, "sleeping must preserve Exiting");
+        Assert.True(ended, "a thread that kills itself must leave the CPU");
+
+        // Not masked: the exit callback of a managed thread may have to wait.
+        SysThread worker = new(() => SchedulerDiagnostics.RequestKill(CurrentSchedulerThread()!.Id));
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs), "self-termination must release joiners");
+    }
+
+    private static Cosmos.Kernel.Core.Scheduler.Mutex? s_lateWakeMutex;
+    private static ConditionVariable? s_lateWakeCondition;
+
+    private static void TimedWaiterWorker()
+    {
+        s_lateWakeMutex!.Acquire();
+        s_lateWakeCondition!.WaitTimeout(s_lateWakeMutex, KillJoinTimeoutMs);
+        s_lateWakeMutex.Release();
+    }
+
+    /// <summary>
+    /// A timed waiter whose deadline passed sits in the run queue while its
+    /// condition still lists it. Killed there, it must stay dead when the
+    /// condition is signalled: its stack is gone.
+    /// </summary>
+    private static void TestKilledTimedWaiterStaysDead()
+    {
+        s_lateWakeMutex = new Cosmos.Kernel.Core.Scheduler.Mutex();
+        s_lateWakeCondition = new ConditionVariable();
+        Assert.True(KernelThread.TryStart(TimedWaiterWorker, out SchedulerThread? waiter), "the waiter must start");
+        for (int i = 0; i < KillVictimPollRetries && waiter!.State != SchedulerThreadState.Sleeping; i++)
+        {
+            TimerManager.Wait(1);
+        }
+
+        Assert.True(waiter!.State == SchedulerThreadState.Sleeping, "the waiter must be sleeping before the deadline");
+        ThreadKillResult result;
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            // What the tick does at the deadline, before the waiter runs again.
+            SchedulerManager.ReadyThread(waiter!.CpuId, waiter);
+            result = SchedulerDiagnostics.RequestKill(waiter.Id);
+            s_lateWakeCondition.Signal();
+        }
+
+        Assert.Equal((int)ThreadKillResult.Killed, (int)result, "the timed-out waiter must be killed while queued");
+        Assert.Equal((int)SchedulerThreadState.Dead, (int)waiter.State,
+            "a killed thread must stay dead when what it waited on is signalled");
+    }
+
+    private static void TestKillProtectedReaper()
+    {
+        SchedulerThread reaper = SchedulerManager.ReaperThread!;
+        Assert.Equal((int)ThreadKillResult.RefusedProtected, (int)SchedulerDiagnostics.RequestKill(reaper.Id),
+            "the reaper must survive a diagnostic kill request");
+    }
+
+    private static unsafe void TestThreadStackReclamation()
+    {
+        nuint stackBase = 0;
+        PageType initialType = PageType.Empty;
+        SysThread worker = new(() =>
+        {
+            // Capture the address before the scheduler clears StackBase on exit.
+            stackBase = CurrentSchedulerThread()!.StackBase;
+            initialType = PageAllocator.GetPageType((void*)stackBase);
+        });
+
+        worker.Start();
+        Assert.True(worker.Join(KillJoinTimeoutMs), "worker must exit");
+        Assert.True(initialType != PageType.Empty, "worker stack page must be allocated");
+
+        // Join can finish before the reaper runs. Inspect only allocator metadata.
+        const int pollMs = 1;
+        for (int elapsed = 0; elapsed < ExitGraceWaitMs; elapsed += pollMs)
+        {
+            if (PageAllocator.GetPageType((void*)stackBase) == PageType.Empty)
+            {
+                return;
+            }
+            TimerManager.Wait(pollMs);
+        }
+
+        Assert.True(PageAllocator.GetPageType((void*)stackBase) == PageType.Empty, "the reaper must free the worker's stack page");
     }
 
     /// <summary>

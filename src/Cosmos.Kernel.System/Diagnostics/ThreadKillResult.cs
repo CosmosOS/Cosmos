@@ -23,12 +23,7 @@ public enum ThreadKillResult : byte
     Killed,
 
     /// <summary>
-    /// The thread was running and has been marked dead. The next reschedule
-    /// stops putting it back in a run queue, so it never runs again, but
-    /// nothing reaps it: the registry slot, the stack, the allocation
-    /// context and the policy's bookkeeping are released only by a thread's
-    /// own exit path, which a thread stopped this way never reaches. Prefer
-    /// letting a thread return from its entry point.
+    /// The running thread is exiting. Its stack is reclaimed after the next switch.
     /// </summary>
     MarkedForExit,
 
@@ -43,4 +38,7 @@ public enum ThreadKillResult : byte
     /// one from here would return it twice; wake it first.
     /// </summary>
     RefusedBlocked,
+
+    /// <summary>The scheduler requires this service thread.</summary>
+    RefusedProtected,
 }

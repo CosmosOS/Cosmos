@@ -178,10 +178,8 @@ public static class SchedulerDiagnostics
 
     /// <summary>
     /// Requests termination of a thread by ID. A thread waiting in a run
-    /// queue is terminated immediately. A currently running thread is only
-    /// marked dead: it stops being scheduled, but nothing reaps it, so it
-    /// holds its registry slot and its stack for the life of the kernel.
-    /// See <see cref="ThreadKillResult.MarkedForExit"/>.
+    /// queue is terminated immediately. A running thread is marked for exit
+    /// and relinquishes its stack after its final context switch.
     /// Idle threads are refused, and so are blocked or sleeping ones: they
     /// have already handed their share back to the policy, so they must be
     /// woken before they can be killed.
@@ -216,6 +214,11 @@ public static class SchedulerDiagnostics
             return ThreadKillResult.NotFound;
         }
 
+        if (ReferenceEquals(target, SchedulerManager.ReaperThread))
+        {
+            return ThreadKillResult.RefusedProtected;
+        }
+
         if (target.IsIdle)
         {
             return ThreadKillResult.RefusedIdle;
@@ -231,7 +234,7 @@ public static class SchedulerDiagnostics
 
             if (ReferenceEquals(state.CurrentThread, target))
             {
-                target.State = SchedulerThreadState.Dead;
+                SchedulerManager.ExitThread(cpuId, target);
                 return ThreadKillResult.MarkedForExit;
             }
 

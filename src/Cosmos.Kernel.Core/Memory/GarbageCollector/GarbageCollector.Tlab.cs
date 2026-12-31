@@ -159,6 +159,7 @@ internal static unsafe partial class GarbageCollector
         }
 
         ReturnAllocContext(ref s_fallbackAllocContext);
+        ReturnAllocContext(ref GetCurrentAllocContext());
     }
 
     /// <summary>
