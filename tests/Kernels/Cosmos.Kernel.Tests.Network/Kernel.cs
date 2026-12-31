@@ -410,6 +410,11 @@ public class Kernel : Sys.Kernel
     private const string FirstHost = "192.168.77.9";
     private const string SecondHost = "192.168.77.10";
 
+    // Socket_ReportsItsKind: the ports of the listener it accepts from and of
+    // its peer.
+    private const ushort SocketKindListenPort = 6110;
+    private const ushort SocketKindPeerPort = 40190;
+
     // What the waiting thread of those cells reports: the Stopwatch
     // timestamp it left its call at, 0 while it has not, the bytes it read,
     // -1 for an exception, and the error of a SocketException it threw;
@@ -511,7 +516,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 130);
+        TR.Start("Network Tests", expectedTests: 133);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -705,6 +710,12 @@ public class Kernel : Sys.Kernel
         TR.Run("TcpClient_ClosedDuringLookup", TestTcpClientClosedDuringLookup);
         TR.Run("UdpClient_SendsToName", TestUdpClientSendsToName);
         TR.Run("Clients_UnknownNameThrows", TestClientsUnknownNameThrows);
+
+        // The same on a socket, with its other targets: an address as text, a
+        // DnsEndPoint and an array of addresses. Then what a socket says it is
+        TR.Run("Socket_ConnectsToName", TestSocketConnectsToName);
+        TR.Run("Socket_ConnectChecksTarget", TestSocketConnectChecksTarget);
+        TR.Run("Socket_ReportsItsKind", TestSocketReportsItsKind);
 
         // .NET's addresses and end points: compared, hashed and formatted by
         // their value, of both IP versions, and what a socket does with an
@@ -8309,6 +8320,146 @@ public class Kernel : Sys.Kernel
                 "A constructor that throws should close its socket, TcpClient's is " + (tcpConstructed.Client is null ? "closed" : "open")
                 + " and UdpClient's " + (udpConstructed.Client is null ? "closed" : "open"));
         });
+    }
+
+    /// <summary>The end point <paramref name="connect"/> connects a new socket to, or how the call ended.</summary>
+    private static string SocketConnectedTo(SocketType socketType, ProtocolType protocolType, Action<Socket> connect)
+    {
+        using Socket socket = new(DotNetAddressFamily.InterNetwork, socketType, protocolType);
+        string outcome = OutcomeOf(() => connect(socket));
+        return outcome == "no exception" ? socket.RemoteEndPoint!.ToString()! : outcome;
+    }
+
+    private static void TestSocketConnectsToName()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            hosts.Refusing = [s_scriptedPeer];
+            const string name = "socket.cosmos.test";
+            IPAddress[] addresses = [new(s_client6.ToBytes()), new(s_scriptedPeer.ToBytes()), new(s_keptArrayDecoy.ToBytes())];
+            Action<Socket>[] connects =
+            [
+                socket => socket.Connect(SecondHost, NamedHostPort),
+                socket => socket.Connect(name, NamedHostPort),
+                socket => socket.Connect(new DnsEndPoint(name, NamedHostPort)),
+                socket => socket.Connect(addresses, NamedHostPort),
+            ];
+
+            // TCP moves on from the address that refuses, UDP takes the first,
+            // and both pass over the IPv6 one.
+            string first = FirstHost + ":" + NamedHostPort;
+            string second = SecondHost + ":" + NamedHostPort;
+            string tcp = string.Join(", ", Array.ConvertAll(connects, connect => SocketConnectedTo(SocketType.Stream, ProtocolType.Tcp, connect)));
+            string udp = string.Join(", ", Array.ConvertAll(connects, connect => SocketConnectedTo(SocketType.Dgram, ProtocolType.Udp, connect)));
+            Assert.True(tcp == second + ", " + second + ", " + second + ", " + second, "The four TCP connects should end at " + second + ", got " + tcp);
+            Assert.True(udp == second + ", " + first + ", " + first + ", " + first, "The four UDP connects should end at " + second + " then at " + first + ", got " + udp);
+
+            string client = ConnectedTo(() =>
+            {
+                DotNetTcpClient tcpClient = new(DotNetAddressFamily.InterNetwork);
+                tcpClient.Connect(addresses, NamedHostPort);
+                return tcpClient;
+            });
+            Assert.True(client == second, "A TcpClient given the addresses should connect to " + second + ", got " + client);
+        });
+    }
+
+    /// <summary>The name of the exception <paramref name="call"/> threw, "none" when it returned.</summary>
+    private static string ExceptionNameOf(Action call)
+    {
+        try
+        {
+            call();
+            return "none";
+        }
+        catch (Exception ex)
+        {
+            return ex.GetType().Name;
+        }
+    }
+
+    private static void TestSocketConnectChecksTarget()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            using Socket socket = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            IPAddress[] onlyIPv6 = [new(s_client6.ToBytes())];
+            string[] thrown =
+            [
+                ExceptionNameOf(() => socket.Connect(Array.Empty<IPAddress>(), NamedHostPort)),
+                ExceptionNameOf(() => socket.Connect(onlyIPv6, NamedHostPort)),
+                ExceptionNameOf(() => socket.Connect(new DnsEndPoint(SecondHost, NamedHostPort, DotNetAddressFamily.InterNetworkV6))),
+                ExceptionNameOf(() => socket.Connect((string)null!, NamedHostPort)),
+                ExceptionNameOf(() => socket.Connect(SecondHost, 65536)),
+            ];
+            const string expected = "ArgumentException, ArgumentException, NotSupportedException, ArgumentNullException, ArgumentOutOfRangeException";
+            string got = string.Join(", ", thrown);
+            Assert.True(got == expected && hosts.Connects.Count == 0,
+                "No address, only IPv6 ones, an IPv6 DnsEndPoint, no name and a port past 65535 should throw " + expected + " before any SYN, got " + got + " and " + hosts.Connects.Count + " SYN");
+
+            string outcome = OutcomeOf(() => socket.Connect(SecondHost, NamedHostPort));
+            Assert.True(outcome == "no exception" && socket.Connected, "The socket should still connect after them, got " + outcome);
+        });
+    }
+
+    /// <summary>The numbers of a socket's address family, type and protocol.</summary>
+    private static string KindOf(Socket socket)
+    {
+        return (int)socket.AddressFamily + "/" + (int)socket.SocketType + "/" + (int)socket.ProtocolType;
+    }
+
+    private static void TestSocketReportsItsKind()
+    {
+        const string stream = "2/1/6";
+        const string streamIPv6 = "23/1/6";
+        using Socket tcp = new(DotNetAddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using Socket udp = new(DotNetAddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using Socket withoutFamily = new(SocketType.Stream, ProtocolType.Tcp);
+        string kinds = KindOf(tcp) + ", " + KindOf(udp) + ", " + KindOf(withoutFamily);
+        Assert.True(kinds == stream + ", 2/2/17, " + stream, "A TCP socket, a UDP one and one made without a family should be " + stream + ", 2/2/17, " + stream + ", got " + kinds);
+
+        using DotNetTcpClient client = new();
+        string clientKind = KindOf(client.Client);
+        Assert.True(clientKind == stream, "The socket of a TcpClient should be " + stream + ", got " + clientKind);
+
+        tcp.Close();
+        string closed = OutcomeOf(() => KindOf(tcp));
+        Assert.True(closed == SocketDisposed, "A closed socket should throw " + SocketDisposed + ", got " + closed);
+
+        // A socket Accept returns is of its listener's family.
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        using Socket listener = new(DotNetAddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+        ScriptedTcpPeer peer = PeerOf(second, SocketKindListenPort, SocketKindPeerPort);
+        Socket? accepted = null;
+        try
+        {
+            listener.Bind(new IPEndPoint(IPAddress.IPv6Any, SocketKindListenPort));
+            listener.Listen(1);
+            peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            peer.Send(TcpFlags.ACK);
+            if (!listener.Poll(1_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The port should hold the peer's connection to accept");
+                return;
+            }
+
+            accepted = listener.Accept();
+            string both = KindOf(listener) + ", " + KindOf(accepted);
+            Assert.True(both == streamIPv6 + ", " + streamIPv6, "An IPv6 listener and the socket it accepts should be " + streamIPv6 + ", got " + both);
+        }
+        finally
+        {
+            accepted?.Close(0);
+            listener.Close();
+            peer.Remove();
+            UnregisterSecondAdapter(second);
+        }
     }
 
     // ==================== Socket plug tables ====================

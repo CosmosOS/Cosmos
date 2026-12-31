@@ -33,6 +33,12 @@ public static class SocketPlug
     // Store protocol type per socket, from its constructor to its close: a
     // socket without an entry is closed
     internal static readonly PlugTable<ProtocolType> s_protocolTypes = new();
+    // Store address family per socket, over the same time. In a table, not in
+    // .NET's own field: the members without a plug that read the field, Ttl
+    // and DontFragment among them, throw while it is empty. Past that they
+    // read the native handle, which a socket does not have here: a fault that
+    // halts the kernel.
+    internal static readonly PlugTable<AddressFamily> s_addressFamilies = new();
     // Store TCP state machine per socket instance
     internal static readonly PlugTable<TcpConnection> s_tcpStateMachines = new();
     // Store UDP client per socket instance
@@ -54,16 +60,17 @@ public static class SocketPlug
     [PlugMember(".ctor")]
     public static void Ctor(Socket aThis, SocketType socketType, ProtocolType protocolType)
     {
-        CheckSocket(aThis, socketType, protocolType);
+        // The family .NET picks where the system has no IPv6.
+        CheckSocket(aThis, AddressFamily.InterNetwork, socketType, protocolType);
     }
 
     [PlugMember(".ctor")]
     public static void Ctor(Socket aThis, AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
     {
-        CheckSocket(aThis, socketType, protocolType);
+        CheckSocket(aThis, addressFamily, socketType, protocolType);
     }
 
-    public static void CheckSocket(Socket aThis, SocketType socketType, ProtocolType protocolType)
+    public static void CheckSocket(Socket aThis, AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
     {
         int id = GetId(aThis);
 
@@ -99,6 +106,8 @@ public static class SocketPlug
             Log.WriteString("[SocketPlug] Only TCP and UDP sockets supported.\n");
             throw new NotImplementedException("Only TCP and UDP sockets supported.");
         }
+
+        s_addressFamilies[id] = addressFamily;
     }
 
     /// <summary>
@@ -117,6 +126,29 @@ public static class SocketPlug
     private static void ThrowIfDisposed(Socket socket)
     {
         GetProtocol(socket);
+    }
+
+    // What the socket was constructed with. Once it is closed these throw,
+    // where .NET's still answer: the tables forget a closed socket.
+    [PlugMember("get_AddressFamily")]
+    public static AddressFamily get_AddressFamily(Socket aThis)
+    {
+        bool open = s_addressFamilies.TryGetValue(GetId(aThis), out AddressFamily addressFamily);
+        ObjectDisposedException.ThrowIf(!open, aThis);
+        return addressFamily;
+    }
+
+    [PlugMember("get_SocketType")]
+    public static SocketType get_SocketType(Socket aThis)
+    {
+        // The constructor takes no other type for either protocol.
+        return GetProtocol(aThis) == ProtocolType.Tcp ? SocketType.Stream : SocketType.Dgram;
+    }
+
+    [PlugMember("get_ProtocolType")]
+    public static ProtocolType get_ProtocolType(Socket aThis)
+    {
+        return GetProtocol(aThis);
     }
 
     [PlugMember("get_Connected")]
@@ -405,9 +437,11 @@ public static class SocketPlug
 
         // The connection goes to a new socket. The listening connection stays
         // in LISTEN, so the port answers the next peers while this one is
-        // served, up to the backlog.
+        // served, up to the backlog. Its family is the listening socket's,
+        // read before the wait: a close may come right after it.
+        AddressFamily addressFamily = get_AddressFamily(aThis);
         TcpConnection sm = WaitAccept(listener);
-        Socket accepted = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Socket accepted = new(addressFamily, SocketType.Stream, ProtocolType.Tcp);
         int acceptedId = GetId(accepted);
         s_tcpStateMachines[acceptedId] = sm;
         s_remoteEndPoints[acceptedId] = new IPEndPoint(new IPAddress(sm.RemoteEndPoint.Address.ToBytes()), sm.RemoteEndPoint.Port);
@@ -448,6 +482,72 @@ public static class SocketPlug
         {
             ConnectTcp(aThis, address, port);
         }
+    }
+
+    [PlugMember]
+    public static void Connect(Socket aThis, string host, int port)
+    {
+        ThrowIfDisposed(aThis);
+        ArgumentNullException.ThrowIfNull(host);
+        ThrowIfPortInvalid(port);
+
+        if (IPAddress.TryParse(host, out IPAddress? address))
+        {
+            Connect(aThis, address, port);
+        }
+        else
+        {
+            Connect(aThis, Dns.GetHostAddresses(host), port);
+        }
+    }
+
+    // Tries the addresses in turn until one connects, and throws the last
+    // one's error when none does. Checks what .NET's checks, in its order: the
+    // IPv6 addresses are passed over, and a list without an IPv4 one is
+    // refused.
+    [PlugMember]
+    public static void Connect(Socket aThis, IPAddress[] addresses, int port)
+    {
+        ThrowIfDisposed(aThis);
+        ArgumentNullException.ThrowIfNull(addresses);
+        if (addresses.Length == 0)
+        {
+            throw new ArgumentException("The number of specified IP addresses has to be greater than 0.", nameof(addresses));
+        }
+
+        ThrowIfPortInvalid(port);
+
+        SocketException? error = null;
+        foreach (IPAddress address in addresses)
+        {
+            if (address.AddressFamily != AddressFamily.InterNetwork)
+            {
+                continue;
+            }
+
+            try
+            {
+                Connect(aThis, address, port);
+                return;
+            }
+            catch (SocketException ex)
+            {
+                error = ex;
+            }
+        }
+
+        if (error is not null)
+        {
+            throw error;
+        }
+
+        throw new ArgumentException("None of the discovered or specified addresses match the socket address family.", nameof(addresses));
+    }
+
+    private static void ThrowIfPortInvalid(int port)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(port, IPEndPoint.MinPort);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, IPEndPoint.MaxPort);
     }
 
     public static void ConnectUdp(Socket aThis, IPAddress address, int port)
@@ -586,9 +686,13 @@ public static class SocketPlug
         {
             Connect(aThis, ipep.Address, ipep.Port);
         }
+        else if (remoteEP is DnsEndPoint { AddressFamily: AddressFamily.Unspecified or AddressFamily.InterNetwork } dnsEndPoint)
+        {
+            Connect(aThis, dnsEndPoint.Host, dnsEndPoint.Port);
+        }
         else
         {
-            throw new NotSupportedException("Only IPEndPoint supported");
+            throw new NotSupportedException("Only IPEndPoint and DnsEndPoint supported, over IPv4");
         }
     }
 
@@ -923,6 +1027,7 @@ public static class SocketPlug
             // wait for the peer: a member called meanwhile throws. A call
             // already blocked on the connection ends through it.
             s_protocolTypes.Remove(id);
+            s_addressFamilies.Remove(id);
             if (proto == ProtocolType.Udp)
             {
                 CloseUdp(aThis);

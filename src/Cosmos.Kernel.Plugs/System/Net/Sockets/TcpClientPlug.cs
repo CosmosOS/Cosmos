@@ -46,8 +46,11 @@ public static class TcpClientPlug
     [PlugMember(".ctor")]
     public static void Ctor(TcpClient aThis, AddressFamily family)
     {
-        // Create socket with specified address family
-        var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        // The constructor without a family comes here with Unknown, and
+        // leaves the choice to the socket's, as .NET's does.
+        Socket socket = family == AddressFamily.Unknown
+            ? new Socket(SocketType.Stream, ProtocolType.Tcp)
+            : new Socket(family, SocketType.Stream, ProtocolType.Tcp);
         int id = GetId(aThis);
         s_clientSockets[id] = socket;
     }
@@ -105,39 +108,13 @@ public static class TcpClientPlug
     [PlugMember]
     public static void Connect(TcpClient aThis, string hostname, int port)
     {
-        // The socket comes before the lookup, which can take seconds: when
-        // another thread closes the client meanwhile, the connect throws
-        // instead of opening a new socket.
-        Socket socket = GetOrCreateSocket(aThis);
-        if (IPAddress.TryParse(hostname, out IPAddress? address))
-        {
-            socket.Connect(address, port);
-        }
-        else
-        {
-            ConnectToAny(socket, Dns.GetHostAddresses(hostname), port);
-        }
+        GetOrCreateSocket(aThis).Connect(hostname, port);
     }
 
-    // Tries the addresses of a name in turn until one connects, as .NET's
-    // Socket.Connect does, and throws the last one's error when none does.
-    private static void ConnectToAny(Socket socket, IPAddress[] addresses, int port)
+    [PlugMember]
+    public static void Connect(TcpClient aThis, IPAddress[] ipAddresses, int port)
     {
-        SocketException? error = null;
-        foreach (IPAddress address in addresses)
-        {
-            try
-            {
-                socket.Connect(address, port);
-                return;
-            }
-            catch (SocketException ex)
-            {
-                error = ex;
-            }
-        }
-
-        throw error ?? new SocketException((int)SocketError.HostNotFound);
+        GetOrCreateSocket(aThis).Connect(ipAddresses, port);
     }
 
     [PlugMember]
