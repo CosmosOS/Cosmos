@@ -118,7 +118,13 @@
            version 4 sections (.debug_ranges, .debug_loc), which a version 5 reader
            does not look at: gdb then has no value for a local that changes register. -->
       <IlcArg Include="-g"/>
-      <IlcArg Include="-O"/>
+      <!-- Without -O a method stays a method and a call stays a call, for the
+           debugger. The scan is part of -O and has to be asked for then: it
+           leaves out the code no path of the kernel reaches, and some of that
+           code calls runtime exports Cosmos does not have (the thunk pool,
+           IDynamicInterfaceCastable), on which the link would fail. -->
+      <IlcArg Condition="'$(CosmosOptimize)' != 'false'" Include="-O"/>
+      <IlcArg Condition="'$(CosmosOptimize)' == 'false'" Include="--scan"/>
       <!-- Generate map file for debugging symbol resolution -->
       <IlcArg Include="--map:$(IlcIntermediateOutputPath)$(AssemblyName).map.xml"/>
       <IlcArg Include="--preinitstatics"/> <!-- Implied by -O, but we rely on this for Limine requests. -->

@@ -490,6 +490,15 @@ internal static unsafe class InteropSysFilePlug
     [PlugMember]
     public static int CanGetHiddenFlag() => 0;
 
+    // Never called, since the first probe says no. An optimized kernel leaves the calls out; one
+    // built with CosmosOptimize off keeps them behind the test, and links against these two.
+
+    [PlugMember]
+    public static int LChflags(string path, uint flags) => Fail(PalError.ENOTSUP);
+
+    [PlugMember]
+    public static int FChflags(SafeHandle fd, uint flags) => Fail(PalError.ENOTSUP);
+
     /// <summary>Effective uid 0 matches the Uid the VFS reports on every node, keeping
     /// FileAttributes.ReadOnly evaluation on the owner branch.</summary>
     [PlugMember]

@@ -103,6 +103,14 @@
          embedded in the kernel project to override the default console font. -->
   </PropertyGroup>
 
+  <!-- Whether ILC optimizes the kernel, in every configuration: a kernel is
+       built in Debug by default, and it is several times slower without. A
+       project sets it to false to debug its code as it is written, with no
+       method inlined into its callers. -->
+  <PropertyGroup>
+    <CosmosOptimize Condition="'$(CosmosOptimize)' == ''">true</CosmosOptimize>
+  </PropertyGroup>
+
   <!-- Default kernel class name - inferred from RootNamespace or AssemblyName -->
   <PropertyGroup>
     <CosmosKernelClass Condition="'$(CosmosKernelClass)' == '' AND '$(RootNamespace)' != ''">$(RootNamespace).Kernel</CosmosKernelClass>

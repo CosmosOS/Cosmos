@@ -1,5 +1,5 @@
 ---
-source_hash: 24dfc48bd1d8b598536dcee440b53d3c1af4e5b2
+source_hash: 85bff775646355ae210690d8286223999f66e22c
 ---
 <a id="debugging-with-vs-code-and-qemu"></a>
 
@@ -32,6 +32,28 @@ source_hash: 24dfc48bd1d8b598536dcee440b53d3c1af4e5b2
 2. 在你的内核源代码中设置断点。
 3. 打开**运行和调试**视图，选择 **Debug x64 Kernel**（或 **Debug ARM64 Kernel**）。
 4. 按 F5。预启动任务会构建内核，以 `-s -S` 启动 QEMU（GDB 服务器，启动时冻结执行），然后调试器附加上去。执行会在你的断点处停下。
+
+---
+
+<a id="turning-the-optimizations-off"></a>
+
+## 关闭优化
+
+即使在 Debug 配置下，编译器也会优化内核。它会把较短的方法直接复制到调用它的代码中，这样的方法在内核里就不再有自己的代码：在其中设置的断点会落到别的行，单步执行也会跳过对它的调用。
+
+要按照你写的代码来调试，请在内核的 `.csproj` 中把 `CosmosOptimize` 设为 `false`，并且只对 Debug 配置生效：
+
+```xml
+<PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+  <CosmosOptimize>false</CosmosOptimize>
+</PropertyGroup>
+```
+
+`cosmos build` 和 VS Code 中的 F5 构建的就是这个配置，因此下一次构建就会采用该设置。Release 构建仍然是优化过的。
+
+该设置作用于整个内核，包括 .NET 和 Cosmos 的库，而且有代价。在一个小型基准测试中，内核的运行速度慢了 2 到 9 倍，ELF 从 6.7 MB 增大到 10.7 MB。找到 bug 之后，请移除该设置。
+
+对象在内存中停留的时间也会更长：一个方法读取过的对象会一直保留到该方法返回。因此，终结器的运行时间可能比在优化后的内核中更晚。
 
 ---
 

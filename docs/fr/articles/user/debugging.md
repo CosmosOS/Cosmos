@@ -1,5 +1,5 @@
 ---
-source_hash: 24dfc48bd1d8b598536dcee440b53d3c1af4e5b2
+source_hash: 85bff775646355ae210690d8286223999f66e22c
 ---
 <a id="debugging-with-vs-code-and-qemu"></a>
 
@@ -32,6 +32,28 @@ Le débogage du noyau passe par GDB à distance : QEMU expose un serveur GDB sur
 2. Placez des points d'arrêt dans le code source de votre noyau.
 3. Ouvrez la vue **Exécuter et déboguer** et sélectionnez **Debug x64 Kernel** (ou **Debug ARM64 Kernel**).
 4. Appuyez sur F5. La tâche préalable au lancement compile le noyau, démarre QEMU avec `-s -S` (serveur GDB, exécution figée au démarrage), puis le débogueur s'y attache. L'exécution s'arrête sur vos points d'arrêt.
+
+---
+
+<a id="turning-the-optimizations-off"></a>
+
+## Désactiver les optimisations
+
+Le compilateur optimise aussi le noyau dans la configuration Debug. Il recopie une méthode courte dans le code qui l'appelle, et cette méthode n'a alors plus de code à elle dans le noyau : un point d'arrêt placé dedans tombe sur une autre ligne, et le pas à pas saute son appel.
+
+Pour déboguer votre code tel que vous l'avez écrit, mettez `CosmosOptimize` à `false` dans le `.csproj` de votre noyau, pour la configuration Debug seulement :
+
+```xml
+<PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+  <CosmosOptimize>false</CosmosOptimize>
+</PropertyGroup>
+```
+
+`cosmos build` et F5 dans VS Code compilent cette configuration : le prochain build prend donc le réglage en compte. Un build Release reste optimisé.
+
+Le réglage s'applique à tout le noyau, bibliothèques de .NET et de Cosmos comprises, et il a un coût. Sur un petit banc d'essai, le noyau tournait deux à neuf fois plus lentement, et son ELF passait de 6,7 à 10,7 Mo. Retirez le réglage une fois le bug trouvé.
+
+Les objets restent aussi plus longtemps en mémoire : ce qu'une méthode a lu est conservé jusqu'à ce qu'elle se termine. Un finaliseur peut donc s'exécuter plus tard que dans le noyau optimisé.
 
 ---
 
