@@ -559,13 +559,14 @@ Retiring the conservative path is the keystone: once every thread can be scanned
 
 ## Tests
 
-The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 102 tests (`make test KERNEL=GarbageCollector`). Highlights:
+The kernel test suite in [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) runs 106 tests (`make test KERNEL=GarbageCollector`). Highlights:
 
 - exact collection accounting (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - weak and dependent handle behavior (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), and the handle store growing under two threads at once (`GC_HandleStore_ConcurrentSegmentGrowth`),
 - interior pointer roots (`GC_InteriorPointerRoot`, the acceptance test for #384, and `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed`),
 - statics reachability through the handle spine (`GC_StaticOnlyReachability`),
 - precise stack scanning and funclet frames (`GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`),
+- roots far up the collecting thread's stack, a thousand calls or sixty nested catches away from the collection, and in a register of a frame the precise scan cannot describe (`GC_DeepStack_*`, in `DeepStackTests.cs`),
 - the malloc heaps staying untouched (`GC_MallocHeapNotSwept`),
 - objects of a type the type loader builds while the kernel runs (`GC_RuntimeBuiltType_*`, in `RuntimeBuiltTypeTests.cs`): marked and kept with what they reference, found behind an interior pointer, kept on the pinned heap, and stepped over by the sweep by their size,
 - multithreaded allocation under repeated collections (`GC_MultithreadChurnUnderCollect`),

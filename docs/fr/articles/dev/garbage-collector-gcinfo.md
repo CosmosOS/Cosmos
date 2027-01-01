@@ -1,5 +1,5 @@
 ---
-source_hash: c93ff608c8ca103bc1f2377c9df1be04169ee59d
+source_hash: ea6a781e8878cfd53431dd3045aa9336986d2235
 ---
 <a id="overview"></a>
 
@@ -116,7 +116,7 @@ Une méthode qui détient une `ref` vers un tableau ajouterait un emplacement ma
 
 Le parcours remonte le thread déclencheur du GC un cadre à la fois. Pour chaque cadre, il dispose de deux entrées : l'IP (une adresse de retour qui pointe dans le code de cette méthode) et un `REGDISPLAY`, une structure qui contient l'état des registres de ce cadre. Les deux proviennent d'une mécanique construite pour le traitement des exceptions : le dérouleur CFI de [`ExceptionHelper.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Runtime/ExceptionHandling/ExceptionHelper.cs) reconstruit l'état des registres de l'appelant cadre par cadre, et un petit stub natif (`_native_capture_regdisplay`) initialise le `REGDISPLAY` de départ pour le propre cadre du parcours.
 
-La fonction qui mène le parcours est `PreciseScanCurrentThread` dans [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs), appelée depuis `ScanStackRoots` pour le seul thread déclencheur du GC. La remontée est plafonnée à 256 étapes de déroulement au-delà du premier cadre.
+La fonction qui mène le parcours est `PreciseScanCurrentThread` dans [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs), appelée depuis `ScanStackRoots` pour le seul thread déclencheur du GC. La remontée n'a pas de limite en nombre de cadres : chaque cadre plus ancien a un pointeur de pile plus élevé, donc le sommet de la pile la borne, et une limite laisserait sans marque les racines des cadres situés au-delà. Une remontée qui atteint ce sommet, comme elle le fait depuis le point d'entrée d'un thread, a signalé toutes les racines et s'arrête là.
 
 ```mermaid
 flowchart TD
@@ -126,8 +126,8 @@ flowchart TD
     (asm trampoline)"| STEP["Report nothing,
     step through"]
     LOOKUP -->|"no CFI at all
-    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan the rest
-    of this stack, then stop"]
+    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan this frame's registers
+    and the rest of this stack, then stop"]
     LOOKUP -->|yes| DECODE["GcInfoDecoder.EnumerateLiveSlots
     (REGDISPLAY, codeOffset)"]
     DECODE --> RESOLVE["Resolve each live slot to an address:
@@ -139,7 +139,9 @@ flowchart TD
     STEP --> UNWIND
     MARK --> UNWIND["UnwindOneFrameWithCFI():
     caller's REGDISPLAY + IP"]
-    UNWIND --> START
+    UNWIND -->|"a caller further up the stack"| START
+    UNWIND -->|"the top of the stack"| DONE["Every frame was scanned"]
+    UNWIND -->|"anything else"| FALLBACK
 ```
 
 Pour chaque emplacement signalé, le callback (`PreciseRootTrampoline`) fait l'une des deux choses suivantes :
@@ -147,7 +149,9 @@ Pour chaque emplacement signalé, le callback (`PreciseRootTrampoline`) fait l'u
 - Une référence ordinaire est passée directement à `TryMarkRoot` ; les vérifications habituelles de plage du tas et de `MethodTable` sont, sur une racine signalée précisément, une double précaution sans danger.
 - Un emplacement marqué `GC_CALL_INTERIOR` contient un pointeur au milieu d'un objet (un byref, la référence d'un span). Le callback le résout en l'objet qui le contient avec `GetParentObject`, qui trouve le segment contenant l'adresse dans l'une ou l'autre chaîne et le parcourt depuis son premier objet ; le mécanisme pas à pas se trouve dans [Ramasse-miettes : Pointeurs intérieurs](garbage-collector.md#interior-pointers). Le drapeau `GC_CALL_PINNED` de l'emplacement ne joue aucun rôle : il indique que l'emplacement est une variable locale épinglée (celle d'une instruction `fixed`), et non sur quel tas se trouve l'objet. Une adresse qui ne se trouve dans aucun objet ne marque rien. C'est la correction pour les objets atteignables uniquement par un byref (issue [#384](https://github.com/valentinbreiz/nativeaot-patcher/issues/384)).
 
-Les cadres sans GCInfo sont de deux sortes. Un trampoline asm écrit à la main qui porte encore des directives `.cfi` (`RhpCallCatchFunclet`, `RhpCallFilterFunclet`, `RhpCallFinallyFunclet`, `RhpThrowEx`) est traversé sans rien signaler : les cadres managés situés de part et d'autre couvrent ses emplacements de sauvegarde de registres, et l'objet d'exception en cours de propagation reste signalé, car des cadres managés plus profonds dans la pile (la variable locale d'exception du corps du funclet, le dispatcher managé `RhThrowEx` qu'appelle le stub) le détiennent dans des emplacements que décrit leur propre GCInfo. Un cadre sans aucune CFI (les stubs d'entrée d'interruption, le chargeur d'amorçage) termine la remontée : le parcours examine de façon conservatrice le reste de la plage de pile et s'arrête plutôt que de planter. La même fin conservatrice s'exécute si le dérouleur échoue en cours de remontée ou si la table des emplacements d'une méthode dépasse le tampon de taille fixe du décodeur. Deux sorties sont plus brutales : un cadre déroulé qui échoue aux vérifications de cohérence (une IP nulle, un pointeur de pile qui n'augmente pas ou qui sort de la pile) ou une remontée qui épuise son plafond de 256 cadres arrête le parcours sans fin conservatrice, et les cadres plus anciens ne sont pas parcourus pour cette collecte.
+Les cadres sans GCInfo sont de deux sortes. Un trampoline asm écrit à la main qui porte encore des directives `.cfi` (`RhpCallCatchFunclet`, `RhpCallFilterFunclet`, `RhpCallFinallyFunclet`, `RhpThrowEx`) est traversé sans rien signaler : les cadres managés situés de part et d'autre couvrent ses emplacements de sauvegarde de registres, et l'objet d'exception en cours de propagation reste signalé, car des cadres managés plus profonds dans la pile (la variable locale d'exception du corps du funclet, le dispatcher managé `RhThrowEx` qu'appelle le stub) le détiennent dans des emplacements que décrit leur propre GCInfo. Un cadre sans aucune CFI (les stubs d'entrée d'interruption, le chargeur d'amorçage) termine la remontée : le parcours examine de façon conservatrice ce qui reste de la pile et s'arrête plutôt que de planter. Il fait de même quand le dérouleur échoue en cours de remontée, quand la table des emplacements d'une méthode dépasse le tampon de taille fixe du décodeur, et quand un cadre déroulé échoue aux vérifications de cohérence (une IP nulle, un pointeur de pile qui n'augmente pas ou qui sort de la pile).
+
+Cette fin conservatrice (`ScanFromFrameConservatively`) couvre les registres du dernier cadre atteint, en plus de la pile au-dessus de son pointeur de pile. Ce que ce cadre, ou un plus ancien, garde dans un registre sauvegardé par l'appelé ne se trouve pas toujours dans cette partie de la pile : un cadre plus récent qui avait besoin du registre l'a sauvegardé dans son propre cadre, sous le point où cette fin commence. Le dérouleur a restauré ces registres dans le `REGDISPLAY`, et c'est là qu'ils sont lus.
 
 Les cadres de [funclet](gc-concepts/funclet.md) (corps catch, filter et finally) ne portent pas de GCInfo propre. Leur en-tête LSDA redirige vers l'enregistrement de la méthode principale, et l'offset de code est résolu par rapport au début de la méthode principale : le funclet est donc parcouru avec la table des emplacements du parent, sur le cadre où il s'exécute réellement. Les funclets de filtre s'exécutent en plein lancement d'exception, si bien que les emplacements non suivis du parent peuvent y être périmés et ne sont pas signalés (`NoReportUntracked`) ; les funclets catch et finally les signalent normalement, et le marquage est idempotent, si bien qu'un double signalement avec le cadre parent est sans danger.
 
@@ -180,5 +184,5 @@ D'ici là, les threads autres que le thread déclencheur du GC conservent le par
 | Stub `_native_capture_regdisplay` | `src/Cosmos.Kernel.Native.X64/CPU/ContextCapture.s`, `src/Cosmos.Kernel.Native.ARM64/CPU/ContextCapture.s`, [`ContextSwitchNative.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs) | initialise le `REGDISPLAY` de départ pour le thread déclencheur du GC |
 | `.dotnet_eh_table` conservée, avec `__dotnet_eh_table_start/end` | [`linker.x64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.x64.ld), [`linker.arm64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.arm64.ld) | le GCInfo est accessible à l'exécution via la LSDA de la FDE |
 | Parcours conservateur (threads immobilisés) | [`GarbageCollector.Mark.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.Mark.cs) | `ScanThreadStack` / `ScanMemoryRange` / `TryMarkRoot` ; ce qui reste en place jusqu'à l'arrivée du détournement |
-| Tests | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`, `GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`, `GC_InteriorPointerRoot`, `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed` |
+| Tests | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`, `GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`, `GC_DeepStack_*` (dans `DeepStackTests.cs`), `GC_InteriorPointerRoot`, `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed` |
 | Stub de détournement | pas encore écrit | [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385), phase 4 de l'epic |

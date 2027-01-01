@@ -1,5 +1,5 @@
 ---
-source_hash: 0df77318f523b2668685fda59035ddb40f6ac103
+source_hash: 2b6a8c06f4320749e2cac23c184495ad712236aa
 ---
 ![Une pose de 212 heures de la constellation d'Orion](images/orion-gc.jpg)
 
@@ -614,13 +614,14 @@ Retirer le chemin conservateur est la clé de voûte : une fois que chaque threa
 
 ## Tests
 
-La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 102 tests (`make test KERNEL=GarbageCollector`). Points saillants :
+La suite de tests du noyau dans [`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) exécute 106 tests (`make test KERNEL=GarbageCollector`). Points saillants :
 
 - comptabilité exacte des collectes (`GC_CollectBasic`, `GC_UnreachableExactCount`),
 - comportement des handles faibles et dépendants (`GC_WeakReference`, `GC_DependentHandle`, `GC_DependentHandleCleanup`), et magasin de handles qui grandit sous deux threads à la fois (`GC_HandleStore_ConcurrentSegmentGrowth`),
 - racines par pointeur intérieur (`GC_InteriorPointerRoot`, le test d'acceptation de #384, ainsi que `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed`),
 - atteignabilité des statiques via l'épine dorsale de handles (`GC_StaticOnlyReachability`),
 - parcours précis de la pile et cadres de funclet (`GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`),
+- racines situées loin dans la pile du thread qui collecte, à un millier d'appels ou soixante catch imbriqués de la collecte, et dans un registre d'un cadre que le parcours précis ne sait pas décrire (`GC_DeepStack_*`, dans `DeepStackTests.cs`),
 - tas malloc laissés intacts (`GC_MallocHeapNotSwept`),
 - objets d'un type que le chargeur de types construit pendant que le noyau tourne (`GC_RuntimeBuiltType_*`, dans `RuntimeBuiltTypeTests.cs`) : marqués et conservés avec ce qu'ils référencent, retrouvés derrière un pointeur intérieur, conservés sur le tas épinglé, et enjambés par le balayage selon leur taille,
 - allocation multithread sous des collectes répétées (`GC_MultithreadChurnUnderCollect`),

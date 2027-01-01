@@ -99,7 +99,7 @@ A method holding a `ref` into an array would add a slot flagged `INTERIOR`, and 
 
 The scan walks the GC-triggering thread one frame at a time. For each frame it has two inputs: the IP (a return address pointing into that method's code) and a `REGDISPLAY`, a struct holding this frame's register state. Both come from machinery built for exception handling: the CFI unwinder in [`ExceptionHelper.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Runtime/ExceptionHandling/ExceptionHelper.cs) reconstructs caller register state frame by frame, and a small native stub (`_native_capture_regdisplay`) seeds the initial `REGDISPLAY` for the scan's own frame.
 
-The driver is `PreciseScanCurrentThread` in [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs), dispatched from `ScanStackRoots` for the GC-triggering thread only. The walk is capped at 256 unwind steps past the first frame.
+The driver is `PreciseScanCurrentThread` in [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs), dispatched from `ScanStackRoots` for the GC-triggering thread only. The walk has no limit on the number of frames: every older frame has a higher stack pointer, so the top of the stack bounds it, and a limit would leave the roots of the frames above it unmarked. A walk that reaches that top, as it does from a thread's entry point, has reported every root and stops there.
 
 ```mermaid
 flowchart TD
@@ -109,8 +109,8 @@ flowchart TD
     (asm trampoline)"| STEP["Report nothing,
     step through"]
     LOOKUP -->|"no CFI at all
-    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan the rest
-    of this stack, then stop"]
+    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan this frame's registers
+    and the rest of this stack, then stop"]
     LOOKUP -->|yes| DECODE["GcInfoDecoder.EnumerateLiveSlots
     (REGDISPLAY, codeOffset)"]
     DECODE --> RESOLVE["Resolve each live slot to an address:
@@ -122,7 +122,9 @@ flowchart TD
     STEP --> UNWIND
     MARK --> UNWIND["UnwindOneFrameWithCFI():
     caller's REGDISPLAY + IP"]
-    UNWIND --> START
+    UNWIND -->|"a caller further up the stack"| START
+    UNWIND -->|"the top of the stack"| DONE["Every frame was scanned"]
+    UNWIND -->|"anything else"| FALLBACK
 ```
 
 Per reported slot, the callback (`PreciseRootTrampoline`) does one of two things:
@@ -130,7 +132,9 @@ Per reported slot, the callback (`PreciseRootTrampoline`) does one of two things
 - A plain reference is passed to `TryMarkRoot` directly; the usual heap-range and `MethodTable` checks are harmless belt and braces on a precisely reported root.
 - A slot flagged `GC_CALL_INTERIOR` holds a pointer into the middle of an object (a byref, a span's reference). The callback resolves it to the containing object with `GetParentObject`, which finds the segment holding the address in either chain and walks it from its first object; the step-by-step mechanism is in [Garbage Collector: Interior pointers](garbage-collector.md#interior-pointers). The slot's `GC_CALL_PINNED` flag plays no part: it says the slot is a pinned local (a `fixed` statement's), not which heap the object is on. An address that lies in no object marks nothing. This is the fix for objects reachable only through a byref (issue [#384](https://github.com/valentinbreiz/nativeaot-patcher/issues/384)).
 
-Frames without GCInfo come in two kinds. A hand-written asm trampoline that still carries `.cfi` directives (`RhpCallCatchFunclet`, `RhpCallFilterFunclet`, `RhpCallFinallyFunclet`, `RhpThrowEx`) is stepped through reporting nothing: the managed frames on either side cover its register save locations, and the in-flight exception object stays reported because managed frames deeper on the stack (the funclet body's exception local, the managed dispatcher `RhThrowEx` that the stub calls) hold it in slots their own GCInfo describes. A frame with no CFI at all (interrupt entry stubs, the bootloader) ends the walk: the scanner conservatively scans the remaining stack range and stops rather than crashing. The same conservative tail runs if the unwinder fails mid-walk or a method's slot table overflows the decoder's fixed buffer. Two exits are harsher: an unwound frame that fails the sanity checks (an IP of zero, a stack pointer that does not increase or leaves the stack) or a walk that exhausts its 256-frame cap stops the scan with no conservative tail, and any older frames go unscanned for that collection.
+Frames without GCInfo come in two kinds. A hand-written asm trampoline that still carries `.cfi` directives (`RhpCallCatchFunclet`, `RhpCallFilterFunclet`, `RhpCallFinallyFunclet`, `RhpThrowEx`) is stepped through reporting nothing: the managed frames on either side cover its register save locations, and the in-flight exception object stays reported because managed frames deeper on the stack (the funclet body's exception local, the managed dispatcher `RhThrowEx` that the stub calls) hold it in slots their own GCInfo describes. A frame with no CFI at all (interrupt entry stubs, the bootloader) ends the walk: the scanner conservatively scans what is left of the stack and stops rather than crashing. It does the same when the unwinder fails mid-walk, when a method's slot table overflows the decoder's fixed buffer, and when an unwound frame fails the sanity checks (an IP of zero, a stack pointer that does not increase or leaves the stack).
+
+This conservative tail (`ScanFromFrameConservatively`) covers the registers of the last frame the walk reached as well as the stack above its stack pointer. What that frame, or an older one, keeps in a callee-saved register is not always in that part of the stack: a younger frame that needed the register saved it in its own frame, below the point where the tail starts. The unwinder has restored those registers in the `REGDISPLAY`, so the tail reads them there.
 
 [Funclet](gc-concepts/funclet.md) frames (catch, filter, and finally bodies) carry no GCInfo of their own. Their LSDA header redirects to the main method's record, and the code offset is resolved against the main method's start, so the funclet is scanned with the parent's slot table on the frame it actually runs on. Filter funclets run mid-throw, so the parent's untracked slots may be stale there and are not reported (`NoReportUntracked`); catch and finally funclets report them normally, and marking is idempotent, so double-reporting with the parent frame is harmless.
 
@@ -159,5 +163,5 @@ Until then, threads other than the GC-triggering one keep the conservative scan 
 | `_native_capture_regdisplay` stub | `src/Cosmos.Kernel.Native.X64/CPU/ContextCapture.s`, `src/Cosmos.Kernel.Native.ARM64/CPU/ContextCapture.s`, [`ContextSwitchNative.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs) | seeds the initial `REGDISPLAY` for the GC-triggering thread |
 | `.dotnet_eh_table` kept, with `__dotnet_eh_table_start/end` | [`linker.x64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.x64.ld), [`linker.arm64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.arm64.ld) | GCInfo is reachable at runtime via the FDE LSDA |
 | Conservative scan (parked threads) | [`GarbageCollector.Mark.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.Mark.cs) | `ScanThreadStack` / `ScanMemoryRange` / `TryMarkRoot`; what remains until hijacking lands |
-| Tests | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`, `GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`, `GC_InteriorPointerRoot`, `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed` |
+| Tests | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`, `GC_PreciseStackScan`, `GC_FuncletNoFalseRoot`, `GC_FuncletNoCrashOnAllocInCatch`, `GC_StackScanPaddingStress`, `GC_DeepStack_*` (in `DeepStackTests.cs`), `GC_InteriorPointerRoot`, `GC_InteriorPointerRootMidTlab`, `GC_InteriorPointerRootPinnedHeap`, `GC_InteriorPointerRootFixed` |
 | Hijack stub | not yet written | [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385), phase 4 of the epic |
