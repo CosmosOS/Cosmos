@@ -236,13 +236,13 @@ public class Kernel : Sys.Kernel
 
     private static void TestTimerManagerWait10ms()
     {
-        // The receive loops of the network ring (DnsClient.ReceiveAll, the UDP
-        // and ICMP clients) poll with Wait(10) and count 10 ms per call, and
-        // every call after the first starts on the tick that ended the last
-        // one. Wait(1) puts the first call there too. From a tick, Wait(10)
-        // must last one tick of 10 ms: a tick that reports less than 10 ms
-        // makes every call two ticks long, and the PIT's reset divisor, a
-        // 55 ms tick, makes it 5.5 times as long.
+        // The receive loops of the network ring (the UDP and ICMP clients)
+        // poll with Wait(10) and count 10 ms per call, and every call after
+        // the first starts on the tick that ended the last one. Wait(1) puts
+        // the first call there too. From a tick, Wait(10) must last one tick
+        // of 10 ms: a tick that reports less than 10 ms makes every call two
+        // ticks long, and the PIT's reset divisor, a 55 ms tick, makes it 5.5
+        // times as long.
         TimerManager.Wait(1);
 
         long tsStart = Stopwatch.GetTimestamp();

@@ -410,6 +410,27 @@ public class Kernel : Sys.Kernel
     private const string FirstHost = "192.168.77.9";
     private const string SecondHost = "192.168.77.10";
 
+    // The cells on lookups at the same time: how long a client waits for an
+    // answer that is there or never comes, how long the two threads get to
+    // send their queries, then to end, which is past the 5 seconds a lookup
+    // without an answer takes, and how many clients ask at once.
+    private const int LookupWaitMilliseconds = 500;
+    private const int LookupQueriesMilliseconds = 2000;
+    private const int LookupOutcomeMilliseconds = 6000;
+    private const int ClientsAtOnce = 16;
+    private static string? s_firstLookup;
+    private static string? s_secondLookup;
+
+    // DNS_OtherAnswersDropped: the name it asks for, and where an answer
+    // holds the name's first letter and the low byte of the question's type,
+    // past the 12 bytes of the header and the 19 of the name.
+    private const string OtherAnswerName = "other.cosmos.test";
+    private const int OtherNameOffset = 13;
+    private const int OtherTypeOffset = 12 + 19 + 1;
+
+    // UDP_CloseKeepsNewerClient: the port its two clients bind.
+    private const ushort ReplacedClientPort = 6120;
+
     // Socket_ReportsItsKind: the ports of the listener it accepts from and of
     // its peer.
     private const ushort SocketKindListenPort = 6110;
@@ -516,7 +537,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 133);
+        TR.Start("Network Tests", expectedTests: 138);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -544,6 +565,7 @@ public class Kernel : Sys.Kernel
         TR.Run("UDP_SendPacket", TestUDPSendPacket);
         TR.Run("UDP_ReceivePacket", TestUDPReceivePacket);
         TR.Run("UDP_HandlerWaitsOnHeldLock", TestUDPHandlerWaitsOnHeldLock);
+        TR.Run("UDP_CloseKeepsNewerClient", TestUDPCloseKeepsNewerClient);
 
         // Packet seam (COSMOS0002): crafted packets through the public packet types
         TR.Run("PacketSeam_CraftedEchoRoundTrip", TestPacketSeamCraftedEchoRoundTrip);
@@ -741,6 +763,13 @@ public class Kernel : Sys.Kernel
         TR.Run("DNS_DotNetGetHostName", TestDotNetDnsGetHostName);
         TR.Run("DNS_DotNetUnknownHostThrows", TestDotNetDnsUnknownHostThrows);
         TR.Run("DNS_DotNetGetHostAddresses", TestDotNetDnsGetHostAddresses);
+
+        // Lookups at the same time, each with the answer to its own query,
+        // and the answers a lookup must not take
+        TR.Run("DNS_ClientsAtOnce", TestDNSClientsAtOnce);
+        TR.Run("DNS_LookupsFromTwoThreads", TestDNSLookupsFromTwoThreads);
+        TR.Run("DNS_QueriesHardToGuess", TestDNSQueriesHardToGuess);
+        TR.Run("DNS_OtherAnswersDropped", TestDNSOtherAnswersDropped);
 
         Log.WriteString("[Network Tests] All tests completed\n");
         TR.Finish();
@@ -8604,6 +8633,220 @@ public class Kernel : Sys.Kernel
         using (NetworkStackLock.Enter())
         {
             return TcpConnection.GetConnection((ushort)local.Port, (ushort)remote.Port, localAddress, remoteAddress);
+        }
+    }
+
+    // ==================== Lookups at the same time ====================
+
+    private static void TestUDPCloseKeepsNewerClient()
+    {
+        using CosmosUdpClient older = new(ReplacedClientPort);
+        using CosmosUdpClient newer = new(ReplacedClientPort);
+        older.Close();
+        bool kept = ReferenceEquals(ClientOn(ReplacedClientPort), newer);
+        newer.Close();
+        bool freed = ClientOn(ReplacedClientPort) is null;
+        Assert.True(kept && freed, "Closing a client should leave the port to the one bound since, whose own close frees it, got "
+            + (kept ? "kept" : "taken away") + " and " + (freed ? "freed" : "still bound"));
+    }
+
+    private static CosmosUdpClient? ClientOn(ushort port)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            return CosmosUdpClient.GetClient(port);
+        }
+    }
+
+    /// <summary>The addresses in the answer to the client's last query, or "null".</summary>
+    private static string ReadAnswer(DnsClient client)
+    {
+        List<Address>? addresses = client.ReceiveAll(LookupWaitMilliseconds);
+        return addresses is null ? "null" : string.Join(", ", addresses);
+    }
+
+    /// <summary>The addresses <see cref="DotNetDns"/> resolves a name to, or how the call ended.</summary>
+    private static string LookUp(string name)
+    {
+        string addresses = "";
+        string outcome = OutcomeOf(() => addresses = string.Join(", ", (object[])DotNetDns.GetHostAddresses(name)));
+        return outcome == "no exception" ? addresses : outcome;
+    }
+
+    private static void TestDNSClientsAtOnce()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            using DnsClient first = new();
+            using DnsClient second = new();
+            first.Connect(s_secondGateway);
+            second.Connect(s_secondGateway);
+
+            hosts.Addresses = [s_scriptedPeer];
+            first.SendQuery("atonce-first.cosmos.test");
+            hosts.Addresses = [s_keptArrayDecoy];
+            second.SendQuery("atonce-second.cosmos.test");
+            string secondRead = ReadAnswer(second);
+            string firstRead = ReadAnswer(first);
+            Assert.True(firstRead == FirstHost && secondRead == SecondHost,
+                "Two clients that ask at once should read " + FirstHost + " and " + SecondHost + ", got " + firstRead + " and " + secondRead);
+
+            // A client still open once Dns has resolved a name with its own.
+            string between = LookUp("atonce-between.cosmos.test");
+            hosts.Addresses = [s_scriptedPeer];
+            first.SendQuery("atonce-after.cosmos.test");
+            string after = ReadAnswer(first);
+            Assert.True(between == SecondHost && after == FirstHost,
+                "A client kept open across a call to Dns should read " + FirstHost + " after its " + SecondHost + ", got " + after + " after " + between);
+        });
+    }
+
+    private static void TestDNSLookupsFromTwoThreads()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            // Both queries are out before either gets its answer.
+            hosts.HoldQueries = true;
+            Volatile.Write(ref s_firstLookup, null);
+            Volatile.Write(ref s_secondLookup, null);
+            new Thread(() => Volatile.Write(ref s_firstLookup, LookUp("thread-first.cosmos.test"))).Start();
+            new Thread(() => Volatile.Write(ref s_secondLookup, LookUp("thread-second.cosmos.test"))).Start();
+
+            List<UdpPacket> queries = WaitForQueries(hosts, 2);
+            foreach (UdpPacket query in queries)
+            {
+                hosts.Addresses = NamedHosts.FirstLabelOf(query) == "thread-first" ? [s_scriptedPeer] : [s_keptArrayDecoy];
+                hosts.AnswerQuery(query);
+            }
+
+            long deadline = Stopwatch.GetTimestamp() + (LookupOutcomeMilliseconds * Stopwatch.Frequency / 1000);
+            while ((Volatile.Read(ref s_firstLookup) is null || Volatile.Read(ref s_secondLookup) is null) && Stopwatch.GetTimestamp() < deadline)
+            {
+                Thread.Sleep(1);
+            }
+
+            string first = Volatile.Read(ref s_firstLookup) ?? "still waiting";
+            string second = Volatile.Read(ref s_secondLookup) ?? "still waiting";
+            Assert.True(queries.Count == 2 && first == FirstHost && second == SecondHost,
+                "Two threads that resolve a name at once should get " + FirstHost + " and " + SecondHost + ", got " + first + " and " + second
+                + " after " + queries.Count + " queries");
+        });
+    }
+
+    /// <summary>The queries kept once there are <paramref name="count"/> of them, or after <see cref="LookupQueriesMilliseconds"/>.</summary>
+    private static List<UdpPacket> WaitForQueries(NamedHosts hosts, int count)
+    {
+        long deadline = Stopwatch.GetTimestamp() + (LookupQueriesMilliseconds * Stopwatch.Frequency / 1000);
+        List<UdpPacket> queries = QueriesOf(hosts);
+        while (queries.Count < count && Stopwatch.GetTimestamp() < deadline)
+        {
+            Thread.Sleep(1);
+            queries = QueriesOf(hosts);
+        }
+
+        return queries;
+    }
+
+    private static List<UdpPacket> QueriesOf(NamedHosts hosts)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            return [.. hosts.Held];
+        }
+    }
+
+    // What an answer forged without a look at the query has to guess: its
+    // port and its identifier (RFC 5452, section 9.2).
+    private static void TestDNSQueriesHardToGuess()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            hosts.HoldQueries = true;
+            List<DnsClient> clients = [];
+            for (int i = 0; i < ClientsAtOnce; i++)
+            {
+                DnsClient client = new();
+                clients.Add(client);
+                client.Connect(s_secondGateway);
+                client.SendQuery("guess.cosmos.test");
+            }
+
+            List<UdpPacket> queries = QueriesOf(hosts);
+            HashSet<ushort> ports = [];
+            int inSequence = 0;
+            int wideIdentifiers = 0;
+            for (int i = 0; i < queries.Count; i++)
+            {
+                ports.Add(queries[i].SourcePort);
+                inSequence += i > 0 && queries[i].SourcePort == queries[i - 1].SourcePort + 1 ? 1 : 0;
+                wideIdentifiers += queries[i].GetUdpData()[0] != 0 ? 1 : 0;
+            }
+
+            foreach (DnsClient client in clients)
+            {
+                client.Close();
+            }
+
+            // Drawn at random, a port follows the one before it once in
+            // 16,383 times, and an identifier is under 256 once in 256.
+            bool fromServerPort = ports.Contains(NamedHosts.NameServerPort);
+            Assert.True(queries.Count == ClientsAtOnce && ports.Count == ClientsAtOnce && !fromServerPort && inSequence < 3 && wideIdentifiers > ClientsAtOnce / 2,
+                ClientsAtOnce + " clients open at once should ask from as many ports, not in sequence, with 16-bit identifiers, got " + queries.Count + " queries from "
+                + ports.Count + " ports" + (fromServerPort ? ", 53 among them, " : ", ") + inSequence + " in sequence, " + wideIdentifiers + " identifiers over 255");
+        });
+    }
+
+    // RFC 5452, section 9.1: an answer counts when it comes from the server
+    // and port asked, with the identifier and the question of the query. One
+    // that differs is dropped, and the lookup goes on to the right one.
+    private static void TestDNSOtherAnswersDropped()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            hosts.HoldQueries = true;
+            List<string> taken = [];
+            CheckAnswerDropped(hosts, taken, "another identifier", s_secondGateway, NamedHosts.NameServerPort, message => message[0] ^= 1);
+            CheckAnswerDropped(hosts, taken, "an error under another identifier", s_secondGateway, NamedHosts.NameServerPort, message =>
+            {
+                message[0] ^= 1;
+                message[3] |= 3;
+            });
+            CheckAnswerDropped(hosts, taken, "another server", s_scriptedPeer, NamedHosts.NameServerPort, _ => { });
+            CheckAnswerDropped(hosts, taken, "another port", s_secondGateway, NamedHosts.NameServerPort + 1, _ => { });
+            CheckAnswerDropped(hosts, taken, "another name", s_secondGateway, NamedHosts.NameServerPort, message => message[OtherNameOffset] ^= 1);
+            CheckAnswerDropped(hosts, taken, "another type", s_secondGateway, NamedHosts.NameServerPort, message => message[OtherTypeOffset] = 28);
+            CheckAnswerDropped(hosts, taken, "no DNS header", s_secondGateway, NamedHosts.NameServerPort, change: null);
+            Assert.True(taken.Count == 0, "A lookup should drop an answer with something else than its query's and read " + SecondHost + ", got " + string.Join("; ", taken));
+        });
+    }
+
+    /// <summary>
+    /// Has a lookup get an answer that is not its own, which leads to
+    /// <see cref="FirstHost"/>, then its own, which leads to
+    /// <see cref="SecondHost"/>, and adds what it read to
+    /// <paramref name="taken"/> when that is not the second.
+    /// </summary>
+    /// <param name="change">What makes the message another query's, or <see langword="null"/> for four bytes of it.</param>
+    private static void CheckAnswerDropped(NamedHosts hosts, List<string> taken, string what, Address source, ushort sourcePort, Action<byte[]>? change)
+    {
+        using DnsClient client = new();
+        client.Connect(s_secondGateway);
+        client.SendQuery(OtherAnswerName);
+        UdpPacket query = QueriesOf(hosts)[^1];
+
+        hosts.Addresses = [s_scriptedPeer];
+        byte[] message = hosts.AnswerTo(query);
+        change?.Invoke(message);
+        NamedHosts.SendToAsker(query, source, sourcePort, change is null ? message[..4] : message);
+
+        hosts.Addresses = [s_keptArrayDecoy];
+        hosts.AnswerQuery(query);
+
+        string read = "";
+        string outcome = OutcomeOf(() => read = ReadAnswer(client));
+        if (read != SecondHost)
+        {
+            taken.Add(what + ": " + (outcome == "no exception" ? read : outcome));
         }
     }
 

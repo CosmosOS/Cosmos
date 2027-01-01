@@ -8,6 +8,7 @@
 */
 
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 using System.Text;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
@@ -185,8 +186,11 @@ public class DnsPacket : UdpPacket
     /// </summary>
     private const int MaxPointerJumps = 16;
 
-    // A byte, so a built query only ever populates the low byte of the 16-bit transaction ID.
-    private static byte s_transactionCounter = 1;
+    /// <summary>The port a DNS server listens on.</summary>
+    internal const ushort ServerPort = 53;
+
+    /// <summary>Length of the DNS header, in bytes.</summary>
+    internal const int HeaderLength = 12;
 
     /// <summary>
     /// The number of answer resource records announced in the header, parsed at construction.
@@ -204,8 +208,8 @@ public class DnsPacket : UdpPacket
     public ushort AdditionalRRs { get; private set; }
 
     /// <summary>
-    /// The 16-bit DNS transaction ID, parsed at construction. Packets built by this stack only ever
-    /// populate the low byte, from a static 8-bit counter.
+    /// The 16-bit DNS transaction ID, parsed at construction. A reply carries the one of the query
+    /// it answers, and a packet built by this stack a random one.
     /// </summary>
     public ushort TransactionID { get; private set; }
 
@@ -243,20 +247,35 @@ public class DnsPacket : UdpPacket
     }
 
     /// <summary>
-    /// Composes the UDP and DNS headers of a query between ports 53: a transaction ID taken from a
-    /// static 8-bit counter (only the low byte is ever populated), flags 0x0100 (recursion desired),
-    /// <paramref name="urlnb"/> questions and zero answer, authority and additional records. The
-    /// question section itself is written by subclasses. Lengths and checksums are computed by the
-    /// base constructors at construction and never recomputed.
+    /// Composes the UDP and DNS headers of a query between ports 53: a random transaction ID, flags
+    /// 0x0100 (recursion desired), <paramref name="urlnb"/> questions and zero answer, authority
+    /// and additional records. The question section itself is written by subclasses. Lengths and
+    /// checksums are computed by the base constructors at construction and never recomputed.
     /// </summary>
     /// <param name="source">The source address.</param>
     /// <param name="dest">The destination address (the DNS server).</param>
     /// <param name="urlnb">The number of questions announced in the header.</param>
     /// <param name="len">The length in bytes of the DNS payload following the 12-byte DNS header.</param>
     public DnsPacket(Address source, Address dest, ushort urlnb, ushort len)
-        : base(source, dest, 53, 53, (ushort)(len + 12))
+        : this(source, dest, ServerPort, urlnb, len)
     {
-        byte transactionID = s_transactionCounter++;
+    }
+
+    /// <summary>
+    /// Composes the headers of a query as the constructor above does, from the port the reply has
+    /// to come back to.
+    /// </summary>
+    /// <param name="source">The source address.</param>
+    /// <param name="dest">The destination address (the DNS server).</param>
+    /// <param name="sourcePort">The source port.</param>
+    /// <param name="urlnb">The number of questions announced in the header.</param>
+    /// <param name="len">The length in bytes of the DNS payload following the 12-byte DNS header.</param>
+    private protected DnsPacket(Address source, Address dest, ushort sourcePort, ushort urlnb, ushort len)
+        : base(source, dest, sourcePort, ServerPort, (ushort)(len + HeaderLength))
+    {
+        // All sixteen bits, and not a counter: a reply forged by a host that
+        // did not see the query has to guess it (RFC 5452, section 9.2).
+        int transactionID = RandomNumberGenerator.GetInt32(ushort.MaxValue + 1);
         RawData[DataOffset + 8] = (byte)((transactionID >> 8) & 0xFF);
         RawData[DataOffset + 9] = (byte)((transactionID >> 0) & 0xFF);
 
@@ -422,7 +441,20 @@ public class DnsPacketQuery : DnsPacket
     /// Defaults to <see cref="DnsRecordType.A"/>. This is independent of the IP version carrying
     /// the query: either version can ask for either address record.</param>
     public DnsPacketQuery(Address source, Address dest, string url, ushort recordType = DnsRecordType.A)
-        : base(source, dest, 1, (ushort)(url.Length + url.Split('.').Length + 1 + 4))
+        : this(source, dest, ServerPort, url, recordType)
+    {
+    }
+
+    /// <summary>
+    /// Composes a query as the constructor above does, from the port the reply has to come back to.
+    /// </summary>
+    /// <param name="source">The source address.</param>
+    /// <param name="dest">The destination address (the DNS server).</param>
+    /// <param name="sourcePort">The source port.</param>
+    /// <param name="url">The domain name to resolve.</param>
+    /// <param name="recordType">The record type to ask for, one of <see cref="DnsRecordType"/>.</param>
+    internal DnsPacketQuery(Address source, Address dest, ushort sourcePort, string url, ushort recordType)
+        : base(source, dest, sourcePort, 1, (ushort)(url.Length + url.Split('.').Length + 1 + 4))
     {
         int offset = 0;
 

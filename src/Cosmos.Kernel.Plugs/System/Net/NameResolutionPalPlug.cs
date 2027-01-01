@@ -79,7 +79,8 @@ public static class NameResolutionPalPlug
         }
         catch (InvalidOperationException)
         {
-            // No configured interface can reach the nameserver.
+            // No configured interface can reach the nameserver, or no UDP
+            // port is free to ask it from.
             return SocketError.NetworkUnreachable;
         }
 
@@ -153,8 +154,9 @@ public static class NameResolutionPalPlug
 
     /// <summary>
     /// Runs one lookup on its own client, so a caller of <see cref="Dns"/> does
-    /// not have to own resolver state. The client binds the DNS port for the
-    /// duration, which is why it is closed on every path out.
+    /// not have to own resolver state and lookups on several threads do not
+    /// meet. The client holds a UDP port for the duration, which is why it is
+    /// closed on every path out.
     /// </summary>
     private static List<Address>? Resolve(string name)
     {

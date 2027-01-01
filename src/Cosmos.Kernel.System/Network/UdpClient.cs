@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
 using Cosmos.Kernel.System.Timers;
@@ -14,14 +15,22 @@ public class UdpClient : IDisposable
 {
     private const ushort DynamicPortStart = 49152;
 
+    /// <summary>Where the dynamic range ends: the first port past the ones handed out.</summary>
+    private const ushort DynamicPortEnd = 65535;
+
     private static ushort s_nextPort = DynamicPortStart;
     private static readonly Dictionary<uint, UdpClient> s_clients = [];
 
-    private readonly int _localPort;
+    private int _localPort;
     private int _destinationPort;
     internal Address? _destination;
     internal readonly Queue<UdpPacket> _rxBuffer;
     private bool _disposed;
+
+    /// <summary>
+    /// The port the client's datagrams leave from and come back to, 0 when it is bound to none.
+    /// </summary>
+    private protected ushort LocalPort => (ushort)_localPort;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="UdpClient"/> class.
@@ -61,6 +70,41 @@ public class UdpClient : IDisposable
     }
 
     /// <summary>
+    /// Binds a client created without a port to a free one of the dynamic
+    /// range, the first from a random port on. Nobody who does not see the
+    /// client's datagrams knows the port, which an answer forged for it has
+    /// to name (RFC 5452, section 9.2). The port is found and taken in one
+    /// hold of the stack's lock, so two clients never get the same one.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Every port of the range is taken.</exception>
+    private protected void BindRandomPort()
+    {
+        // Drawn before the lock is taken: the generator's first use seeds
+        // it, which takes a few milliseconds.
+        int port = RandomNumberGenerator.GetInt32(DynamicPortStart, DynamicPortEnd);
+
+        using (NetworkStackLock.Enter())
+        {
+            for (int i = DynamicPortStart; i < DynamicPortEnd; i++)
+            {
+                if (s_clients.TryAdd((uint)port, this))
+                {
+                    _localPort = port;
+                    return;
+                }
+
+                port++;
+                if (port >= DynamicPortEnd)
+                {
+                    port = DynamicPortStart;
+                }
+            }
+        }
+
+        throw new InvalidOperationException("No UDP port of the dynamic range is free.");
+    }
+
+    /// <summary>
     /// Gets a dynamic port (simple incrementing approach for AOT compatibility).
     /// </summary>
     /// <param name="tries">How many consecutive ports to try before giving up.</param>
@@ -75,7 +119,7 @@ public class UdpClient : IDisposable
             for (int i = 0; i < tries; i++)
             {
                 ushort port = s_nextPort++;
-                if (s_nextPort >= 65535)
+                if (s_nextPort >= DynamicPortEnd)
                 {
                     s_nextPort = DynamicPortStart;
                 }
@@ -124,13 +168,17 @@ public class UdpClient : IDisposable
     }
 
     /// <summary>
-    /// Closes the active connection.
+    /// Closes the active connection. A client bound to the same port since
+    /// keeps it.
     /// </summary>
     public void Close()
     {
         using (NetworkStackLock.Enter())
         {
-            s_clients.Remove((uint)_localPort);
+            if (s_clients.TryGetValue((uint)_localPort, out UdpClient? client) && client == this)
+            {
+                s_clients.Remove((uint)_localPort);
+            }
         }
     }
 
