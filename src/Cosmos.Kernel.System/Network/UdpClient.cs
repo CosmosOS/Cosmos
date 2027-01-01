@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using System.Diagnostics.CodeAnalysis;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
@@ -19,8 +20,14 @@ public class UdpClient : IDisposable
     private const ushort DynamicPortEnd = 65535;
 
     private static ushort s_nextPort = DynamicPortStart;
-    private static readonly Dictionary<uint, UdpClient> s_clients = [];
 
+    /// <summary>
+    /// The clients bound to each port: one, or several whose addresses do not
+    /// conflict. Under the stack's lock.
+    /// </summary>
+    private static readonly Dictionary<uint, List<UdpClient>> s_clients = [];
+
+    private Address _localAddress = Address4.Zero;
     private int _localPort;
     private int _destinationPort;
     internal Address? _destination;
@@ -42,18 +49,15 @@ public class UdpClient : IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="UdpClient"/> class.
     /// </summary>
-    /// <param name="localPort">Local port.</param>
+    /// <param name="localPort">Local port, or 0 to bind the client to none.</param>
+    /// <exception cref="SocketException">Another client holds the port (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
     public UdpClient(int localPort)
     {
         _rxBuffer = new Queue<UdpPacket>(8);
 
-        _localPort = localPort;
         if (localPort > 0)
         {
-            using (NetworkStackLock.Enter())
-            {
-                s_clients[(uint)localPort] = this;
-            }
+            Bind(Address4.Zero, localPort);
         }
     }
 
@@ -67,6 +71,52 @@ public class UdpClient : IDisposable
     {
         _destination = dest;
         _destinationPort = destPort;
+    }
+
+    /// <summary>
+    /// Binds a client created without a port, or closed since, to
+    /// <paramref name="localPort"/> at <paramref name="localAddress"/>, or at
+    /// every address of its IP version when that is the unspecified one.
+    /// </summary>
+    /// <exception cref="SocketException">Another client holds the port at a conflicting address (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
+    internal void Bind(Address localAddress, int localPort)
+    {
+        ThrowIfDisposed();
+
+        if (!TryBind(localAddress, localPort))
+        {
+            throw new SocketException((int)SocketError.AddressAlreadyInUse);
+        }
+    }
+
+    private bool TryBind(Address localAddress, int localPort)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            if (!s_clients.TryGetValue((uint)localPort, out List<UdpClient>? clients))
+            {
+                clients = [];
+                s_clients.Add((uint)localPort, clients);
+            }
+
+            foreach (UdpClient client in clients)
+            {
+                if (LocalBinding.Conflicts(client._localAddress, localAddress))
+                {
+                    return false;
+                }
+            }
+
+            clients.Add(this);
+            _localAddress = localAddress;
+            _localPort = localPort;
+
+            // What came before the client was closed is not for what it does
+            // with the port next.
+            _rxBuffer.Clear();
+            return true;
+        }
     }
 
     /// <summary>
@@ -87,9 +137,8 @@ public class UdpClient : IDisposable
         {
             for (int i = DynamicPortStart; i < DynamicPortEnd; i++)
             {
-                if (s_clients.TryAdd((uint)port, this))
+                if (TryBind(Address4.Zero, port))
                 {
-                    _localPort = port;
                     return;
                 }
 
@@ -135,8 +184,8 @@ public class UdpClient : IDisposable
 
     /// <summary>
     /// Throws once <see cref="Dispose"/> has run. <see cref="Close"/> does not
-    /// arm this: closing only stops delivery to this client, and the DHCP flow
-    /// closes itself mid-exchange and keeps going.
+    /// arm this: closing only stops delivery to this client, and a DHCP client
+    /// binds its port again for its next exchange.
     /// </summary>
     private void ThrowIfDisposed()
     {
@@ -144,13 +193,31 @@ public class UdpClient : IDisposable
     }
 
     /// <summary>
-    /// Gets a UDP client running on the given port.
+    /// Gets the client a datagram is for: of the ones bound to its
+    /// destination port, the one whose address is the closest to the
+    /// datagram's. Under the stack's lock.
     /// </summary>
+    /// <param name="destination">Destination address.</param>
     /// <param name="destPort">Destination port.</param>
-    /// <returns>If a client is running on the given port, the <see cref="UdpClient"/>; otherwise, <see langword="null"/>.</returns>
-    internal static UdpClient? GetClient(ushort destPort)
+    /// <returns>The <see cref="UdpClient"/>, or <see langword="null"/> when none is bound to the port.</returns>
+    internal static UdpClient? GetClient(Address destination, ushort destPort)
     {
-        return s_clients.TryGetValue(destPort, out UdpClient? client) ? client : null;
+        UdpClient? closest = null;
+        if (s_clients.TryGetValue(destPort, out List<UdpClient>? clients))
+        {
+            int best = -1;
+            foreach (UdpClient client in clients)
+            {
+                int closeness = LocalBinding.Closeness(client._localAddress, destination);
+                if (closeness > best)
+                {
+                    best = closeness;
+                    closest = client;
+                }
+            }
+        }
+
+        return closest;
     }
 
     /// <summary>
@@ -175,7 +242,7 @@ public class UdpClient : IDisposable
     {
         using (NetworkStackLock.Enter())
         {
-            if (s_clients.TryGetValue((uint)_localPort, out UdpClient? client) && client == this)
+            if (s_clients.TryGetValue((uint)_localPort, out List<UdpClient>? clients) && clients.Remove(this) && clients.Count == 0)
             {
                 s_clients.Remove((uint)_localPort);
             }

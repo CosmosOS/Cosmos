@@ -1,5 +1,5 @@
 ---
-source_hash: 0fa76cf65d5865df54367d0b9fe148717227264c
+source_hash: b5c9d33b5358ba311ae20965f8288d720fb334ce
 ---
 <a id="network"></a>
 
@@ -155,7 +155,7 @@ if (second.IsValid
 }
 ```
 
-DHCP configure un adaptateur à la fois. `new DhcpClient()` effectue l'échange sur l'adaptateur principal et `new DhcpClient(adapter)` sur celui que désigne le handle ; dans les deux cas, les autres adaptateurs conservent leur configuration. `SendReleasePacket()` rend l'adresse de cet adaptateur au serveur et le laisse non configuré :
+DHCP configure un adaptateur à la fois. `new DhcpClient()` effectue l'échange sur l'adaptateur principal et `new DhcpClient(adapter)` sur celui que désigne le handle ; dans les deux cas, les autres adaptateurs conservent leur configuration. Vous pouvez créer d'avance un client par adaptateur, puis lancer leurs échanges l'un après l'autre : `SendDiscoverPacket()` lève une `SocketException` si un autre échange est encore en cours dans un autre thread. `SendReleasePacket()` rend l'adresse de cet adaptateur au serveur et le laisse non configuré :
 
 ```csharp
 NetworkAdapter second = NetworkManager.GetAdapter(1);
@@ -231,6 +231,10 @@ udpClient.Close();
 ![UDP](images/network-udp.png)
 
 Le constructeur, `Connect` et `Send` acceptent aussi un nom d'hôte, comme dans `udpClient.Send(message, message.Length, "example.com", 4242)`. Les datagrammes partent vers la première adresse du nom.
+
+Un port n'appartient qu'à un client à la fois. Créer un second client sur un port déjà pris lève une `SocketException` (`SocketError.AddressAlreadyInUse`), comme le fait .NET sur un PC. Le port reste pris jusqu'à l'appel de `Close` : fermez donc chaque client dont vous n'avez plus besoin.
+
+Deux clients peuvent partager un port si chacun est lié à sa propre adresse, avec `new UdpClient(new IPEndPoint(address, port))`. Chacun reçoit alors ce qui est envoyé à son adresse.
 
 <a id="tcp-client"></a>
 
@@ -315,6 +319,8 @@ listener.Stop();
 Certains clients envoient leur requête, puis ferment leur côté émission en attendant la réponse. `Read` renvoie 0 une fois la requête lue, et `Write` envoie toujours la réponse : la connexion prend fin quand vous appelez `Close`. Le flux d'un client accepté attend et échoue comme celui d'un client ([Client TCP](#tcp-client)), les rôles des deux bouts étant inversés.
 
 Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. Celui qui se connecte à un port que personne n'écoute est refusé aussitôt. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
+
+Deux listeners ne peuvent pas occuper le même port, sauf si chacun est lié à sa propre adresse. Tant que l'un écoute, appeler `Start` sur l'autre lève une `SocketException` (`SocketError.AddressAlreadyInUse`). Une fois le premier arrêté, un nouveau listener peut démarrer aussitôt sur ce port, même si des clients du premier sont encore connectés.
 
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte. C'est QEMU qui accepte cette connexion : tant que rien n'écoute sur le port de l'invité, le client se connecte, puis voit la connexion se fermer aussitôt.
 

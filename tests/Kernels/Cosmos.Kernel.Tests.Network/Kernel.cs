@@ -401,6 +401,20 @@ public class Kernel : Sys.Kernel
     private const ushort DroppedSocketListenPort = 6092;
     private const ushort DroppedSocketPeerPort = 40176;
     private const string MustNotListen = "InvalidOperationException: You may not perform this operation after calling the Listen method.";
+
+    // The cells on a port something holds: their ports, and the ones of their
+    // scripted clients.
+    private const ushort UdpInUsePort = 6130;
+    private const ushort UdpSharedPort = 6131;
+    private const ushort BindOncePort = 6132;
+    private const ushort BindOnceOtherPort = 6133;
+    private const ushort TcpInUsePort = 6134;
+    private const ushort ListenTakenPort = 6135;
+    private const ushort TcpSharedPort = 6136;
+    private const ushort ConnectBesideListenerPort = 6137;
+    private const ushort PortClientPort = 40200;
+    private const ushort PortLaterClientPort = 40201;
+    private static readonly string s_portInUse = SocketErrorOutcome(SocketError.AddressAlreadyInUse);
     private static string? s_connectCallOutcome;
 
     // The cells on a host name given to a client: the port they connect and
@@ -537,7 +551,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 138);
+        TR.Start("Network Tests", expectedTests: 146);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -551,6 +565,10 @@ public class Kernel : Sys.Kernel
 
         // A DHCP server as strict as the ones of home routers, which QEMU's is not
         TR.Run("DHCP_StrictServer", TestDHCPStrictServer);
+
+        // A client that waits for its turn beside another one, and the DHCP
+        // client port held by something else
+        TR.Run("DHCP_ClientsTakeTurns", TestDHCPClientsTakeTurns);
 
         // ICMP tests
         TR.Run("ICMP_PingGateway", TestICMPPingGateway);
@@ -724,6 +742,17 @@ public class Kernel : Sys.Kernel
         TR.Run("Socket_ConnectOnListener", TestSocketConnectOnListener);
         TR.Run("Socket_ConnectRetries", TestSocketConnectRetries);
         TR.Run("Socket_NewAtDroppedAddress", TestSocketNewAtDroppedAddress);
+
+        // A port something holds: refused to a second client, socket or
+        // listener, as .NET refuses it, and shared by sockets bound to
+        // different addresses, each with what was sent to its own
+        TR.Run("UDP_PortInUse", TestUDPPortInUse);
+        TR.Run("UDP_PortSharedByAddresses", TestUDPPortSharedByAddresses);
+        TR.Run("Socket_BindsOnce", TestSocketBindsOnce);
+        TR.Run("TCP_PortInUse", TestTCPPortInUse);
+        TR.Run("Socket_ListenOnTakenPort", TestSocketListenOnTakenPort);
+        TR.Run("TCP_PortSharedByAddresses", TestTCPPortSharedByAddresses);
+        TR.Run("TCP_ConnectToListeningPort", TestTCPConnectToListeningPort);
 
         // A host name given to a client: resolved, its addresses tried in
         // turn, and the errors of a name that leads nowhere
@@ -1034,6 +1063,44 @@ public class Kernel : Sys.Kernel
             Assert.True(server.RequestTransaction == server.OfferTransaction, "The request should carry the offer's transaction identifier");
             Assert.True(result != -1, "The server should acknowledge the request");
             Assert.True(adapter.IPConfig is { } config && config.Address == StrictDhcpServer.LeasedAddress, "The adapter should carry the leased address");
+        }
+        finally
+        {
+            NetworkStack.RemoveConfigIP(server);
+            NetworkManager.UnregisterDevice(server);
+        }
+    }
+
+    private static void TestDHCPClientsTakeTurns()
+    {
+        StrictDhcpServer server = new(new MacAddress(s_secondMac));
+        if (!NetworkManager.RegisterDevice(server))
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            // The later client is open beside the exchanges of the first one,
+            // and runs none.
+            using DhcpClient client = new(NetworkManager.GetAdapter(NetworkManager.DeviceCount - 1));
+            using DhcpClient later = new();
+            bool leased = client.SendDiscoverPacket() != -1;
+            Assert.True(leased, "A client should get its lease beside another client that is open");
+            if (!leased)
+            {
+                return;
+            }
+
+            string taken;
+            using (CosmosUdpClient holder = new(68))
+            {
+                taken = OutcomeOf(() => client.SendDiscoverPacket());
+            }
+
+            Assert.True(taken == s_portInUse, "An exchange should throw " + s_portInUse + " while another client holds port 68, got " + taken);
+            Assert.True(client.SendDiscoverPacket() != -1, "The same client should get a lease again once the port is free");
         }
         finally
         {
@@ -8165,6 +8232,330 @@ public class Kernel : Sys.Kernel
         }
     }
 
+    // ==================== Ports in use ====================
+
+    private static Socket NewSocket(ProtocolType protocol, DotNetAddressFamily family = DotNetAddressFamily.InterNetwork)
+    {
+        return new Socket(family, protocol == ProtocolType.Udp ? SocketType.Dgram : SocketType.Stream, protocol);
+    }
+
+    private static string OutcomeOfBind(Socket socket, IPAddress address, ushort port)
+    {
+        return OutcomeOf(() => socket.Bind(new IPEndPoint(address, port)));
+    }
+
+    /// <summary>Hands the stack a datagram of one byte sent to <paramref name="local"/>, as the kit worker hands it a received frame.</summary>
+    private static void DeliverDatagram(Address from, Address local, ushort port, byte payload)
+    {
+        UdpPacket datagram = new(from, local, PortClientPort, port, [payload]);
+        NetworkStack.HandlePacket(datagram.RawData, datagram.RawData.Length);
+    }
+
+    /// <summary>Reads the datagrams <see cref="DeliverDatagram"/> brought to a socket: their bytes, or "nothing".</summary>
+    private static string DatagramsOf(Socket socket)
+    {
+        List<byte> bytes = [];
+        byte[] buffer = new byte[4];
+        global::System.Net.EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+        while (socket.Available > 0 && bytes.Count < 8)
+        {
+            socket.ReceiveFrom(buffer, ref from);
+            bytes.Add(buffer[0]);
+        }
+
+        return bytes.Count == 0 ? "nothing" : string.Join(", ", bytes);
+    }
+
+    private static void TestUDPPortInUse()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        Socket first = NewSocket(ProtocolType.Udp);
+        Socket refused = NewSocket(ProtocolType.Udp);
+        try
+        {
+            first.Bind(new IPEndPoint(IPAddress.Any, UdpInUsePort));
+            string client = OutcomeOf(() => new DotNetUdpClient(UdpInUsePort).Close());
+            string clientAt = OutcomeOf(() => new DotNetUdpClient(new IPEndPoint(IPAddress.Any, UdpInUsePort)).Close());
+            string socket = OutcomeOfBind(refused, IPAddress.Any, UdpInUsePort);
+            string cosmos = OutcomeOf(() => new CosmosUdpClient(UdpInUsePort).Close());
+            Assert.True(client == s_portInUse && clientAt == s_portInUse && socket == s_portInUse && cosmos == s_portInUse,
+                "A port a socket holds should throw " + s_portInUse + ", got " + client + " and " + clientAt + " from UdpClient, " + socket
+                + " from Bind, " + cosmos + " from the Cosmos client");
+
+            DeliverDatagram(s_scriptedPeer, s_secondAddress, UdpInUsePort, 1);
+            string read = DatagramsOf(first);
+            Assert.True(read == "1", "The socket that holds the port should get its datagrams, got " + read);
+
+            // The refusals left nothing behind: the port is free once its
+            // socket closes, and the refused one may take it.
+            bool unbound = refused.LocalEndPoint is null;
+            first.Close();
+            string again = OutcomeOfBind(refused, IPAddress.Any, UdpInUsePort);
+            DeliverDatagram(s_scriptedPeer, s_secondAddress, UdpInUsePort, 2);
+            read = DatagramsOf(refused);
+            Assert.True(unbound && again == "no exception" && read == "2",
+                "A socket whose Bind was refused should be unbound and bind once the port is free, got " + (unbound ? "unbound" : "bound")
+                + ", then " + again + " and datagram " + read);
+        }
+        finally
+        {
+            first.Close();
+            refused.Close();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // .NET takes sockets bound to different addresses on one port, an IPv4
+    // and an IPv6 one among them, and refuses the unspecified address beside
+    // an address of its version.
+    private static void TestUDPPortSharedByAddresses()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Address? primary = NetworkManager.Primary.IPConfig?.Address;
+        if (!RegisterSecondAdapter(second).IsValid || primary is null || NetworkStack.LinkLocalOf(second) is not { } linkLocal)
+        {
+            Assert.Fail("Both adapters should have their addresses");
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Socket onPrimary = NewSocket(ProtocolType.Udp);
+        Socket onSecond = NewSocket(ProtocolType.Udp);
+        Socket overIPv6 = NewSocket(ProtocolType.Udp, DotNetAddressFamily.InterNetworkV6);
+        Socket onAny = NewSocket(ProtocolType.Udp);
+        try
+        {
+            string binds = OutcomeOfBind(onSecond, new IPAddress(s_secondAddress.ToBytes()), UdpSharedPort) + ", "
+                + OutcomeOfBind(onPrimary, new IPAddress(primary.ToBytes()), UdpSharedPort) + ", "
+                + OutcomeOfBind(overIPv6, IPAddress.IPv6Any, UdpSharedPort);
+            string any = OutcomeOfBind(onAny, IPAddress.Any, UdpSharedPort);
+            Assert.True(binds == "no exception, no exception, no exception" && any == s_portInUse,
+                "Two addresses and IPv6 should share a port, and 0.0.0.0 should throw " + s_portInUse + " beside them, got " + binds + ", then " + any);
+
+            DeliverDatagram(s_scriptedPeer, s_secondAddress, UdpSharedPort, 1);
+            DeliverDatagram(s_scriptedPeer, primary, UdpSharedPort, 2);
+            DeliverDatagram(s_client6, linkLocal, UdpSharedPort, 3);
+            string read = DatagramsOf(onSecond) + "; " + DatagramsOf(onPrimary) + "; " + DatagramsOf(overIPv6);
+            Assert.True(read == "1; 2; 3", "Each socket should get the datagram sent to its address, 1; 2; 3, got " + read);
+
+            // 0.0.0.0 and ::, as a server of both versions binds them.
+            onSecond.Close();
+            onPrimary.Close();
+            any = OutcomeOfBind(onAny, IPAddress.Any, UdpSharedPort);
+            DeliverDatagram(s_scriptedPeer, primary, UdpSharedPort, 4);
+            DeliverDatagram(s_client6, linkLocal, UdpSharedPort, 5);
+            read = DatagramsOf(onAny) + "; " + DatagramsOf(overIPv6);
+            Assert.True(any == "no exception" && read == "4; 5", "0.0.0.0 and :: should share a port, each with its version's datagram, 4; 5, got " + any + ", " + read);
+        }
+        finally
+        {
+            onPrimary.Close();
+            onSecond.Close();
+            overIPv6.Close();
+            onAny.Close();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestSocketBindsOnce()
+    {
+        string invalid = SocketErrorOutcome(SocketError.InvalidArgument);
+        foreach (ProtocolType protocol in new[] { ProtocolType.Udp, ProtocolType.Tcp })
+        {
+            Socket socket = NewSocket(protocol);
+            socket.Bind(new IPEndPoint(IPAddress.Any, BindOncePort));
+            string same = OutcomeOfBind(socket, IPAddress.Any, BindOncePort);
+            string other = OutcomeOfBind(socket, IPAddress.Any, BindOnceOtherPort);
+            int port = (socket.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+            Assert.True(same == invalid && other == invalid && port == BindOncePort,
+                "A bound " + protocol + " socket should throw " + invalid + " and stay on port " + BindOncePort + ", got " + same + " for its port, "
+                + other + " for another, and port " + port);
+            socket.Close();
+
+            // A new socket at the closed one's address starts unbound, and
+            // both ports are free.
+            ConstructAgain(socket, DotNetAddressFamily.InterNetwork, protocol == ProtocolType.Udp ? SocketType.Dgram : SocketType.Stream, protocol);
+            bool unbound = socket.LocalEndPoint is null;
+            Socket beside = NewSocket(protocol);
+            string again = OutcomeOfBind(socket, IPAddress.Any, BindOncePort) + ", " + OutcomeOfBind(beside, IPAddress.Any, BindOnceOtherPort);
+            Assert.True(unbound && again == "no exception, no exception",
+                "A new " + protocol + " socket at a closed one's address should be unbound and both ports free, got " + (unbound ? "unbound" : "bound") + ", " + again);
+            socket.Close();
+            beside.Close();
+        }
+
+        // A Connect takes a free port, which binds the socket too.
+        Socket connected = NewSocket(ProtocolType.Udp);
+        connected.Connect(new IPAddress(s_scriptedPeer.ToBytes()), PortClientPort);
+        string afterConnect = OutcomeOfBind(connected, IPAddress.Any, BindOncePort);
+        connected.Close();
+        Assert.True(afterConnect == invalid, "A UDP socket that connected should throw " + invalid + " from Bind, got " + afterConnect);
+    }
+
+    private static void TestTCPPortInUse()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        DotNetTcpListener first = new(IPAddress.Any, TcpInUsePort);
+        DotNetTcpListener refused = new(IPAddress.Any, TcpInUsePort);
+        Socket socket = NewSocket(ProtocolType.Tcp);
+        ScriptedTcpPeer peer = PeerOf(second, TcpInUsePort, PortClientPort);
+        ScriptedTcpPeer later = PeerOf(second, TcpInUsePort, PortLaterClientPort);
+        Socket? accepted = null;
+        try
+        {
+            first.Start();
+            string start = OutcomeOf(refused.Start);
+            string bind = OutcomeOfBind(socket, IPAddress.Any, TcpInUsePort);
+            string startAgain = OutcomeOf(first.Start) + ", " + OutcomeOf(() => first.Start(1));
+            Assert.True(start == s_portInUse && bind == s_portInUse && startAgain == "no exception, no exception",
+                "A port a listener holds should throw " + s_portInUse + " from a second Start and from Bind, and starting the first again do nothing, got "
+                + start + ", " + bind + ", then " + startAgain);
+
+            peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            peer.Send(TcpFlags.ACK);
+            if (!first.Server.Poll(1_000_000, SelectMode.SelectRead))
+            {
+                Assert.Fail("The listener that holds the port should get its client");
+                return;
+            }
+
+            // A server that stopped starts again beside the connection it
+            // accepted, which keeps the port and does not listen.
+            accepted = first.AcceptSocket();
+            first.Stop();
+            string restart = OutcomeOf(refused.Start);
+            later.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            later.Send(TcpFlags.ACK);
+            bool reached = restart == "no exception" && refused.Server.Poll(1_000_000, SelectMode.SelectRead);
+            Assert.True(reached && accepted.Connected, "The refused listener should start and get a client once the port is free, beside a connection of the first, got "
+                + restart + ", " + (reached ? "a client" : "no client") + ", the connection " + (accepted.Connected ? "open" : "closed"));
+        }
+        finally
+        {
+            accepted?.Close(0);
+            socket.Close();
+            first.Stop();
+            refused.Stop();
+            peer.Remove();
+            later.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // Two sockets bind a port nobody listens on, as in .NET, and the first
+    // that listens gets it.
+    private static void TestSocketListenOnTakenPort()
+    {
+        Socket first = NewSocket(ProtocolType.Tcp);
+        Socket late = NewSocket(ProtocolType.Tcp);
+        string binds = OutcomeOfBind(first, IPAddress.Any, ListenTakenPort) + ", " + OutcomeOfBind(late, IPAddress.Any, ListenTakenPort);
+        string listens = OutcomeOf(() => first.Listen(1)) + ", " + OutcomeOf(() => late.Listen(1));
+        first.Close();
+        string again = OutcomeOf(() => late.Listen(1));
+        late.Close();
+        Assert.True(binds == "no exception, no exception" && listens == "no exception, " + s_portInUse && again == "no exception",
+            "Of two sockets bound to a port, the second that listens should throw " + s_portInUse + " until the first closes, got " + binds
+            + " from Bind, " + listens + " from Listen, then " + again);
+    }
+
+    private static void TestTCPPortSharedByAddresses()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Address? primary = NetworkManager.Primary.IPConfig?.Address;
+        if (!RegisterSecondAdapter(second).IsValid || primary is null || NetworkStack.LinkLocalOf(second) is not { } linkLocal)
+        {
+            Assert.Fail("Both adapters should have their addresses");
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        // The listener the clients below are not for opens the port first.
+        DotNetTcpListener onPrimary = new(new IPAddress(primary.ToBytes()), TcpSharedPort);
+        DotNetTcpListener overIPv6 = new(IPAddress.IPv6Any, TcpSharedPort);
+        DotNetTcpListener onSecond = new(new IPAddress(s_secondAddress.ToBytes()), TcpSharedPort);
+        DotNetTcpListener onAny = new(IPAddress.Any, TcpSharedPort);
+        try
+        {
+            string starts = OutcomeOf(onPrimary.Start) + ", " + OutcomeOf(overIPv6.Start) + ", " + OutcomeOf(onSecond.Start);
+            string any = OutcomeOf(onAny.Start);
+            Assert.True(starts == "no exception, no exception, no exception" && any == s_portInUse,
+                "Two addresses and IPv6 should share a port, and 0.0.0.0 should throw " + s_portInUse + " beside them, got " + starts + ", then " + any);
+
+            MacAddress clientMac = new(s_scriptedPeerMac);
+            CacheHost(s_scriptedPeer, clientMac);
+            using (NetworkStackLock.Enter())
+            {
+                NeighborCache.Update(s_client6, clientMac);
+            }
+
+            CheckClientConnects(second, onSecond.Server, s_scriptedPeer, clientMac, s_secondAddress, TcpSharedPort, PortClientPort, "A client of the second address");
+            CheckClientConnects(second, overIPv6.Server, s_client6, clientMac, linkLocal, TcpSharedPort, PortClientPort, "A client over IPv6");
+            Assert.True(!onPrimary.Pending(), "The first address's listener should get no client of the others");
+        }
+        finally
+        {
+            onPrimary.Stop();
+            overIPv6.Stop();
+            onSecond.Stop();
+            onAny.Stop();
+            ForgetHosts(s_scriptedPeer);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // A kernel that listens on a port connects to the same port of another
+    // host, and starts to listen on one while it connects to it.
+    private static void TestTCPConnectToListeningPort()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        DotNetTcpListener before = new(IPAddress.Any, ConnectBesideListenerPort);
+        DotNetTcpListener during = new(IPAddress.Any, ConnectBesideListenerPort);
+        Socket socket = NewSocket(ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            before.Start();
+            if (StartConnect(primary, socket, ConnectBesideListenerPort) is not { } started)
+            {
+                return;
+            }
+
+            peer = started.Peer;
+            before.Stop();
+            string start = OutcomeOf(during.Start);
+            peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: started.Acknowledgment);
+            string connect = WaitConnectOutcome();
+            Assert.True(start == "no exception" && connect == "no exception" && socket.Connected,
+                "A Connect to a port the kernel listens on and a Start on the port it connects to should both go through, got " + connect + " and " + start);
+        }
+        finally
+        {
+            before.Stop();
+            during.Stop();
+            socket.Close(0);
+            peer?.Remove();
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
     // ==================== Host names in the clients ====================
 
     /// <summary>
@@ -8641,6 +9032,7 @@ public class Kernel : Sys.Kernel
     private static void TestUDPCloseKeepsNewerClient()
     {
         using CosmosUdpClient older = new(ReplacedClientPort);
+        older.Close();
         using CosmosUdpClient newer = new(ReplacedClientPort);
         older.Close();
         bool kept = ReferenceEquals(ClientOn(ReplacedClientPort), newer);
@@ -8654,7 +9046,7 @@ public class Kernel : Sys.Kernel
     {
         using (NetworkStackLock.Enter())
         {
-            return CosmosUdpClient.GetClient(port);
+            return CosmosUdpClient.GetClient(Address4.Zero, port);
         }
     }
 

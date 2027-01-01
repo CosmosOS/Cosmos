@@ -348,21 +348,48 @@ public static class SocketPlug
     private static bool HasPeerClosed(TcpConnection sm) =>
         sm.Status is Status.CLOSE_WAIT or Status.LAST_ACK or Status.CLOSING or Status.TIME_WAIT or Status.CLOSED;
 
+    // Refuses what bind(2) refuses, before the socket keeps anything: one
+    // whose bind was refused may bind again once the port is free.
     [PlugMember]
     public static void Bind(Socket aThis, global::System.Net.EndPoint localEP)
     {
         int id = GetId(aThis);
         ProtocolType proto = GetProtocol(aThis);
-        var ipep = (IPEndPoint)localEP;
-        s_endpoints[id] = ipep;
-        s_localEndPoints[id] = ipep;
+        IPEndPoint ipep = (IPEndPoint)localEP;
 
+        // Bound already, by a Bind or by the Connect or the SendTo that took
+        // a free port. A second client would leave the first one's port held
+        // with nothing to close it.
+        if (s_localEndPoints.ContainsKey(id))
+        {
+            throw new SocketException((int)SocketError.InvalidArgument);
+        }
+
+        Address address = ToKernelAddress(ipep.Address);
         if (proto == ProtocolType.Udp)
         {
-            // Create UDP client with the bound port
-            var client = new KernelUdpClient(ipep.Port);
+            // Nobody holds port 0: a client on it is in no table.
+            KernelUdpClient client = new();
+            if (ipep.Port > 0)
+            {
+                client.Bind(address, ipep.Port);
+            }
+
             s_udpClients[id] = client;
         }
+        else if (TcpConnection.IsListening(address, (ushort)ipep.Port))
+        {
+            throw new SocketException((int)SocketError.AddressAlreadyInUse);
+        }
+
+        s_endpoints[id] = ipep;
+        s_localEndPoints[id] = ipep;
+    }
+
+    private static Address ToKernelAddress(IPAddress address)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        return address.AddressFamily == AddressFamily.InterNetwork ? new Address4(bytes) : new Address6(bytes);
     }
 
     [PlugMember]
@@ -376,10 +403,11 @@ public static class SocketPlug
             // connection ended or not, as with listen(2).
             if (!s_tcpStateMachines.TryGetValue(id, out TcpConnection? sm))
             {
-                StartTcp(aThis);
-                sm = s_tcpStateMachines[id];
+                StartListening(id, backlog);
+                return;
             }
-            else if (sm.Status != Status.LISTEN)
+
+            if (sm.Status != Status.LISTEN)
             {
                 throw new SocketException((int)SocketError.InvalidArgument);
             }
@@ -388,27 +416,18 @@ public static class SocketPlug
         }
     }
 
-    public static void StartTcp(Socket aThis)
+    // The port was free when the socket bound it, but a bound socket does not
+    // hold it: another one may listen there since.
+    private static void StartListening(int id, int backlog)
     {
-        int id = GetId(aThis);
         if (!s_endpoints.TryGetValue(id, out IPEndPoint? ep))
         {
             Log.WriteString("[SocketPlug] Socket not bound\n");
             throw new InvalidOperationException("Socket not bound");
         }
 
-        // Under the stack's lock while the connection joins the table: the
-        // kit worker looks connections up in it, and must not find this one
-        // before it listens.
-        TcpConnection sm;
-        using (NetworkStackLock.Enter())
-        {
-            sm = TcpConnection.CreateConnection((ushort)ep.Port, 0, Address4.Zero, Address4.Zero);
-            sm.LocalEndPoint.Port = (ushort)ep.Port;
-            sm.Status = Status.LISTEN;
-        }
-
-        s_tcpStateMachines[id] = sm;
+        s_tcpStateMachines[id] = TcpConnection.TryOpenListener(ToKernelAddress(ep.Address), (ushort)ep.Port, backlog)
+            ?? throw new SocketException((int)SocketError.AddressAlreadyInUse);
     }
 
     /// <summary>
@@ -558,15 +577,30 @@ public static class SocketPlug
         // Create UDP client if not exists
         if (!s_udpClients.TryGetValue(id, out var client))
         {
-            int localPort = KernelUdpClient.GetDynamicPort();
-            client = new KernelUdpClient(localPort);
-            s_udpClients[id] = client;
-            s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
+            client = BindDynamicPort(id);
         }
 
         client.Connect(destination, port);
 
         s_remoteEndPoints[id] = new IPEndPoint(address, port);
+    }
+
+    // Binds a UDP socket that connects or sends before a Bind to a free port,
+    // found and taken in one hold of the stack's lock: another thread's
+    // socket bound to it in between would make this one throw.
+    private static KernelUdpClient BindDynamicPort(int id)
+    {
+        int localPort;
+        KernelUdpClient client;
+        using (NetworkStackLock.Enter())
+        {
+            localPort = KernelUdpClient.GetDynamicPort();
+            client = new KernelUdpClient(localPort);
+        }
+
+        s_udpClients[id] = client;
+        s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
+        return client;
     }
 
     // The address a socket connects to, an IPv4 one: an IPv6 one throws what
@@ -610,40 +644,38 @@ public static class SocketPlug
         Address localAddress = NetworkManager.Primary.IPConfig?.Address
             ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
 
-        // Create endpoint if not bound
-        s_endpoints.TryAdd(id, new IPEndPoint(address, port));
-
-        StartTcp(aThis);
-        TcpConnection sm = s_tcpStateMachines[id];
-
-        sm.RemoteEndPoint.Address = remoteAddress;
-        sm.RemoteEndPoint.Port = (ushort)port;
-        sm.LocalEndPoint.Address = localAddress;
-        sm.LocalEndPoint.Port = TcpConnection.GetDynamicPort();
-
-        s_remoteEndPoints[id] = new IPEndPoint(address, sm.RemoteEndPoint.Port);
-        s_localEndPoints[id] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
-
         // Simple sequence number generation
         uint sequenceNumber = (uint)(1000 + id);
 
-        // Fill TCB
-        sm.TCB.SndUna = sequenceNumber;
-        sm.TCB.SndNxt = sequenceNumber;
-        sm.TCB.SndWnd = TcpConnection.TcpWindowSize;
-        sm.TCB.SndUp = 0;
-        sm.TCB.SndWl1 = 0;
-        sm.TCB.SndWl2 = 0;
-        sm.TCB.ISS = sequenceNumber;
+        // Under the stack's lock until the connection has its status: one in
+        // LISTEN, which a new one starts in, would hold a port meanwhile, and
+        // the kit worker may deliver the SYN|ACK as soon as the SYN leaves.
+        TcpConnection sm;
+        using (NetworkStackLock.Enter())
+        {
+            sm = TcpConnection.CreateConnection(TcpConnection.GetDynamicPort(), (ushort)port, localAddress, remoteAddress);
 
-        sm.TCB.RcvNxt = 0;
-        sm.TCB.RcvWnd = TcpConnection.TcpWindowSize;
-        sm.TCB.RcvUp = 0;
-        sm.TCB.IRS = 0;
+            // Fill TCB
+            sm.TCB.SndUna = sequenceNumber;
+            sm.TCB.SndNxt = sequenceNumber;
+            sm.TCB.SndWnd = TcpConnection.TcpWindowSize;
+            sm.TCB.SndUp = 0;
+            sm.TCB.SndWl1 = 0;
+            sm.TCB.SndWl2 = 0;
+            sm.TCB.ISS = sequenceNumber;
 
-        // Set status BEFORE sending packet to avoid race condition
-        // (the kit worker may deliver the SYN|ACK as soon as the SYN leaves)
-        sm.Status = Status.SYN_SENT;
+            sm.TCB.RcvNxt = 0;
+            sm.TCB.RcvWnd = TcpConnection.TcpWindowSize;
+            sm.TCB.RcvUp = 0;
+            sm.TCB.IRS = 0;
+
+            sm.Status = Status.SYN_SENT;
+        }
+
+        s_tcpStateMachines[id] = sm;
+        s_remoteEndPoints[id] = new IPEndPoint(address, sm.RemoteEndPoint.Port);
+        s_localEndPoints[id] = new IPEndPoint(new IPAddress(sm.LocalEndPoint.Address.ToBytes()), sm.LocalEndPoint.Port);
+
         sm.SendEmptyPacket(TcpFlags.SYN);
 
         // The wait is for the handshake to end, not for ESTABLISHED: a peer
@@ -822,11 +854,7 @@ public static class SocketPlug
 
         if (!s_udpClients.TryGetValue(id, out var client))
         {
-            // Create a UDP client if not exists
-            int localPort = KernelUdpClient.GetDynamicPort();
-            client = new KernelUdpClient(localPort);
-            s_udpClients[id] = client;
-            s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
+            client = BindDynamicPort(id);
         }
 
         ThrowIfRangeInvalid(buffer, offset, size);
@@ -842,10 +870,7 @@ public static class SocketPlug
         // An IPv6 address too, which Connect refuses: the stack hands a socket
         // the datagrams of both versions that reach its port, and a server
         // answers at the address ReceiveFrom gave it.
-        byte[] addressBytes = ipep.Address.GetAddressBytes();
-        Address destination = ipep.AddressFamily == AddressFamily.InterNetwork ? new Address4(addressBytes) : new Address6(addressBytes);
-
-        client.Send(data, destination, ipep.Port);
+        client.Send(data, ToKernelAddress(ipep.Address), ipep.Port);
         NetworkStack.Update();
 
         return size;
@@ -1036,6 +1061,15 @@ public static class SocketPlug
             {
                 CloseTcp(aThis, timeout);
             }
+
+            // Also those of a TCP socket that was only bound: a new socket at
+            // its address would read as bound. A socket with any end point
+            // has a local one.
+            if (s_localEndPoints.Remove(id))
+            {
+                s_endpoints.Remove(id);
+                s_remoteEndPoints.Remove(id);
+            }
         }
 
         s_receiveTimeouts.Remove(id);
@@ -1050,9 +1084,6 @@ public static class SocketPlug
             client.Close();
             s_udpClients.Remove(id);
         }
-        s_endpoints.Remove(id);
-        s_localEndPoints.Remove(id);
-        s_remoteEndPoints.Remove(id);
     }
 
     public static void CloseTcp(Socket aThis, int timeout)
@@ -1067,9 +1098,6 @@ public static class SocketPlug
         {
             TcpConnection.RemoveConnection(sm);
             s_tcpStateMachines.Remove(id);
-            s_endpoints.Remove(id);
-            s_localEndPoints.Remove(id);
-            s_remoteEndPoints.Remove(id);
             return;
         }
         else if (sm.Status == Status.CLOSING)
@@ -1084,9 +1112,6 @@ public static class SocketPlug
             RemoveOrDetach(sm);
 
             s_tcpStateMachines.Remove(id);
-            s_endpoints.Remove(id);
-            s_localEndPoints.Remove(id);
-            s_remoteEndPoints.Remove(id);
             return;
         }
 
@@ -1139,10 +1164,6 @@ public static class SocketPlug
             RemoveOrDetach(sm);
             s_tcpStateMachines.Remove(id);
         }
-
-        s_endpoints.Remove(id);
-        s_localEndPoints.Remove(id);
-        s_remoteEndPoints.Remove(id);
     }
 
     // Removes a closed connection, or detaches one still closing for TcpConnection to

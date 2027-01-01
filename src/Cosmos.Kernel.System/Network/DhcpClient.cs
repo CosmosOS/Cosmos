@@ -8,6 +8,7 @@
 *                   Port of Cosmos Code.
 */
 
+using System.Net.Sockets;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.System.Network.Protocols.IPv4;
 using Cosmos.Kernel.System.Network.Protocols.IPv4.Dhcp;
@@ -20,7 +21,9 @@ namespace Cosmos.Kernel.System.Network;
 /// Obtains an IPv4 configuration for one network adapter from a DHCP server:
 /// the primary adapter by default, or the one handed to the constructor. The
 /// exchange leaves through that adapter alone and only that adapter's
-/// configuration is touched; every other adapter keeps its own.
+/// configuration is touched; every other adapter keeps its own. The client
+/// holds the DHCP client port for the time of an exchange only, so a kernel
+/// may keep one client per adapter and run their exchanges in turn.
 /// </summary>
 public sealed class DhcpClient : UdpClient
 {
@@ -49,7 +52,7 @@ public sealed class DhcpClient : UdpClient
     /// Initializes a client for the primary adapter, <see cref="NetworkManager.Primary"/>
     /// as of each exchange.
     /// </summary>
-    public DhcpClient() : base(68)
+    public DhcpClient()
     {
     }
 
@@ -58,7 +61,7 @@ public sealed class DhcpClient : UdpClient
     /// exchange runs, so a device withdrawn in between is reported then.
     /// </summary>
     /// <param name="adapter">Handle to the adapter to configure, from <see cref="NetworkManager.GetAdapter(int)"/>.</param>
-    public DhcpClient(NetworkAdapter adapter) : base(68)
+    public DhcpClient(NetworkAdapter adapter)
     {
         _adapter = adapter;
     }
@@ -112,21 +115,16 @@ public sealed class DhcpClient : UdpClient
             if (messageType == AckMessageType)
             {
                 Apply(device, packet);
-                Close();
                 return waited;
             }
 
             if (messageType == NakMessageType)
             {
                 Serial.WriteString("[DHCP] Request declined by the server (NAK), no lease.\n");
-                Close();
                 return NoLease;
             }
         }
 
-        // No reply in time: stop receiving on the client port, so the frames
-        // that keep arriving are not queued for nobody.
-        Close();
         return NoLease;
     }
 
@@ -164,7 +162,6 @@ public sealed class DhcpClient : UdpClient
         Transmit(dhcpRelease, device);
 
         NetworkStack.RemoveConfigIP(device);
-        Close();
     }
 
     /// <summary>
@@ -178,18 +175,31 @@ public sealed class DhcpClient : UdpClient
     /// <exception cref="InvalidOperationException">The adapter names no
     /// registered device, or the server answered with an offer or an ACK that
     /// carries no client address.</exception>
+    /// <exception cref="SocketException">Another client holds the DHCP client
+    /// port (<see cref="SocketError.AddressAlreadyInUse"/>): one whose
+    /// exchange runs on another thread, or a UDP client bound to it.</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     public int SendDiscoverPacket()
     {
         INetworkDevice device = RequireDevice();
 
-        // The stack hands a device's frames up only once it listens on it, and
-        // a device with no address yet has to hear the offer all the same.
-        NetworkStack.Listen(device);
+        Bind(Address4.Zero, UdpPacket.DhcpClientPort);
+        try
+        {
+            // The stack hands a device's frames up only once it listens on it, and
+            // a device with no address yet has to hear the offer all the same.
+            NetworkStack.Listen(device);
 
-        DhcpDiscover dhcpDiscover = new(device.MacAddress);
-        Transmit(dhcpDiscover, device);
+            DhcpDiscover dhcpDiscover = new(device.MacAddress);
+            Transmit(dhcpDiscover, device);
 
-        return Receive(device);
+            return Receive(device);
+        }
+        finally
+        {
+            // Nobody reads the replies that still come.
+            Close();
+        }
     }
 
     /// <summary>

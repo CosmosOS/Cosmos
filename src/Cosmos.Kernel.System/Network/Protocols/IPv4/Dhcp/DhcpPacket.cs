@@ -197,7 +197,7 @@ public class DhcpPacket : UdpPacket
     {
         DhcpPacket dhcpPacket = new(packetData);
 
-        UdpClient? receiver = UdpClient.GetClient(dhcpPacket.DestinationPort);
+        UdpClient? receiver = UdpClient.GetClient(dhcpPacket.DestinationIP, dhcpPacket.DestinationPort);
         receiver?.ReceiveData(dhcpPacket);
     }
 

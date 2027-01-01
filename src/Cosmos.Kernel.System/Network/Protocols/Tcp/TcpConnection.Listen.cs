@@ -40,6 +40,28 @@ internal partial class TcpConnection
     private int _backlog = MaximumBacklog;
 
     /// <summary>
+    /// Adds a connection in LISTEN on a port to the table, unless another
+    /// one listens there (<see cref="IsListening"/>): looked up and added in
+    /// one hold of the stack's lock, so that one of two threads gets the
+    /// port. Any thread.
+    /// </summary>
+    /// <returns>The listening connection, or <see langword="null"/> when the port is taken.</returns>
+    internal static TcpConnection? TryOpenListener(Address localIp, ushort localPort, int backlog)
+    {
+        using (NetworkStackLock.Enter())
+        {
+            if (IsListening(localIp, localPort))
+            {
+                return null;
+            }
+
+            TcpConnection listener = CreateConnection(localPort, 0, localIp, Address4.Zero);
+            listener.Listen(backlog);
+            return listener;
+        }
+    }
+
+    /// <summary>
     /// Puts the connection in LISTEN on its local port. The port holds up to
     /// <paramref name="backlog"/> connections for <see cref="TryAccept"/>,
     /// handshakes in progress included, cut to 1 to
