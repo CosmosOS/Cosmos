@@ -529,6 +529,50 @@ public class TcpConnectionTest
     }
 
     [TestFixture]
+    public class GetDynamicPort : TcpConnectionTest
+    {
+        private const int First = TcpConnection.DynamicPortStart;
+        private const int Last = 65534;
+
+        private readonly List<TcpConnection> _taken = [];
+
+        [TearDown]
+        public void GiveBack()
+        {
+            foreach (TcpConnection connection in _taken)
+            {
+                TcpConnection.RemoveConnection(connection);
+            }
+
+            _taken.Clear();
+        }
+
+        [Test]
+        public void WhenOnePortIsLeft_ReturnsIt_ThenZeroOnceTaken()
+        {
+            const int Left = 50123;
+            for (int port = First; port <= Last; port++)
+            {
+                if (port != Left)
+                {
+                    Take(port);
+                }
+            }
+
+            Assert.That(TcpConnection.GetDynamicPort(), Is.EqualTo(Left));
+
+            Take(Left);
+
+            Assert.That(TcpConnection.GetDynamicPort(), Is.Zero);
+        }
+
+        private void Take(int port)
+        {
+            _taken.Add(TcpConnection.CreateConnection((ushort)port, 80, new Address4(1, 2, 3, 4), new Address4(5, 6, 7, 8)));
+        }
+    }
+
+    [TestFixture]
     public class AdvanceDataOffset : TcpConnectionTest
     {
         [Test]

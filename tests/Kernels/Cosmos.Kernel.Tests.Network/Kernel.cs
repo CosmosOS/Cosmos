@@ -415,6 +415,18 @@ public class Kernel : Sys.Kernel
     private const ushort PortClientPort = 40200;
     private const ushort PortLaterClientPort = 40201;
     private static readonly string s_portInUse = SocketErrorOutcome(SocketError.AddressAlreadyInUse);
+
+    // The cells on port 0: the ports the stack picks a free one from, the one
+    // UDP_LastFreePort leaves, how many in a row TCP_FreePortPastTaken takes,
+    // the port it connects to, and the port of the host that sends each
+    // datagram back, with the one the last datagram came from.
+    private const int FirstFreePort = 49152;
+    private const int LastFreePort = 65534;
+    private const int OnlyFreePort = 50123;
+    private const int TakenInARow = 20;
+    private const ushort PastTakenPeerPort = 6138;
+    private const ushort EchoHostPort = 7000;
+    private static int s_echoedPort;
     private static string? s_connectCallOutcome;
 
     // The cells on a host name given to a client: the port they connect and
@@ -551,7 +563,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 146);
+        TR.Start("Network Tests", expectedTests: 151);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -753,6 +765,15 @@ public class Kernel : Sys.Kernel
         TR.Run("Socket_ListenOnTakenPort", TestSocketListenOnTakenPort);
         TR.Run("TCP_PortSharedByAddresses", TestTCPPortSharedByAddresses);
         TR.Run("TCP_ConnectToListeningPort", TestTCPConnectToListeningPort);
+
+        // Port 0, which asks for a free one: given by Bind and by a
+        // listener's Start, sent from and answered, and found as long as one
+        // of the range is left
+        TR.Run("Socket_BindPortZero", TestSocketBindPortZero);
+        TR.Run("UDP_PortZeroAnswered", TestUDPPortZeroAnswered);
+        TR.Run("UDP_LastFreePort", TestUDPLastFreePort);
+        TR.Run("TcpListener_PortZero", TestTcpListenerPortZero);
+        TR.Run("TCP_FreePortPastTaken", TestTCPFreePortPastTaken);
 
         // A host name given to a client: resolved, its addresses tried in
         // turn, and the errors of a name that leads nowhere
@@ -8554,6 +8575,304 @@ public class Kernel : Sys.Kernel
             peer?.Remove();
             UnregisterPrimaryAdapter(primary);
         }
+    }
+
+    // ==================== Port 0 ====================
+
+    private static int PortOf(global::System.Net.EndPoint? endPoint)
+    {
+        return (endPoint as IPEndPoint)?.Port ?? -1;
+    }
+
+    private static bool IsFreePort(int port)
+    {
+        return port is >= FirstFreePort and <= LastFreePort;
+    }
+
+    private static void TestSocketBindPortZero()
+    {
+        string invalid = SocketErrorOutcome(SocketError.InvalidArgument);
+        foreach (ProtocolType protocol in new[] { ProtocolType.Udp, ProtocolType.Tcp })
+        {
+            foreach (IPAddress address in new[] { IPAddress.Any, IPAddress.Loopback, IPAddress.IPv6Any })
+            {
+                Socket socket = NewSocket(protocol, address.AddressFamily);
+                Socket beside = NewSocket(protocol, address.AddressFamily);
+                IPEndPoint asked = new(address, 0);
+                string binds = OutcomeOf(() => socket.Bind(asked)) + ", " + OutcomeOfBind(beside, address, 0);
+                int port = PortOf(socket.LocalEndPoint);
+                int other = PortOf(beside.LocalEndPoint);
+                bool sameAddress = socket.LocalEndPoint is IPEndPoint bound && bound.Address.Equals(address);
+                Assert.True(binds == "no exception, no exception" && IsFreePort(port) && IsFreePort(other) && port != other && sameAddress,
+                    "Two " + protocol + " sockets bound to port 0 of " + address + " should each get a free port there, got " + binds + ", ports "
+                    + port + " and " + other + (sameAddress ? "" : ", at another address"));
+
+                string again = OutcomeOfBind(socket, address, 0);
+                int kept = PortOf(socket.LocalEndPoint);
+                Assert.True(again == invalid && kept == port && asked.Port == 0,
+                    "A second Bind should throw " + invalid + " and change no port, got " + again + ", port " + kept + " after " + port
+                    + ", and " + asked.Port + " in the end point given to Bind");
+                socket.Close();
+                beside.Close();
+            }
+        }
+    }
+
+    private static void TestUDPPortZeroAnswered()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        IPEndPoint echo = new(new IPAddress(s_scriptedPeer.ToBytes()), EchoHostPort);
+        DotNetUdpClient onPort = new(0);
+        DotNetUdpClient onEndPoint = new(new IPEndPoint(IPAddress.Any, 0));
+        DotNetUdpClient connected = new(0);
+        Socket socket = NewSocket(ProtocolType.Udp);
+        try
+        {
+            CacheHost(s_scriptedPeer, new MacAddress(s_scriptedPeerMac));
+            second.Taken = EchoDatagram;
+            connected.Connect(echo);
+            socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+
+            CheckEchoAnswers("UdpClient(0)", onPort.Client, echo);
+            CheckEchoAnswers("UdpClient(IPEndPoint)", onEndPoint.Client, echo);
+            CheckEchoAnswers("UdpClient(0) once connected", connected.Client, null);
+            CheckEchoAnswers("A socket bound to port 0", socket, echo);
+
+            using CosmosUdpClient client = new();
+            client.Connect(s_scriptedPeer, EchoHostPort);
+            CheckEchoAnswers("The Cosmos UdpClient()", client);
+            using CosmosUdpClient clientTo = new(s_scriptedPeer, EchoHostPort);
+            CheckEchoAnswers("The Cosmos UdpClient(Address, int)", clientTo);
+        }
+        finally
+        {
+            second.Taken = null;
+            onPort.Close();
+            onEndPoint.Close();
+            connected.Close();
+            socket.Close();
+            ForgetHosts(s_scriptedPeer);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // A host of the second adapter's network that sends each datagram back to
+    // the port it came from.
+    private static void EchoDatagram(byte[] frame)
+    {
+        const int EtherTypeOffset = 12;
+        const int IPv4ProtocolOffset = 23;
+        const byte UdpProtocol = 17;
+        if (frame[EtherTypeOffset] == 0x08 && frame[EtherTypeOffset + 1] == 0x00 && frame[IPv4ProtocolOffset] == UdpProtocol)
+        {
+            UdpPacket sent = new(frame);
+            s_echoedPort = sent.SourcePort;
+            UdpPacket answer = new(sent.DestinationIP, sent.SourceIP, sent.DestinationPort, sent.SourcePort, sent.GetUdpData());
+            NetworkStack.HandlePacket(answer.RawData, answer.RawData.Length);
+        }
+    }
+
+    /// <summary>Has a socket send a byte to the echo host, <paramref name="echo"/> or the one it connected to, and checks the port it leaves from and its answer.</summary>
+    private static void CheckEchoAnswers(string what, Socket socket, IPEndPoint? echo)
+    {
+        s_echoedPort = -1;
+        int port = PortOf(socket.LocalEndPoint);
+        if (echo is null)
+        {
+            socket.Send([7], 0, 1, SocketFlags.None);
+        }
+        else
+        {
+            socket.SendTo([7], 0, 1, SocketFlags.None, echo);
+        }
+
+        bool answered = socket.Poll(500_000, SelectMode.SelectRead);
+        Assert.True(IsFreePort(port) && s_echoedPort == port && answered,
+            what + " should send from the free port LocalEndPoint gives and read its answer, got port " + port + ", sent from " + s_echoedPort
+            + ", " + (answered ? "answered" : "no answer"));
+    }
+
+    /// <summary>The same with the Cosmos client, twice: its first Send takes the port, and the next one keeps it.</summary>
+    private static void CheckEchoAnswers(string what, CosmosUdpClient client)
+    {
+        CosmosEndPoint from = new(Address4.Zero, 0);
+        s_echoedPort = -1;
+        client.Send([7]);
+        bool answered = client.Receive(ref from, 500) is not null;
+        int port = s_echoedPort;
+        client.Send([8]);
+        bool answeredAgain = client.Receive(ref from, 500) is not null;
+        Assert.True(IsFreePort(port) && s_echoedPort == port && answered && answeredAgain,
+            what + " should send from one free port and read its answers, sent from " + port + " then " + s_echoedPort
+            + ", " + (answered ? "answered" : "no answer") + " then " + (answeredAgain ? "answered" : "no answer"));
+    }
+
+    private static void TestUDPLastFreePort()
+    {
+        List<CosmosUdpClient> holders = [];
+        Socket last = NewSocket(ProtocolType.Udp);
+        Socket refused = NewSocket(ProtocolType.Udp);
+        Socket unbound = NewSocket(ProtocolType.Udp);
+        try
+        {
+            for (int port = FirstFreePort; port <= LastFreePort; port++)
+            {
+                if (port != OnlyFreePort && CosmosUdpClient.GetClient(Address4.Zero, (ushort)port) is null)
+                {
+                    holders.Add(new CosmosUdpClient(port));
+                }
+            }
+
+            string bind = OutcomeOfBind(last, IPAddress.Any, 0);
+            int bound = PortOf(last.LocalEndPoint);
+            Assert.True(bind == "no exception" && bound == OnlyFreePort,
+                "Port 0 should get the last free port, " + OnlyFreePort + ", got " + bind + ", port " + bound);
+
+            string second = OutcomeOfBind(refused, IPAddress.Any, 0);
+            string connect = OutcomeOf(() => unbound.Connect(new IPAddress(s_scriptedPeer.ToBytes()), EchoHostPort));
+            string lookup = OutcomeOf(() => new DnsClient().Dispose());
+            bool left = refused.LocalEndPoint is null && unbound.LocalEndPoint is null;
+            Assert.True(second == s_portInUse && connect == s_portInUse && lookup.StartsWith("InvalidOperationException") && left,
+                "With no free port, Bind and Connect should throw " + s_portInUse + " and leave the socket unbound, and DnsClient() InvalidOperationException, got "
+                + second + ", " + connect + ", " + lookup + (left ? "" : ", a socket bound"));
+
+            last.Close();
+            string again = OutcomeOfBind(refused, IPAddress.Any, 0);
+            bound = PortOf(refused.LocalEndPoint);
+            Assert.True(again == "no exception" && bound == OnlyFreePort, "The refused socket should get the port once it is free, got " + again + ", port " + bound);
+        }
+        finally
+        {
+            last.Close();
+            refused.Close();
+            unbound.Close();
+            foreach (CosmosUdpClient holder in holders)
+            {
+                holder.Dispose();
+            }
+        }
+    }
+
+    private static void TestTcpListenerPortZero()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        DotNetTcpListener listener = new(IPAddress.Any, 0);
+        DotNetTcpListener beside = new(IPAddress.Any, 0);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            int before = PortOf(listener.LocalEndpoint);
+            string starts = OutcomeOf(listener.Start) + ", " + OutcomeOf(beside.Start);
+            int port = PortOf(listener.LocalEndpoint);
+            int other = PortOf(beside.LocalEndpoint);
+            Assert.True(before == 0 && starts == "no exception, no exception" && IsFreePort(port) && IsFreePort(other) && port != other,
+                "Two listeners on port 0 should each have a free port once started, and 0 before, got " + before + " before, " + starts + ", ports " + port + " and " + other);
+
+            peer = PeerOf(second, (ushort)port, PortClientPort);
+            peer.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+            peer.Send(TcpFlags.ACK);
+            bool reached = listener.Server.Poll(1_000_000, SelectMode.SelectRead);
+            Assert.True(reached && !beside.Pending(), "A client of the port LocalEndpoint gives should reach that listener alone, got "
+                + (reached ? "a client" : "no client") + (beside.Pending() ? ", one on the other" : ""));
+        }
+        finally
+        {
+            listener.Stop();
+            beside.Stop();
+            peer?.Remove();
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    // A kernel with many connections open: the ports the stack would give next
+    // are all taken, before a listener on port 0 and before a Connect.
+    private static void TestTCPFreePortPastTaken()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        List<TcpConnection> taken = [];
+        DotNetTcpListener listener = new(IPAddress.Any, 0);
+        Socket socket = NewSocket(ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            TakeNextPorts(taken);
+            string start = OutcomeOf(listener.Start);
+            int listening = PortOf(listener.LocalEndpoint);
+            Assert.True(start == "no exception" && IsFreePort(listening) && !HoldsPort(taken, listening),
+                "A listener on port 0 should get a free port past " + TakenInARow + " taken ones, got " + start + ", port " + listening);
+
+            TakeNextPorts(taken);
+            if (StartConnect(primary, socket, PastTakenPeerPort) is not { } started)
+            {
+                return;
+            }
+
+            peer = started.Peer;
+            peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: started.Acknowledgment);
+            string connect = WaitConnectOutcome();
+            int local = PortOf(socket.LocalEndPoint);
+            Assert.True(connect == "no exception" && IsFreePort(local) && !HoldsPort(taken, local) && local != listening,
+                "Connect should leave from a free port past " + TakenInARow + " taken ones, got " + connect + ", port " + local);
+        }
+        finally
+        {
+            listener.Stop();
+            socket.Close(0);
+            peer?.Remove();
+            foreach (TcpConnection connection in taken)
+            {
+                TcpConnection.RemoveConnection(connection);
+            }
+
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    /// <summary>Takes the next <see cref="TakenInARow"/> ports the stack would give, each for a connection that ended and that its socket still holds.</summary>
+    private static void TakeNextPorts(List<TcpConnection> taken)
+    {
+        int port = TcpConnection.GetDynamicPort();
+        for (int i = 0; i < TakenInARow; i++)
+        {
+            port = port >= LastFreePort ? FirstFreePort : port + 1;
+            using (NetworkStackLock.Enter())
+            {
+                TcpConnection connection = TcpConnection.CreateConnection((ushort)port, PortClientPort, s_secondAddress, s_scriptedPeer);
+                connection.Status = Status.CLOSED;
+                taken.Add(connection);
+            }
+        }
+    }
+
+    private static bool HoldsPort(List<TcpConnection> connections, int port)
+    {
+        foreach (TcpConnection connection in connections)
+        {
+            if (connection.LocalEndPoint.Port == port)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ==================== Host names in the clients ====================

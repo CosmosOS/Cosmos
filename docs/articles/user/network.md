@@ -217,6 +217,8 @@ The constructor, `Connect` and `Send` also take a host name, as in `udpClient.Se
 
 A port belongs to one client at a time. Creating a second client on a port that is taken throws a `SocketException` (`SocketError.AddressAlreadyInUse`), as .NET does on a PC. The port stays taken until you call `Close`, so close each client you are done with.
 
+Pass port 0, as in `new UdpClient(0)`, to get any free port, and read which one from `((IPEndPoint)udpClient.Client.LocalEndPoint!).Port`. A client created without a port, with `new UdpClient()`, takes a free one when it first sends or connects.
+
 Two clients can share a port when each is bound to an address of its own, with `new UdpClient(new IPEndPoint(address, port))`. Each one then receives what is sent to its address.
 
 ## TCP client
@@ -300,6 +302,8 @@ Some clients send their request and then shut down their sending side while they
 A listening port answers several clients at once. Each client's handshake opens a connection of its own, which waits for `AcceptTcpClient` to hand it out, in the order the clients came, and keeps what its client sent until then. `Start(backlog)` sets how many connections the port holds, handshakes in progress included, 64 at most (`Start()` asks for the most). A client that comes while the port holds that many gets no answer, and its stack tries again a second or more later. One that connects to a port nobody listens on is refused at once. `Stop` resets the connections nobody accepted, and an `AcceptTcpClient` blocked on another thread throws a `SocketException`.
 
 Two listeners cannot hold the same port, unless each is bound to an address of its own. While one listens, calling `Start` on the other throws a `SocketException` (`SocketError.AddressAlreadyInUse`). Once the first has stopped, a new listener can start on that port at once, even if clients of the first one are still connected.
+
+With port 0, `Start` picks a free port. Read which one from `((IPEndPoint)listener.LocalEndpoint).Port` once the listener has started.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host. QEMU itself accepts that connection, so while nothing listens on the guest's port, the client connects and then sees the connection close at once.
 
