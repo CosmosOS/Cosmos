@@ -50,4 +50,4 @@ Cosmos gen2 compilait l'IL C# en assembleur x86 au moyen d'**IL2CPU**, un transp
 
 ## Licence
 
-[BSD 3-Clause](LICENSE), la licence d'origine de Cosmos. Copyright (c) 2007-2026, CosmosOS, COSMOS Project.
+[BSD 3-Clause](LICENSE), la licence d'origine de Cosmos. Copyright (c) 2007-2027, CosmosOS, COSMOS Project.

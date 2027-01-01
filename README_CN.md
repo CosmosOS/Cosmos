@@ -50,4 +50,4 @@ Cosmos gen2 通过自定义的转译器 **IL2CPU** 把 C# IL 编译为 x86 汇�
 
 ## 许可证
 
-[BSD 3-Clause](LICENSE)，即 Cosmos 最初的许可证。Copyright (c) 2007-2026, CosmosOS, COSMOS Project.
+[BSD 3-Clause](LICENSE)，即 Cosmos 最初的许可证。Copyright (c) 2007-2027, CosmosOS, COSMOS Project.
