@@ -1,7 +1,7 @@
 ---
-source_hash: 26f24e56dc8fa0ad7fd165dbdc7104d1e2f29d01
+source_hash: 4146284e81bbd688eac3d1697ce706cd6ba9101b
 ---
-`Cosmos.Build.GCC` compile les sources C en fichiers objets, qui sont ensuite liés à la sortie de NativeAOT.
+`Cosmos.Build.CC` compile les sources C avec **clang** en fichiers objets, qui sont ensuite liés à la sortie de NativeAOT.
 
 ---
 
@@ -11,8 +11,8 @@ source_hash: 26f24e56dc8fa0ad7fd165dbdc7104d1e2f29d01
 
 ```mermaid
 flowchart TD
-    A[GetGCC] --> B[FindCSourceFilesForGCC]
-    B --> C[BuildGCC]
+    A[GetCC] --> B[FindCSourceFilesForCC]
+    B --> C[BuildCC]
     C --> D[.o/.obj files under cosmos/cobj]
 ```
 
@@ -24,14 +24,14 @@ flowchart TD
 
 | Nom | Description | Valeur par défaut |
 | --- | --- | --- |
-| `GCCPath` | Chemin complet ou nom de l'exécutable `gcc`. Défini par `GetGCC` selon le système d'exploitation, redéfinissable dans votre projet. | Unix : `gcc` ; Windows : `x86_64-elf-gcc` |
+| `CCPath` | Chemin complet de l'exécutable `clang`. Détecté automatiquement par `GetCC` s'il n'est pas défini. | Résolu via `ResolveCosmosToolTask` (PATH du système + bundle d'outils Cosmos) |
 | `GCCProject` | Un ou plusieurs répertoires dans lesquels chercher les fichiers `*.c` (sans récursion). Prend en charge la substitution par un sous-dossier d'architecture. | aucun |
-| `GCCOutputPath` | Répertoire des fichiers objets compilés. | `$(IntermediateOutputPath)/cosmos/cobj/` |
-| `GCCCompilerFlags` | Options de compilation supplémentaires transmises à GCC. | `-O2 -fno-stack-protector -nostdinc -fno-builtin`, plus les options propres à l'architecture |
+| `CCOutputPath` | Répertoire des fichiers objets compilés. Défini par `BuildCC`, non redéfinissable. | `$(IntermediateOutputPath)/cosmos/cobj/` |
+| `CCCompilerFlags` | Options de compilation de toutes les sources C du noyau, y compris celles des paquets Cosmos. Une valeur définie dans votre projet remplace la valeur par défaut. Les options de l'architecture cible sont toujours ajoutées. | `-O2 -fno-stack-protector -nostdinc -fno-builtin` |
 
 Remarques :
-- Lorsque `RuntimeIdentifier` est défini (par exemple `linux-x64`), `FindCSourceFilesForGCC` privilégie un sous-dossier d'architecture s'il existe (par exemple `<dir>/x64/`).
-- Sous Windows, l'outil par défaut est un compilateur croisé (`x86_64-elf-gcc`) ; sous Unix, c'est `gcc`. Vous pouvez redéfinir `GCCPath`.
+- Lorsque `RuntimeIdentifier` est défini (par exemple `linux-x64`), `FindCSourceFilesForCC` privilégie un sous-dossier d'architecture s'il existe (par exemple `<dir>/x64/`).
+- Le triplet cible dépend de `TargetArchitecture` : `x86_64-elf` pour x64 et `aarch64-none-elf` pour ARM64.
 
 ---
 
@@ -41,10 +41,10 @@ Remarques :
 
 | Tâche | Description | Dépend de |
 | --- | --- | --- |
-| `GetGCC` | Résout `GCCPath` selon le système d'exploitation (Unix : `gcc`, Windows : `x86_64-elf-gcc`). | aucune |
-| `FindCSourceFilesForGCC` | Nettoie les entrées de `@(GCCProject)` et applique les substitutions d'architecture. | `Build` |
-| `BuildGCC` | Invoque `GCCBuildTask` pour compiler chaque fichier `*.c` de chaque répertoire de `@(GCCProject)`. | `FindCSourceFilesForGCC; GetGCC` |
-| `CleanGCC` | Supprime `$(IntermediateOutputPath)/cosmos/cobj/`. | `Clean` |
+| `GetCC` | Résout `CCPath` vers le binaire clang via `ResolveCosmosToolTask`. | aucune |
+| `FindCSourceFilesForCC` | Nettoie les entrées de `@(GCCProject)` et applique les substitutions d'architecture. | `Build` |
+| `BuildCC` | Invoque `CCBuildTask` pour compiler chaque fichier `*.c` de chaque répertoire de `@(GCCProject)`. | `FindCSourceFilesForCC; GetCC` |
+| `CleanCC` | Supprime `$(IntermediateOutputPath)/cosmos/cobj/`. | `Clean` |
 
 ---
 
@@ -52,16 +52,17 @@ Remarques :
 
 ## Déroulement détaillé
 
-1. `GetGCC` définit `GCCPath` en fonction du système d'exploitation hôte. Vous pouvez redéfinir `GCCPath` dans votre fichier de projet si nécessaire.
-2. `FindCSourceFilesForGCC` :
+1. `GetCC` résout `CCPath` vers un binaire `clang` (valeur explicite / système / bundle d'outils Cosmos).
+2. `FindCSourceFilesForCC` :
    - Retire de `@(GCCProject)` les chemins qui n'existent pas (en émettant des avertissements).
    - Si `RuntimeIdentifier` est défini et qu'un sous-dossier d'architecture correspondant existe (par exemple `x64`), le dossier est remplacé par ce sous-dossier.
    - Journalise la liste finale des répertoires de projets C.
-3. `BuildGCC` :
-   - S'assure que `GCCOutputPath` (`$(IntermediateOutputPath)/cosmos/cobj/`) existe et supprime les objets obsolètes.
-   - Pour chaque répertoire de `@(GCCProject)`, appelle `GCCBuildTask`, qui compile chaque fichier `*.c` de ce répertoire (sans récursion).
-   - Chaque fichier est compilé séparément en un objet nommé `<name>-<sha1>.(obj|o)`, dont l'empreinte est calculée à partir du contenu du fichier ; l'extension est `.obj` sous Windows et `.o` ailleurs.
-4. `CleanGCC` supprime le répertoire `cosmos/cobj` pendant `Clean`.
+3. `BuildCC` :
+   - S'assure que `CCOutputPath` (`$(IntermediateOutputPath)/cosmos/cobj/`) existe.
+   - Appelle `CCBuildTask` une seule fois, avec tous les fichiers `*.c` des répertoires de `@(GCCProject)` (sans récursion).
+   - Chaque fichier est compilé séparément en un objet nommé `<name>-<sha1>.(obj|o)`, dont l'empreinte est calculée à partir du contenu du fichier et des options de compilation ; l'extension est `.obj` sous Windows et `.o` ailleurs.
+   - Un objet qui existe déjà sous son nom est conservé, et les objets qu'aucun fichier ne produit plus sont supprimés.
+4. `CleanCC` supprime le répertoire `cosmos/cobj` pendant `Clean`.
 
 ---
 
@@ -77,4 +78,4 @@ Remarques :
 
 ## Composants associés
 
-- [`Cosmos.Build.GCC`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.CC)
+- [`Cosmos.Build.CC`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.CC)

@@ -1,6 +1,6 @@
 ---
 _layout: landing
-source_hash: 5bb13135b097a90a65aaa94f2e04f2ea0e6a18b8
+source_hash: 50a54976ae7107ac6040ee078a5d674f1989edcf
 ---
 
 Bienvenue sur le wiki de Cosmos gen3 !
@@ -51,7 +51,7 @@ Architecture et fonctionnement interne, pour les contributeurs et les curieux :
  - [Ordonnanceur](articles/dev/scheduler.md) : l'ordonnanceur préemptif et interchangeable.
  - [Ordonnanceur - Glossaire](articles/dev/scheduler-glossary.md) : notes de contexte sur les concepts d'ordonnancement sur lesquels s'appuie l'article.
  - [Étapes de compilation du noyau](articles/dev/build/kernel-compilation-steps.md) : du C# à l'ISO amorçable, de bout en bout.
- - [Cosmos.Build.Asm](articles/dev/build/asm-build.md), [Cosmos.Build.GCC](articles/dev/build/gcc-build.md), [Cosmos.Build.Patcher](articles/dev/build/patcher-build.md), [Cosmos.Build.Ilc](articles/dev/build/ilc-build.md) : les composants du pipeline de build.
+ - [Cosmos.Build.Asm](articles/dev/build/asm-build.md), [Cosmos.Build.CC](articles/dev/build/gcc-build.md), [Cosmos.Build.Patcher](articles/dev/build/patcher-build.md), [Cosmos.Build.Ilc](articles/dev/build/ilc-build.md) : les composants du pipeline de build.
  - [Manifeste des pilotes](articles/dev/build/driver-manifest.md) : quelles classes `[Driver]` le build enregistre, dans quel ordre, et comment un noyau en écarte une ou en active une explicitement.
 
 <a id="cross-referencing"></a>

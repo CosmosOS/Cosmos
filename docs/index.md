@@ -46,7 +46,7 @@ Architecture and internals, for contributors and the curious:
  - [Scheduler](articles/dev/scheduler.md): the preemptive, pluggable scheduler.
  - [Scheduler - Glossary](articles/dev/scheduler-glossary.md): background notes on the scheduling concepts the article builds on.
  - [Kernel Compilation Steps](articles/dev/build/kernel-compilation-steps.md): C# to bootable ISO, end to end.
- - [Cosmos.Build.Asm](articles/dev/build/asm-build.md), [Cosmos.Build.GCC](articles/dev/build/gcc-build.md), [Cosmos.Build.Patcher](articles/dev/build/patcher-build.md), [Cosmos.Build.Ilc](articles/dev/build/ilc-build.md): the build pipeline components.
+ - [Cosmos.Build.Asm](articles/dev/build/asm-build.md), [Cosmos.Build.CC](articles/dev/build/gcc-build.md), [Cosmos.Build.Patcher](articles/dev/build/patcher-build.md), [Cosmos.Build.Ilc](articles/dev/build/ilc-build.md): the build pipeline components.
  - [Driver Manifest](articles/dev/build/driver-manifest.md): which `[Driver]` classes the build registers, in what order, and how a kernel keeps one out or opts one in.
 
 ## Cross-referencing

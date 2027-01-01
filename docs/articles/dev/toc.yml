@@ -28,7 +28,7 @@
   href: build/kernel-compilation-steps.md
 - name: Cosmos.Build.Asm
   href: build/asm-build.md
-- name: Cosmos.Build.GCC
+- name: Cosmos.Build.CC
   href: build/gcc-build.md
 - name: Cosmos.Build.Patcher
   href: build/patcher-build.md
