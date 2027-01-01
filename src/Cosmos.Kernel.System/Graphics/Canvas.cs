@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Display;
 using Cosmos.Kernel.HAL.DriverKit.Resources;
@@ -60,6 +61,15 @@ public class Canvas
     /// ARGB values, always allocated and possibly empty.
     /// </summary>
     private int[] _buffer;
+
+    // A zero-sized canvas has no dirty regions. A new buffer starts fully
+    // dirty: its initial contents have not been presented yet.
+    private DirtyRegionTracker? _dirtyRegions;
+
+    // GetBuffer hands out a mutable array which callers may retain and write
+    // between presentations. Until that array is replaced, partial updates
+    // cannot safely assume that any pixel is clean.
+    private bool _bufferExposed;
 
     /// <summary>The display this canvas draws on; null for an off-screen canvas.</summary>
     private readonly DisplayDevice? _display;
@@ -179,6 +189,29 @@ public class Canvas
     internal bool IsDisplayWithdrawn => _display is not null && _display.IsWithdrawn;
 
     /// <summary>
+    /// Pending dirty rectangles in unspecified order. A conservative superset
+    /// of writes to the base Canvas buffer; valid until the next modification.
+    /// </summary>
+    internal ReadOnlySpan<Rectangle> DirtyRegions =>
+        _dirtyRegions is null ? ReadOnlySpan<Rectangle>.Empty : _dirtyRegions.Regions;
+
+    /// <summary>
+    /// Resets pending invalidations, before a complete presentation.
+    /// A previously exposed buffer remains fully dirty.
+    /// </summary>
+    internal void ClearDirtyRegions()
+    {
+        _dirtyRegions?.Clear();
+
+        // Read after the reset, so that a GetBuffer on another thread is either
+        // seen here or marks the surface itself.
+        if (Volatile.Read(ref _bufferExposed))
+        {
+            _dirtyRegions?.MarkAllDirty();
+        }
+    }
+
+    /// <summary>
     /// Creates an off-screen (buffer-backed) canvas of the given size.
     /// </summary>
     /// <param name="width">The width of the canvas in pixels.</param>
@@ -189,6 +222,7 @@ public class Canvas
         _mode = new Mode(width, height, colorDepth);
         _buffer = new int[width * height];
         _name = OffScreenName;
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -211,6 +245,7 @@ public class Canvas
         ApplyInitialMode(display, requested);
         _mode = ReadMode(display);
         _buffer = new int[_mode.Width * _mode.Height];
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -279,7 +314,11 @@ public class Canvas
     /// Clears the entire canvas with the specified color.
     /// </summary>
     /// <param name="color">The ARGB color to clear the screen with.</param>
-    public virtual void Clear(int color) => Array.Fill(_buffer, color);
+    public virtual void Clear(int color)
+    {
+        Array.Fill(_buffer, color);
+        _dirtyRegions?.MarkAllDirty();
+    }
 
     /// <summary>
     /// Clears the entire canvas with the specified color.
@@ -328,12 +367,14 @@ public class Canvas
             if (color.A != 0)
             {
                 _buffer[index] = AlphaBlend(color.ToArgb(), _buffer[index], color.A);
+                _dirtyRegions?.MarkPixel(x, y);
             }
 
             return;
         }
 
         _buffer[index] = color.ToArgb();
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -350,6 +391,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = (int)color;
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -366,6 +408,7 @@ public class Canvas
         }
 
         _buffer[y * Width + x] = color;
+        _dirtyRegions?.MarkPixel(x, y);
     }
 
     /// <summary>
@@ -411,6 +454,15 @@ public class Canvas
             return;
         }
 
+        // Before the copy: a pixel another thread draws from here on is either
+        // copied below or still pending afterwards.
+        bool complete = columns == Width && rows == Height;
+        if (complete)
+        {
+            ClearDirtyRegions();
+        }
+
+        bool presented = false;
         try
         {
             Span<int> target = framebuffer.As<int>();
@@ -425,6 +477,7 @@ public class Canvas
             }
 
             display.Flush(0, 0, columns, rows);
+            presented = !_display.IsWithdrawn;
         }
         catch (InvalidOperationException)
         {
@@ -432,6 +485,13 @@ public class Canvas
             // down between the check and the copy: the display is going away,
             // and the next call sees it withdrawn.
             return;
+        }
+        finally
+        {
+            if (complete && !presented)
+            {
+                _dirtyRegions?.MarkAllDirty();
+            }
         }
     }
 
@@ -469,10 +529,14 @@ public class Canvas
     /// Gets the raw pixel buffer of this canvas, <see cref="Width"/> times
     /// <see cref="Height"/> ARGB values, row-major. Never null: a
     /// display-backed canvas is buffered too. The return type stays nullable
-    /// for callers written against the earlier contract.
+    /// for callers written against the earlier contract. Because the array
+    /// is writable and can be retained, this canvas stays fully dirty until
+    /// the backing array is replaced.
     /// </summary>
     public int[]? GetBuffer()
     {
+        Volatile.Write(ref _bufferExposed, true);
+        _dirtyRegions?.MarkAllDirty();
         return _buffer;
     }
 
@@ -492,6 +556,7 @@ public class Canvas
             return;
         }
 
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             int sourceIndex = (top - y + row) * width + (left - x);
@@ -501,6 +566,8 @@ public class Canvas
                 _buffer[targetIndex + column] = colors[sourceIndex + column].ToArgb();
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -537,10 +604,13 @@ public class Canvas
 
         int sourceStart = startIndex + ((top - y) * width) + (left - x);
         int targetStart = (top * Width) + left;
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             Array.Copy(colors, sourceStart + (row * width), _buffer, targetStart + (row * Width), columns);
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -636,6 +706,8 @@ public class Canvas
             int row = rowsBackward ? copyHeight - 1 - r : r;
             Array.Copy(_buffer, (sourceY + row) * Width + sourceX, _buffer, (destinationY + row) * Width + destinationX, copyWidth);
         }
+
+        MarkDirty(destinationX, destinationY, copyWidth, copyHeight);
     }
 
     /// <summary>
@@ -757,6 +829,7 @@ public class Canvas
 
         int dx = x2 - x1;
         int dy = y2 - y1;
+        ExpectShape(color, Math.Min(x1, x2), Math.Min(y1, y2), Math.Abs(dx) + 1, Math.Abs(dy) + 1);
 
         if (dy == 0)
         {
@@ -787,6 +860,7 @@ public class Canvas
     /// <param name="radius">The radius of the circle to draw.</param>
     public virtual void DrawCircle(Color color, int xCenter, int yCenter, int radius)
     {
+        ExpectShape(color, xCenter - radius, yCenter - radius, (2 * radius) + 1, (2 * radius) + 1);
         int x = radius;
         int y = 0;
         int e = 0;
@@ -824,6 +898,7 @@ public class Canvas
     /// <param name="radius">The radius of the circle to draw.</param>
     public virtual void DrawFilledCircle(Color color, int x0, int y0, int radius)
     {
+        ExpectShape(color, x0 - radius, y0 - radius, (2 * radius) + 1, (2 * radius) + 1);
         int x = radius;
         int y = 0;
         int xChange = 1 - (radius << 1);
@@ -866,6 +941,7 @@ public class Canvas
     /// <param name="yR">The Y radius.</param>
     public virtual void DrawEllipse(Color color, int xCenter, int yCenter, int xR, int yR)
     {
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         int a = 2 * xR;
         int b = 2 * yR;
         int b1 = b & 1;
@@ -909,6 +985,7 @@ public class Canvas
     /// <param name="yR">The Y radius.</param>
     public virtual void DrawFilledEllipse(Color color, int xCenter, int yCenter, int xR, int yR)
     {
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         for (int y = -yR; y <= yR; y++)
         {
             for (int x = -xR; x <= xR; x++)
@@ -938,6 +1015,7 @@ public class Canvas
             return;
         }
 
+        ExpectShape(color, xCenter - xR, yCenter - yR, (2 * xR) + 1, (2 * yR) + 1);
         for (double angle = startAngle; angle < endAngle; angle += 0.5)
         {
             double angleRadians = Math.PI * angle / 180;
@@ -1071,6 +1149,8 @@ public class Canvas
                 target[column] = AlphaBlend(argb, target[column], alpha);
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -1212,6 +1292,7 @@ public class Canvas
 
         int len = str.Length;
         int width = font.Width;
+        ExpectShape(color, x, y, len * width, font.Height);
 
         for (int i = 0; i < len; i++)
         {
@@ -1233,6 +1314,7 @@ public class Canvas
     public virtual void DrawString(string str, TrueTypeFont font, int sizePx, Color color, int x, int y)
     {
         int ascent = font.GetAscent(sizePx);
+        ExpectShape(color, x, y, font.MeasureString(str, sizePx), font.GetLineHeight(sizePx));
         int penX = x;
         char previous = '\0';
 
@@ -1595,6 +1677,32 @@ public class Canvas
         return [_mode];
     }
 
+    private void ResetDirtyRegionTracker()
+    {
+        _dirtyRegions = Width > 0 && Height > 0 ? new DirtyRegionTracker(Width, Height) : null;
+        _dirtyRegions?.MarkAllDirty();
+    }
+
+    // The box of a shape about to be drawn through DrawPoint: its pixels then
+    // find themselves marked, instead of adding a region each. Only a hint, a
+    // pixel outside the box or after a reset marks itself.
+    private void ExpectShape(Color color, int x, int y, int width, int height)
+    {
+        if (color.A != 0)
+        {
+            MarkDirty(x, y, width, height);
+        }
+    }
+
+    // Call it once the pixels are written. Another thread can be in Display:
+    // marked before that, they could be reset there without having been copied.
+    // A draw that reads a caller's array marks before as well, since it throws
+    // midway when the array is too short.
+    private void MarkDirty(int x, int y, int width, int height)
+    {
+        _dirtyRegions?.MarkDirty(new Rectangle(x, y, width, height));
+    }
+
     /// <summary>
     /// Sizes the buffer to the current mode, discarding its contents: a new
     /// array when the pixel count changed, a clear when two modes of the same
@@ -1607,10 +1715,15 @@ public class Canvas
         if (_buffer.Length != length)
         {
             _buffer = new int[length];
-            return;
+            _bufferExposed = false;
+        }
+        else
+        {
+            // A retained GetBuffer reference still aliases this array.
+            Array.Clear(_buffer);
         }
 
-        Array.Clear(_buffer);
+        ResetDirtyRegionTracker();
     }
 
     /// <summary>
@@ -1658,6 +1771,7 @@ public class Canvas
 
         int sourceStart = startIndex + ((top - y) * stride) + (left - x);
         int targetStart = (top * Width) + left;
+        MarkDirty(left, top, columns, rows);
         for (int row = 0; row < rows; row++)
         {
             ReadOnlySpan<int> sourceRow = pixels.AsSpan(sourceStart + (row * stride), columns);
@@ -1667,6 +1781,8 @@ public class Canvas
                 targetRow[column] = DrawOver(sourceRow[column], targetRow[column], opacity);
             }
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
@@ -1706,6 +1822,10 @@ public class Canvas
         // source row again is a copy of it.
         int previousSourceY = -1;
         bool previousRowOpaque = false;
+
+        // The whole clipped destination is a safe bound even when some
+        // samples are transparent or outside the source image.
+        MarkDirty(left, top, columns, rows);
 
         for (int row = 0; row < rows; row++, positionY += stepY)
         {
@@ -1747,6 +1867,8 @@ public class Canvas
             previousSourceY = sourceY;
             previousRowOpaque = rowOpaque;
         }
+
+        MarkDirty(left, top, columns, rows);
     }
 
     /// <summary>
