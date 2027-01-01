@@ -349,7 +349,8 @@ public static class SocketPlug
         sm.Status is Status.CLOSE_WAIT or Status.LAST_ACK or Status.CLOSING or Status.TIME_WAIT or Status.CLOSED;
 
     // Refuses what bind(2) refuses, before the socket keeps anything: one
-    // whose bind was refused may bind again once the port is free.
+    // whose bind was refused may bind again once the port is free. Port 0
+    // gets a free one here, which LocalEndPoint gives from then on.
     [PlugMember]
     public static void Bind(Socket aThis, global::System.Net.EndPoint localEP)
     {
@@ -366,24 +367,30 @@ public static class SocketPlug
         }
 
         Address address = ToKernelAddress(ipep.Address);
+        int port = ipep.Port;
         if (proto == ProtocolType.Udp)
         {
-            // Nobody holds port 0: a client on it is in no table.
             KernelUdpClient client = new();
-            if (ipep.Port > 0)
-            {
-                client.Bind(address, ipep.Port);
-            }
-
+            port = client.Bind(address, port);
             s_udpClients[id] = client;
         }
-        else if (TcpConnection.IsListening(address, (ushort)ipep.Port))
+        else
         {
-            throw new SocketException((int)SocketError.AddressAlreadyInUse);
+            if (port == 0)
+            {
+                port = TcpConnection.GetDynamicPort();
+            }
+
+            // Still 0 when no port is free.
+            if (port == 0 || TcpConnection.IsListening(address, (ushort)port))
+            {
+                throw new SocketException((int)SocketError.AddressAlreadyInUse);
+            }
         }
 
-        s_endpoints[id] = ipep;
-        s_localEndPoints[id] = ipep;
+        IPEndPoint bound = new(ipep.Address, port);
+        s_endpoints[id] = bound;
+        s_localEndPoints[id] = bound;
     }
 
     private static Address ToKernelAddress(IPAddress address)
@@ -585,19 +592,11 @@ public static class SocketPlug
         s_remoteEndPoints[id] = new IPEndPoint(address, port);
     }
 
-    // Binds a UDP socket that connects or sends before a Bind to a free port,
-    // found and taken in one hold of the stack's lock: another thread's
-    // socket bound to it in between would make this one throw.
+    // Binds a UDP socket that connects or sends before a Bind to a free port.
     private static KernelUdpClient BindDynamicPort(int id)
     {
-        int localPort;
-        KernelUdpClient client;
-        using (NetworkStackLock.Enter())
-        {
-            localPort = KernelUdpClient.GetDynamicPort();
-            client = new KernelUdpClient(localPort);
-        }
-
+        KernelUdpClient client = new();
+        int localPort = client.Bind(Address4.Zero, 0);
         s_udpClients[id] = client;
         s_localEndPoints[id] = new IPEndPoint(IPAddress.Any, localPort);
         return client;
@@ -653,7 +652,13 @@ public static class SocketPlug
         TcpConnection sm;
         using (NetworkStackLock.Enter())
         {
-            sm = TcpConnection.CreateConnection(TcpConnection.GetDynamicPort(), (ushort)port, localAddress, remoteAddress);
+            ushort localPort = TcpConnection.GetDynamicPort();
+            if (localPort == 0)
+            {
+                throw new SocketException((int)SocketError.AddressNotAvailable);
+            }
+
+            sm = TcpConnection.CreateConnection(localPort, (ushort)port, localAddress, remoteAddress);
 
             // Fill TCB
             sm.TCB.SndUna = sequenceNumber;

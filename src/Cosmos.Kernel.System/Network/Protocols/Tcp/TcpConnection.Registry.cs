@@ -15,6 +15,9 @@ internal partial class TcpConnection
     /// </summary>
     public const ushort DynamicPortStart = 49152;
 
+    /// <summary>Where the dynamic range ends: the first port past the ones handed out.</summary>
+    private const ushort DynamicPortEnd = 65535;
+
     private static ushort s_nextPort = DynamicPortStart;
 
     /// <summary>
@@ -23,17 +26,20 @@ internal partial class TcpConnection
     private static List<TcpConnection> Connections { get; } = [];
 
     /// <summary>
-    /// Gets a dynamic port (simple incrementing approach for AOT compatibility).
+    /// Gets a port of the dynamic range that no connection in the table uses
+    /// locally, the first past the last one given. A socket bound to its
+    /// port that does not listen yet is not in the table: the port is given
+    /// again only once the rest of the range was.
     /// </summary>
-    /// <returns>A port no registered connection uses locally, or 0 when all <paramref name="tries"/> ports tried are in use.</returns>
-    public static ushort GetDynamicPort(int tries = 10)
+    /// <returns>The port, or 0 when every port of the range is taken.</returns>
+    public static ushort GetDynamicPort()
     {
         using (NetworkStackLock.Enter())
         {
-            for (int i = 0; i < tries; i++)
+            for (int i = DynamicPortStart; i < DynamicPortEnd; i++)
             {
                 ushort port = s_nextPort++;
-                if (s_nextPort >= 65535)
+                if (s_nextPort >= DynamicPortEnd)
                 {
                     s_nextPort = DynamicPortStart;
                 }
@@ -125,16 +131,10 @@ internal partial class TcpConnection
     /// Whether a connection in LISTEN holds a port at an address that
     /// conflicts with <paramref name="localIp"/>. The connections a listener
     /// accepted do not count, in TIME_WAIT or not: a server that stopped
-    /// starts again beside them, as .NET's does (SO_REUSEADDR). Nobody holds
-    /// port 0. Any thread.
+    /// starts again beside them, as .NET's does (SO_REUSEADDR). Any thread.
     /// </summary>
     internal static bool IsListening(Address localIp, ushort localPort)
     {
-        if (localPort == 0)
-        {
-            return false;
-        }
-
         using (NetworkStackLock.Enter())
         {
             for (int i = 0; i < Connections.Count; i++)

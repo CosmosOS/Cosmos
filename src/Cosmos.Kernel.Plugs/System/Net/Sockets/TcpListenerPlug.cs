@@ -79,15 +79,16 @@ public static class TcpListenerPlug
 
         // Bound already by a Start whose Listen was refused: another
         // listener took the port in between.
-        if (socket.LocalEndPoint is null)
+        if (socket.LocalEndPoint is not IPEndPoint bound)
         {
             socket.Bind(ep);
+            bound = (IPEndPoint)socket.LocalEndPoint!;
         }
 
         socket.Listen(backlog);
 
         Log.WriteString("[TcpListenerPlug] Listening on port ");
-        Log.WriteNumber((ulong)ep.Port);
+        Log.WriteNumber((ulong)bound.Port);
         Log.WriteString("\n");
     }
 

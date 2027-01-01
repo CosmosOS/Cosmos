@@ -40,7 +40,9 @@ public class UdpClient : IDisposable
     private protected ushort LocalPort => (ushort)_localPort;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UdpClient"/> class.
+    /// Initializes a new instance of the <see cref="UdpClient"/> class, on a
+    /// free port its first <see cref="Send(byte[])"/> takes and
+    /// <see cref="Close"/> gives back.
     /// </summary>
     public UdpClient()
         : this(0)
@@ -49,7 +51,7 @@ public class UdpClient : IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="UdpClient"/> class.
     /// </summary>
-    /// <param name="localPort">Local port, or 0 to bind the client to none.</param>
+    /// <param name="localPort">Local port, or 0 for a free one, which the first <see cref="Send(byte[])"/> takes.</param>
     /// <exception cref="SocketException">Another client holds the port (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
     public UdpClient(int localPort)
     {
@@ -62,7 +64,9 @@ public class UdpClient : IDisposable
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UdpClient"/> class.
+    /// Initializes a new instance of the <see cref="UdpClient"/> class, on a
+    /// free port its first <see cref="Send(byte[])"/> takes and
+    /// <see cref="Close"/> gives back.
     /// </summary>
     /// <param name="dest">Destination address.</param>
     /// <param name="destPort">Destination port.</param>
@@ -76,18 +80,23 @@ public class UdpClient : IDisposable
     /// <summary>
     /// Binds a client created without a port, or closed since, to
     /// <paramref name="localPort"/> at <paramref name="localAddress"/>, or at
-    /// every address of its IP version when that is the unspecified one.
+    /// every address of its IP version when that is the unspecified one. Port
+    /// 0 asks for a free one, and is for a client never bound.
     /// </summary>
-    /// <exception cref="SocketException">Another client holds the port at a conflicting address (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
+    /// <returns>The port the client is bound to.</returns>
+    /// <exception cref="SocketException">Another client holds the port at a conflicting address, or none is free (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
-    internal void Bind(Address localAddress, int localPort)
+    internal int Bind(Address localAddress, int localPort)
     {
         ThrowIfDisposed();
 
-        if (!TryBind(localAddress, localPort))
+        bool bound = localPort == 0 ? TryBindFreePort(localAddress) : TryBind(localAddress, localPort);
+        if (!bound)
         {
             throw new SocketException((int)SocketError.AddressAlreadyInUse);
         }
+
+        return _localPort;
     }
 
     private bool TryBind(Address localAddress, int localPort)
@@ -120,14 +129,15 @@ public class UdpClient : IDisposable
     }
 
     /// <summary>
-    /// Binds a client created without a port to a free one of the dynamic
-    /// range, the first from a random port on. Nobody who does not see the
-    /// client's datagrams knows the port, which an answer forged for it has
-    /// to name (RFC 5452, section 9.2). The port is found and taken in one
-    /// hold of the stack's lock, so two clients never get the same one.
+    /// Binds a client never bound to a free port of the dynamic range: the
+    /// first no client is on, at any address, from a random port on. Nobody
+    /// who does not see the client's datagrams knows the port, which an
+    /// answer forged for it has to name (RFC 5452, section 9.2). The port is
+    /// found and taken in one hold of the stack's lock, so two clients never
+    /// get the same one.
     /// </summary>
-    /// <exception cref="InvalidOperationException">Every port of the range is taken.</exception>
-    private protected void BindRandomPort()
+    /// <returns>False when every port of the range is taken.</returns>
+    private protected bool TryBindFreePort(Address localAddress)
     {
         // Drawn before the lock is taken: the generator's first use seeds
         // it, which takes a few milliseconds.
@@ -135,11 +145,17 @@ public class UdpClient : IDisposable
 
         using (NetworkStackLock.Enter())
         {
+            // Another thread's Send on the same client bound it meanwhile.
+            if (_localPort > 0)
+            {
+                return true;
+            }
+
             for (int i = DynamicPortStart; i < DynamicPortEnd; i++)
             {
-                if (TryBind(Address4.Zero, port))
+                if (!s_clients.ContainsKey((uint)port))
                 {
-                    return;
+                    return TryBind(localAddress, port);
                 }
 
                 port++;
@@ -148,9 +164,9 @@ public class UdpClient : IDisposable
                     port = DynamicPortStart;
                 }
             }
-        }
 
-        throw new InvalidOperationException("No UDP port of the dynamic range is free.");
+            return false;
+        }
     }
 
     /// <summary>
@@ -256,6 +272,7 @@ public class UdpClient : IDisposable
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="InvalidOperationException">No default remote host has
     /// been set, or no configured interface can reach it.</exception>
+    /// <exception cref="SocketException">The client was created without a port and none is free (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
     public void Send(byte[] data)
     {
         ThrowIfDisposed();
@@ -278,6 +295,7 @@ public class UdpClient : IDisposable
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="InvalidOperationException">No configured interface can
     /// reach <paramref name="dest"/>.</exception>
+    /// <exception cref="SocketException">The client was created without a port and none is free (<see cref="SocketError.AddressAlreadyInUse"/>).</exception>
     public void Send(byte[] data, Address dest, int destPort)
     {
         ThrowIfDisposed();
@@ -287,6 +305,12 @@ public class UdpClient : IDisposable
         {
             Serial.WriteString("[UdpClient] ERROR: IPConfig.FindNetwork returned null!\n");
             throw new InvalidOperationException("No configured interface can reach the destination address.");
+        }
+
+        // Created without a port: an answer has to have one to come back to.
+        if (_localPort == 0)
+        {
+            Bind(Address4.Zero, 0);
         }
 
         UdpPacket packet = new(source, dest, (ushort)_localPort, (ushort)destPort, data);

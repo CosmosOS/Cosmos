@@ -37,7 +37,10 @@ public sealed class DnsClient : UdpClient
     /// <exception cref="InvalidOperationException">No UDP port is free.</exception>
     public DnsClient()
     {
-        BindRandomPort();
+        if (!TryBindFreePort(Address4.Zero))
+        {
+            throw new InvalidOperationException("No UDP port of the dynamic range is free.");
+        }
     }
 
     /// <summary>
