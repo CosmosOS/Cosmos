@@ -28,7 +28,7 @@ public class Kernel : Sys.Kernel
         Serial.WriteString("[GarbageCollector] Starting tests...\n");
 
         TR.Start("GarbageCollector Tests",
-            expectedTests: 55 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
+            expectedTests: 55 + DeepStackTests.TestCount + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
 
         // First: Kernel.Start turned the finalizer thread on, CosmosEnableFinalizerThread being on
         // in this kernel. The cells below check the collector with the finalizers run inline, on
@@ -67,6 +67,9 @@ public class Kernel : Sys.Kernel
         TR.Run("GC_FuncletNoFalseRoot", TestGCFuncletNoFalseRoot);
         TR.Run("GC_FuncletNoCrashOnAllocInCatch", TestGCFuncletNoCrashOnAllocInCatch);
         TR.Run("GC_ThrowThroughDeepChain", TestGCThrowThroughDeepChain);
+
+        // Roots far up the stack, or in a register of a frame the precise scan gives up on.
+        DeepStackTests.RunAll();
 
         // GC Soundness Tests. GC_InteriorPointerRoot is the acceptance test for #384;
         // GC_InteriorPointerRootMidTlab pins the interior-pointer lookup to a layout

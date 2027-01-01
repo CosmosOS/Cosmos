@@ -1,5 +1,5 @@
 ---
-source_hash: 0df77318f523b2668685fda59035ddb40f6ac103
+source_hash: 2b6a8c06f4320749e2cac23c184495ad712236aa
 ---
 ![猎户座的 212 小时曝光照片](images/orion-gc.jpg)
 
@@ -620,13 +620,14 @@ flowchart TD
 
 ## 测试
 
-[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 102 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
+[`tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector`](https://github.com/CosmosOS/Cosmos/blob/gen3/tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector/Kernel.cs) 中的内核测试套件运行 106 个测试（`make test KERNEL=GarbageCollector`）。重点包括：
 
 - 精确的回收统计（`GC_CollectBasic`、`GC_UnreachableExactCount`），
 - 弱句柄和依赖句柄的行为（`GC_WeakReference`、`GC_DependentHandle`、`GC_DependentHandleCleanup`），以及两个线程同时扩展句柄存储区（`GC_HandleStore_ConcurrentSegmentGrowth`），
 - 内部指针根（`GC_InteriorPointerRoot`，即 #384 的验收测试，以及 `GC_InteriorPointerRootMidTlab`、`GC_InteriorPointerRootPinnedHeap`、`GC_InteriorPointerRootFixed`），
 - 通过句柄主干实现的静态字段可达性（`GC_StaticOnlyReachability`），
 - 精确栈扫描与 funclet 栈帧（`GC_PreciseStackScan`、`GC_FuncletNoFalseRoot`、`GC_FuncletNoCrashOnAllocInCatch`、`GC_StackScanPaddingStress`），
+- 位于执行回收的线程的栈深处的根（与回收相隔一千层调用或六十层嵌套 catch），以及位于精确扫描无法描述的栈帧的寄存器中的根（`GC_DeepStack_*`，位于 `DeepStackTests.cs`），
 - malloc 堆保持不被触及（`GC_MallocHeapNotSwept`），
 - 类型由类型加载器在内核运行期间构建的对象（`GC_RuntimeBuiltType_*`，位于 `RuntimeBuiltTypeTests.cs`）：被标记并与其引用的对象一同保留、能通过内部指针找到、在固定堆上保留，并被清除阶段按其大小跨过，
 - 反复垃圾回收下的多线程分配（`GC_MultithreadChurnUnderCollect`），

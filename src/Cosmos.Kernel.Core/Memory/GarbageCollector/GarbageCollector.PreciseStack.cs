@@ -19,20 +19,12 @@ namespace Cosmos.Kernel.Core.Memory.GarbageCollector;
 /// method's slot table — and reporting only the slots it names. A CFI-described asm trampoline (the
 /// funclet-invoke stubs) carries no GCInfo of its own; the walk steps through it reporting nothing —
 /// its frame holds no managed references the managed frames on either side don't already cover.
-/// Falls back to a conservative scan of the remaining stack only when the walk leaves everything it
-/// can describe (asm entry stubs, native imports, IRQ entry — no CFI at all) or a frame's slot table
-/// is too large to decode.
+/// Falls back to a conservative scan of the last frame's registers and of the remaining stack only
+/// when the walk leaves everything it can describe (asm entry stubs, native imports, IRQ entry: no
+/// CFI at all), a frame's slot table is too large to decode, or an unwound frame makes no sense.
 /// </summary>
 internal static unsafe partial class GarbageCollector
 {
-    private const int MaxPreciseFrames = 256;
-
-    private enum FrameResult
-    {
-        Continue,
-        Stop,
-    }
-
     /// <summary>
     /// Precisely scans the GC-triggering (current) thread. Captures this frame's register context
     /// via <see cref="ContextSwitchNative.CaptureRegDisplay"/> and walks up from there.
@@ -47,81 +39,80 @@ internal static unsafe partial class GarbageCollector
     }
 
     /// <summary>
-    /// Walks managed frames starting from <paramref name="rd0"/> / <paramref name="startIp"/>,
-    /// precisely reporting GC slots per frame and CFI-unwinding to the caller until the walk leaves
-    /// managed code or hits a bail-out condition.
+    /// Walks managed frames starting from the one <paramref name="rd"/> and <paramref name="ip"/>
+    /// describe, precisely reporting GC slots per frame and CFI-unwinding to the caller, up to the
+    /// top of the stack or to the first frame it cannot scan or step out of: that one and all the
+    /// older ones are scanned conservatively. <paramref name="rd"/> is overwritten with each older
+    /// frame's registers.
     /// </summary>
-    private static void PreciseScanFrameChain(REGDISPLAY* rd0, nuint startIp, nuint threadStackEnd)
+    private static void PreciseScanFrameChain(REGDISPLAY* rd, nuint ip, nuint threadStackEnd)
     {
-        nuint ip = startIp;
-
-        // Frame 0 — the captured frame; its REGDISPLAY came straight from the capture stub.
-        if (RunFrame(rd0, ip, threadStackEnd, out MethodGcInfoLookup.MethodCFIInfo cfi) == FrameResult.Stop)
-        {
-            return;
-        }
-
         UnwindState st = default;
-        ExceptionHelper.SeedUnwindStateFromRegDisplay(ref st, rd0, ip);
+        ExceptionHelper.SeedUnwindStateFromRegDisplay(ref st, rd, ip);
 
-        nuint prevSp = rd0->SP;
-        for (int i = 0; i < MaxPreciseFrames; i++)
+        // The stack bounds the walk, whatever its depth: each older frame has a strictly higher
+        // stack pointer. A cap on the number of frames would leave the roots above it unmarked.
+        while (rd->SP < threadStackEnd)
         {
-            if (!ExceptionHelper.UnwindOneFrameWithCFI(ref st, ip, in cfi))
+            if (!TryScanFrame(rd, ip, out MethodGcInfoLookup.MethodCFIInfo cfi)
+                || !ExceptionHelper.UnwindOneFrameWithCFI(ref st, ip, in cfi))
             {
-                // This frame's CIE could not be parsed: scan the rest of the stack conservatively and stop.
-                if (prevSp != 0 && prevSp < threadStackEnd)
-                {
-                    ScanMemoryRange((nint*)prevSp, (nint*)threadStackEnd);
-                }
+                ScanFromFrameConservatively(rd, threadStackEnd);
                 return;
             }
 
-            nuint sp = st.StackPointer;
+            if (st.StackPointer == threadStackEnd)
+            {
+                // The oldest frame ends where the stack does: every root has been reported, and what
+                // the registers still hold is dead.
+                return;
+            }
+
+            if (st.ReturnAddress == 0 || st.StackPointer <= rd->SP || st.StackPointer > threadStackEnd)
+            {
+                // The unwind produced garbage: go back to the frame it started from.
+                ScanFromFrameConservatively(rd, threadStackEnd);
+                return;
+            }
+
             ip = st.ReturnAddress;
-
-            // Stack grows down: each older frame has a strictly higher SP. Anything else is a sign
-            // the unwind produced garbage — bail rather than chase it.
-            if (ip == 0 || sp == 0 || sp <= prevSp || sp >= threadStackEnd)
-            {
-                return;
-            }
-            prevSp = sp;
-
-            REGDISPLAY rd = default;
-            ExceptionHelper.ProjectRegDisplay(ref st, &rd);
-            if (RunFrame(&rd, ip, threadStackEnd, out cfi) == FrameResult.Stop)
-            {
-                return;
-            }
+            ExceptionHelper.ProjectRegDisplay(ref st, rd);
         }
     }
 
     /// <summary>
-    /// Resolves the frame's CFI and reports its live GC roots. On <see cref="FrameResult.Continue"/>,
-    /// <paramref name="cfi"/> describes the same physical frame and can be reused to unwind it.
+    /// Scans word by word the frame <paramref name="rd"/> describes and every older one: its
+    /// registers, then the stack from its stack pointer up.
     /// </summary>
-    private static FrameResult RunFrame(REGDISPLAY* rd, nuint ip, nuint threadStackEnd, out MethodGcInfoLookup.MethodCFIInfo cfi)
+    /// <remarks>
+    /// The registers are roots of their own: what this frame or an older one keeps in a
+    /// callee-saved register was spilled by a younger frame, below the stack pointer the scan
+    /// starts at, or is still in the register. A <see cref="REGDISPLAY"/> holds nothing but register
+    /// values (and, on x64, pointers to them, which are not in the GC heap), so it is scanned as memory.
+    /// </remarks>
+    private static void ScanFromFrameConservatively(REGDISPLAY* rd, nuint threadStackEnd)
     {
-        nuint sp = rd->SP;
-        if (sp == 0 || sp >= threadStackEnd)
-        {
-            cfi = default;
-            return FrameResult.Stop;
-        }
+        ScanMemoryRange((nint*)rd, (nint*)(rd + 1));
+        ScanMemoryRange((nint*)rd->SP, (nint*)threadStackEnd);
+    }
 
+    /// <summary>
+    /// Resolves the frame's CFI and reports its live GC roots. Returns <c>false</c> when the frame
+    /// has no CFI or a slot table too large to decode. Otherwise <paramref name="cfi"/> describes the
+    /// same physical frame and can be reused to unwind it.
+    /// </summary>
+    private static bool TryScanFrame(REGDISPLAY* rd, nuint ip, out MethodGcInfoLookup.MethodCFIInfo cfi)
+    {
         if (!MethodGcInfoLookup.TryGetMethodCFI(ip, out cfi))
         {
-            // Without unwind information we can only scan the remaining stack conservatively.
-            ScanMemoryRange((nint*)sp, (nint*)threadStackEnd);
-            return FrameResult.Stop;
+            return false;
         }
 
         if (!MethodGcInfoLookup.TryGetMethodGcInfo(ip, in cfi, out MethodGcInfoLookup.MethodGcInfo mi) || mi.GcInfo == null)
         {
             // Assembly trampolines have unwind information but no managed slots of their own.
             // Keep their CFI so the walk can reach the managed caller.
-            return FrameResult.Continue;
+            return true;
         }
 
         // A funclet (catch / filter / finally body) carries no GCInfo of its own — it shares the
@@ -136,15 +127,7 @@ internal static unsafe partial class GarbageCollector
         CodeManagerFlags flags = (mi.IsFunclet && mi.IsFilter) ? CodeManagerFlags.NoReportUntracked : CodeManagerFlags.None;
 
         GcInfoDecoder decoder = new(mi.GcInfo, GcInfoEncoding.GCINFO_VERSION, GcInfoDecoderFlags.DECODE_GC_LIFETIMES, mi.CodeOffset);
-        bool fit = decoder.EnumerateLiveSlots(rd, reportScratchSlots: false, flags, &PreciseRootTrampoline, null);
-        if (!fit)
-        {
-            // Slot table overflowed the decoder's fixed buffer — fall back conservatively for the rest.
-            ScanMemoryRange((nint*)sp, (nint*)threadStackEnd);
-            return FrameResult.Stop;
-        }
-
-        return FrameResult.Continue;
+        return decoder.EnumerateLiveSlots(rd, reportScratchSlots: false, flags, &PreciseRootTrampoline, null);
     }
 
     /// <summary>

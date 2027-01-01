@@ -1,5 +1,5 @@
 ---
-source_hash: c93ff608c8ca103bc1f2377c9df1be04169ee59d
+source_hash: ea6a781e8878cfd53431dd3045aa9336986d2235
 ---
 <a id="overview"></a>
 
@@ -116,7 +116,7 @@ ILC 为 `Foo` 生成的 GCInfo，从概念上看如下。首先是槽表：
 
 扫描逐帧遍历触发 GC 的线程。对于每一帧，它有两个输入：IP（指向该方法代码内部的返回地址）和一个 `REGDISPLAY`，即保存该帧寄存器状态的结构体。两者都来自为异常处理构建的机制：[`ExceptionHelper.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Runtime/ExceptionHandling/ExceptionHelper.cs) 中的 CFI 展开器逐帧重建调用者的寄存器状态，一个小型原生桩代码（`_native_capture_regdisplay`）为扫描自身的栈帧填充初始的 `REGDISPLAY`。
 
-驱动遍历的是 [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs) 中的 `PreciseScanCurrentThread`，它由 `ScanStackRoots` 分派调用，且只针对触发 GC 的线程。遍历在第一帧之后最多进行 256 步展开。
+驱动遍历的是 [`GarbageCollector.PreciseStack.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.PreciseStack.cs) 中的 `PreciseScanCurrentThread`，它由 `ScanStackRoots` 分派调用，且只针对触发 GC 的线程。遍历不限制栈帧的数量：每个更早的栈帧的栈指针都更高，因此栈顶就是遍历的边界，而设置上限会使上限之外的栈帧中的根得不到标记。遍历到达栈顶时（例如从线程的入口点再往上），所有的根都已报告，遍历就此停止。
 
 ```mermaid
 flowchart TD
@@ -126,8 +126,8 @@ flowchart TD
     (asm trampoline)"| STEP["Report nothing,
     step through"]
     LOOKUP -->|"no CFI at all
-    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan the rest
-    of this stack, then stop"]
+    (IRQ entry, bootloader)"| FALLBACK["Conservative-scan this frame's registers
+    and the rest of this stack, then stop"]
     LOOKUP -->|yes| DECODE["GcInfoDecoder.EnumerateLiveSlots
     (REGDISPLAY, codeOffset)"]
     DECODE --> RESOLVE["Resolve each live slot to an address:
@@ -139,7 +139,9 @@ flowchart TD
     STEP --> UNWIND
     MARK --> UNWIND["UnwindOneFrameWithCFI():
     caller's REGDISPLAY + IP"]
-    UNWIND --> START
+    UNWIND -->|"a caller further up the stack"| START
+    UNWIND -->|"the top of the stack"| DONE["Every frame was scanned"]
+    UNWIND -->|"anything else"| FALLBACK
 ```
 
 对于每个被报告的槽，回调（`PreciseRootTrampoline`）会做以下两件事之一：
@@ -147,7 +149,9 @@ flowchart TD
 - 普通引用直接传给 `TryMarkRoot`；对于精确报告的根，常规的堆范围检查和 `MethodTable` 检查只是无害的双重保险。
 - 标记为 `GC_CALL_INTERIOR` 的槽持有指向对象中间的指针（byref，或 span 的引用）。回调用 `GetParentObject` 把它解析为所在的对象：`GetParentObject` 在任一条链中找到包含该地址的段，并从段的第一个对象开始遍历；逐步的机制见[垃圾回收器：内部指针](garbage-collector.md#interior-pointers)。槽的 `GC_CALL_PINNED` 标志不起任何作用：它表示该槽是一个被固定的局部变量（`fixed` 语句的局部变量），而不表示对象位于哪个堆上。不落在任何对象内的地址不会标记任何东西。这就是对仅能通过 byref 到达的对象的修复（issue [#384](https://github.com/valentinbreiz/nativeaot-patcher/issues/384)）。
 
-没有 GCInfo 的栈帧分为两类。仍带有 `.cfi` 指令的手写汇编跳板（`RhpCallCatchFunclet`、`RhpCallFilterFunclet`、`RhpCallFinallyFunclet`、`RhpThrowEx`）会被直接跨过，不报告任何内容：两侧的托管栈帧覆盖了它保存寄存器的位置，而正在传播的异常对象仍会被报告，因为栈中更深处的托管栈帧（funclet 主体中的异常局部变量、桩代码调用的托管分派器 `RhThrowEx`）把它保存在由它们自己的 GCInfo 描述的槽中。完全没有 CFI 的栈帧（中断入口桩代码、引导加载程序）会终止遍历：扫描器以保守方式扫描剩余的栈范围，然后停止，而不是崩溃。如果展开器在遍历中途失败，或者某个方法的槽表超出解码器的固定缓冲区，也会执行同样的保守收尾。有两种退出方式更为严厉：展开得到的栈帧未通过合理性检查（IP 为零，或栈指针没有增大或离开了栈），或者遍历用完了 256 帧的上限，这两种情况都会直接停止扫描而不做保守收尾，更早的栈帧在这次回收中都不会被扫描。
+没有 GCInfo 的栈帧分为两类。仍带有 `.cfi` 指令的手写汇编跳板（`RhpCallCatchFunclet`、`RhpCallFilterFunclet`、`RhpCallFinallyFunclet`、`RhpThrowEx`）会被直接跨过，不报告任何内容：两侧的托管栈帧覆盖了它保存寄存器的位置，而正在传播的异常对象仍会被报告，因为栈中更深处的托管栈帧（funclet 主体中的异常局部变量、桩代码调用的托管分派器 `RhThrowEx`）把它保存在由它们自己的 GCInfo 描述的槽中。完全没有 CFI 的栈帧（中断入口桩代码、引导加载程序）会终止遍历：扫描器以保守方式扫描栈的剩余部分，然后停止，而不是崩溃。如果展开器在遍历中途失败，某个方法的槽表超出解码器的固定缓冲区，或者展开得到的栈帧未通过合理性检查（IP 为零，或栈指针没有增大或离开了栈），扫描器也会这样做。
+
+这段保守收尾（`ScanFromFrameConservatively`）除了扫描遍历到达的最后一个栈帧的栈指针以上的栈，还扫描该栈帧的寄存器。该栈帧或更早的栈帧保存在被调用者保存寄存器中的内容，并不总在这部分栈里：需要使用该寄存器的较新栈帧会把它保存在自己的栈帧中，位于收尾起点的下方。展开器已经把这些寄存器恢复到 `REGDISPLAY` 中，收尾就从那里读取它们。
 
 [Funclet](gc-concepts/funclet.md) 栈帧（catch、filter 和 finally 主体）没有自己的 GCInfo。它们的 LSDA 头重定向到主方法的记录，代码偏移相对于主方法的起始地址解析，因此 funclet 会在它实际运行的栈帧上，使用父方法的槽表进行扫描。filter funclet 在异常抛出的过程中运行，因此父方法的未跟踪槽在那里可能已经过时，不会被报告（`NoReportUntracked`）；catch 和 finally funclet 正常报告它们，而标记是幂等的，因此与父栈帧重复报告也无害。
 
@@ -180,5 +184,5 @@ GCInfo 只在[安全点](gc-concepts/safepoint.md)上有效：对于部分可中
 | `_native_capture_regdisplay` 桩代码 | `src/Cosmos.Kernel.Native.X64/CPU/ContextCapture.s`、`src/Cosmos.Kernel.Native.ARM64/CPU/ContextCapture.s`、[`ContextSwitchNative.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs) | 为触发 GC 的线程填充初始的 `REGDISPLAY` |
 | 保留 `.dotnet_eh_table`，并提供 `__dotnet_eh_table_start/end` | [`linker.x64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.x64.ld)、[`linker.arm64.ld`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Build.Templates/Linker/linker.arm64.ld) | 运行时可通过 FDE 的 LSDA 访问 GCInfo |
 | 保守扫描（停驻的线程） | [`GarbageCollector.Mark.cs`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.Mark.cs) | `ScanThreadStack` / `ScanMemoryRange` / `TryMarkRoot`；在劫持落地之前保留的部分 |
-| 测试 | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`、`GC_PreciseStackScan`、`GC_FuncletNoFalseRoot`、`GC_FuncletNoCrashOnAllocInCatch`、`GC_StackScanPaddingStress`、`GC_InteriorPointerRoot`、`GC_InteriorPointerRootMidTlab`、`GC_InteriorPointerRootPinnedHeap`、`GC_InteriorPointerRootFixed` |
+| 测试 | `tests/Kernels/Cosmos.Kernel.Tests.GarbageCollector` | `GC_GcInfoDecoder`、`GC_PreciseStackScan`、`GC_FuncletNoFalseRoot`、`GC_FuncletNoCrashOnAllocInCatch`、`GC_StackScanPaddingStress`、`GC_DeepStack_*`（位于 `DeepStackTests.cs`）、`GC_InteriorPointerRoot`、`GC_InteriorPointerRootMidTlab`、`GC_InteriorPointerRootPinnedHeap`、`GC_InteriorPointerRootFixed` |
 | 劫持桩代码 | 尚未编写 | [#385](https://github.com/valentinbreiz/nativeaot-patcher/issues/385)，epic 的第 4 阶段 |
