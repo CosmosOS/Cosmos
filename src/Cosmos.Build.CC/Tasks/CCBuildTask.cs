@@ -71,11 +71,13 @@ public sealed class CCBuildTask : ToolTask
         // Produce Windows-friendly .obj extension so the linker (which currently searches for *.obj) can pick them up
         string objExt = Path.DirectorySeparatorChar == '\\' ? ".obj" : ".o";
 
+        // The same source compiled with other flags is another object, so the flags are part of its name
+        byte[] flags = Encoding.UTF8.GetBytes(CompilerFlags ?? string.Empty);
+
         foreach (string file in SourceFiles)
         {
-            // Compute hash of file contents for a deterministic output filename
-            using FileStream stream = File.OpenRead(file);
-            byte[] fileHash = hasher.ComputeHash(stream);
+            // Compute hash of file contents and flags for a deterministic output filename
+            byte[] fileHash = hasher.ComputeHash([.. File.ReadAllBytes(file), .. flags]);
             string fileHashString = BitConverter.ToString(fileHash).Replace("-", "").ToLower();
 
             // Set file-specific output name (full SHA1 hex — matches AsmBuildTask's filename convention)

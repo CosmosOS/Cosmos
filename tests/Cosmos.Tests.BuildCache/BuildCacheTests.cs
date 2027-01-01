@@ -41,6 +41,7 @@
 // | T17 Kernel plug | kernel + its target | rebuilds            | -                   | -                   | -                   | -                   |
 // | T18 Coverage    | every assembly      | rebuilds            | -                   | -                   | -                   | -                   |
 // | T19 Patch fails | build fails         | -                   | -                   | -                   | -                   | -                   |
+// | T20 C flags     | OK hit              | OK hit + mtime eq   | OK snapshot eq      | rebuilds (keys)     | rebuilds (mtime)    | rebuilds (mtime)    |
 // |-----------------------------------------------------------------------------------------------------------------------------------------------------|
 //
 // =====================================================================
@@ -824,5 +825,45 @@ public class BuildCacheTests : IClassFixture<BuildFixture>
         BuildResult verify = _fixture.Build();
         Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
         AssertAllCacheHits(verify, "after a failed patch");
+    }
+
+    // ==================================================================
+    // TEST 20: The flags of the C sources change, the sources do not ->
+    //          every C object is compiled again under another name, and the
+    //          patcher, ILC and ASM stay cached. Back to the default flags,
+    //          the original names return.
+    // ==================================================================
+    [Fact, TestPriority(20)]
+    public void T20_CFlagsChange_RebuildsCCOnly()
+    {
+        DateTime ilcBefore = File.GetLastWriteTimeUtc(_fixture.IlcOutput);
+        DateTime elfBefore = File.GetLastWriteTimeUtc(_fixture.ElfFile);
+        DateTime isoBefore = File.GetLastWriteTimeUtc(_fixture.IsoFile);
+        Dictionary<string, DateTime> asmObjBefore = SnapshotDir(_fixture.AsmObjDir, "*.obj");
+        string[] cNamesBefore = [.. SnapshotDir(_fixture.CObjDir, "*.o").Keys.Order()];
+        Assert.NotEmpty(cNamesBefore);
+
+        Thread.Sleep(1100);
+        BuildResult changed = _fixture.Build("\"-p:CCCompilerFlags=-O1 -fno-stack-protector -nostdinc -fno-builtin\"");
+
+        Assert.True(changed.Success, $"Build with other C flags failed:\n{changed.Output}");
+        Assert.Contains("Patcher cache hit", changed.Stdout);
+        Assert.Contains("ILC cache hit", changed.Stdout);
+        Assert.Equal(ilcBefore, File.GetLastWriteTimeUtc(_fixture.IlcOutput));
+        AssertSnapshotEqual(asmObjBefore, SnapshotDir(_fixture.AsmObjDir, "*.obj"), "ASM .obj after a C flags change");
+
+        string[] cNamesChanged = [.. SnapshotDir(_fixture.CObjDir, "*.o").Keys.Order()];
+        Assert.Equal(cNamesBefore.Length, cNamesChanged.Length);
+        Assert.Empty(cNamesBefore.Intersect(cNamesChanged));
+        Assert.NotEqual(elfBefore, File.GetLastWriteTimeUtc(_fixture.ElfFile));
+        Assert.NotEqual(isoBefore, File.GetLastWriteTimeUtc(_fixture.IsoFile));
+
+        BuildResult restored = _fixture.Build();
+        Assert.True(restored.Success, $"Build with the default C flags failed:\n{restored.Output}");
+        Assert.Equal(cNamesBefore, SnapshotDir(_fixture.CObjDir, "*.o").Keys.Order());
+
+        BuildResult verify = _fixture.Build();
+        Assert.True(verify.Success, $"Verify build failed:\n{verify.Output}");
+        AssertAllCacheHits(verify, "after the C flags round trip");
     }
 }
