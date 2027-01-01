@@ -301,9 +301,9 @@ Some clients send their request and then shut down their sending side while they
 
 A listening port answers several clients at once. Each client's handshake opens a connection of its own, which waits for `AcceptTcpClient` to hand it out, in the order the clients came, and keeps what its client sent until then. `Start(backlog)` sets how many connections the port holds, handshakes in progress included, 64 at most (`Start()` asks for the most). A client that comes while the port holds that many gets no answer, and its stack tries again a second or more later. One that connects to a port nobody listens on is refused at once. `Stop` resets the connections nobody accepted, and an `AcceptTcpClient` blocked on another thread throws a `SocketException`.
 
-Two listeners cannot hold the same port, unless each is bound to an address of its own. While one listens, calling `Start` on the other throws a `SocketException` (`SocketError.AddressAlreadyInUse`). Once the first has stopped, a new listener can start on that port at once, even if clients of the first one are still connected.
+Two listeners cannot hold the same port, unless each is bound to an address of its own. While one listens, calling `Start` on the other throws a `SocketException` (`SocketError.AddressAlreadyInUse`). Once the first has stopped, a new listener can start on that port at once, even if clients of the first one are still connected. The listener you stopped can start again too: call `Start` on the same object, and it listens on the same port.
 
-With port 0, `Start` picks a free port. Read which one from `((IPEndPoint)listener.LocalEndpoint).Port` once the listener has started.
+With port 0, `Start` picks a free port. Read which one from `((IPEndPoint)listener.LocalEndpoint).Port` once the listener has started. After `Stop`, the next `Start` picks a free port again, which can be a different one.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host. QEMU itself accepts that connection, so while nothing listens on the guest's port, the client connects and then sees the connection close at once.
 

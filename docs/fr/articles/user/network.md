@@ -1,5 +1,5 @@
 ---
-source_hash: a266ed12e3ea9a141c35cca261cd18f2da60c8e6
+source_hash: 4105c3dfea0c385fb3d761640dcfb9ed1ad4c8f7
 ---
 <a id="network"></a>
 
@@ -322,9 +322,9 @@ Certains clients envoient leur requête, puis ferment leur côté émission en a
 
 Un port en écoute répond à plusieurs clients à la fois. Le handshake de chaque client ouvre une connexion à part, qui attend que `AcceptTcpClient` la rende, dans l'ordre d'arrivée des clients, et garde d'ici là ce que son client a envoyé. `Start(backlog)` fixe combien de connexions le port garde, handshakes en cours compris, 64 au plus (`Start()` demande le maximum). Un client qui arrive quand le port en garde autant ne reçoit pas de réponse, et sa pile réessaie une seconde ou plus tard. Celui qui se connecte à un port que personne n'écoute est refusé aussitôt. `Stop` réinitialise les connexions que personne n'a acceptées, et un `AcceptTcpClient` bloqué dans un autre thread lève une `SocketException`.
 
-Deux listeners ne peuvent pas occuper le même port, sauf si chacun est lié à sa propre adresse. Tant que l'un écoute, appeler `Start` sur l'autre lève une `SocketException` (`SocketError.AddressAlreadyInUse`). Une fois le premier arrêté, un nouveau listener peut démarrer aussitôt sur ce port, même si des clients du premier sont encore connectés.
+Deux listeners ne peuvent pas occuper le même port, sauf si chacun est lié à sa propre adresse. Tant que l'un écoute, appeler `Start` sur l'autre lève une `SocketException` (`SocketError.AddressAlreadyInUse`). Une fois le premier arrêté, un nouveau listener peut démarrer aussitôt sur ce port, même si des clients du premier sont encore connectés. Le listener arrêté peut aussi redémarrer : appelez `Start` sur le même objet, et il écoute sur le même port.
 
-Avec le port 0, `Start` choisit un port libre. Une fois le listener démarré, `((IPEndPoint)listener.LocalEndpoint).Port` indique lequel.
+Avec le port 0, `Start` choisit un port libre. Une fois le listener démarré, `((IPEndPoint)listener.LocalEndpoint).Port` indique lequel. Après un `Stop`, le `Start` suivant choisit de nouveau un port libre, qui peut être différent.
 
 Pour atteindre depuis votre hôte un listener situé dans le réseau en mode utilisateur de QEMU, redirigez un port de l'hôte vers l'invité avec `cosmos run --hostfwd tcp::4444-:4444` (option répétable ; QEMU seul l'écrit `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), puis connectez-vous à `localhost:4444` sur l'hôte. C'est QEMU qui accepte cette connexion : tant que rien n'écoute sur le port de l'invité, le client se connecte, puis voit la connexion se fermer aussitôt.
 

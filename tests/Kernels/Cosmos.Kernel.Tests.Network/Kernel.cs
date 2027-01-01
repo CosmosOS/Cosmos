@@ -429,6 +429,11 @@ public class Kernel : Sys.Kernel
     private static int s_echoedPort;
     private static string? s_connectCallOutcome;
 
+    // The ports of the cells on a listener started again.
+    private const ushort RestartedPort = 6139;
+    private const ushort StoppedFirstPort = 6140;
+    private const ushort PortConstructorPort = 6141;
+
     // The cells on a host name given to a client: the port they connect and
     // send to, and the addresses of the name's two hosts, s_scriptedPeer and
     // s_keptArrayDecoy, as text.
@@ -563,7 +568,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 151);
+        TR.Start("Network Tests", expectedTests: 155);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -774,6 +779,14 @@ public class Kernel : Sys.Kernel
         TR.Run("UDP_LastFreePort", TestUDPLastFreePort);
         TR.Run("TcpListener_PortZero", TestTcpListenerPortZero);
         TR.Run("TCP_FreePortPastTaken", TestTCPFreePortPastTaken);
+
+        // A TcpListener that was stopped: it starts again, keeps the end
+        // point it was constructed with and asks for a free port again when
+        // that is port 0. Then the constructor that takes a port alone
+        TR.Run("TcpListener_StartsAgain", TestTcpListenerStartsAgain);
+        TR.Run("TcpListener_StopKeepsEndPoint", TestTcpListenerStopKeepsEndPoint);
+        TR.Run("TcpListener_PortZeroStartsAgain", TestTcpListenerPortZeroStartsAgain);
+        TR.Run("TcpListener_PortConstructor", TestTcpListenerPortConstructor);
 
         // A host name given to a client: resolved, its addresses tried in
         // turn, and the errors of a name that leads nowhere
@@ -8873,6 +8886,141 @@ public class Kernel : Sys.Kernel
         }
 
         return false;
+    }
+
+    // ==================== A listener started again ====================
+
+    /// <summary>
+    /// Calls <paramref name="start"/>, a Start of <paramref name="listener"/>,
+    /// then has a client connect to the port it listens on: "a client" once
+    /// the listener handed it out, "no client", or the exception Start threw.
+    /// </summary>
+    private static string OutcomeOfStart(RecordingNetworkDevice device, DotNetTcpListener listener, Action start, int clientPort)
+    {
+        string outcome = OutcomeOf(start);
+        if (outcome != "no exception")
+        {
+            return outcome;
+        }
+
+        ScriptedTcpPeer client = PeerOf(device, (ushort)PortOf(listener.LocalEndpoint), clientPort);
+        client.Send(TcpFlags.SYN, maximumSegmentSize: ScriptedPeerSegmentSize);
+        client.Send(TcpFlags.ACK);
+        bool reached = listener.Server.Poll(1_000_000, SelectMode.SelectRead);
+        if (reached)
+        {
+            listener.AcceptSocket().Close(0);
+        }
+
+        client.Remove();
+        return reached ? "a client" : "no client";
+    }
+
+    private static void TestTcpListenerStartsAgain()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        DotNetTcpListener listener = new(IPAddress.Any, RestartedPort);
+        DotNetTcpListener stoppedFirst = new(IPAddress.Any, StoppedFirstPort);
+        string first = OutcomeOfStart(second, listener, listener.Start, PortClientPort);
+        listener.Stop();
+        string again = OutcomeOfStart(second, listener, listener.Start, PortClientPort + 1);
+        listener.Stop();
+        listener.Stop();
+        string withBacklog = OutcomeOfStart(second, listener, () => listener.Start(1), PortClientPort + 2);
+        listener.Stop();
+        stoppedFirst.Stop();
+        string afterStop = OutcomeOfStart(second, stoppedFirst, stoppedFirst.Start, PortClientPort + 3);
+        stoppedFirst.Stop();
+        UnregisterSecondAdapter(second);
+        Assert.True(first == "a client" && again == "a client" && withBacklog == "a client" && afterStop == "a client",
+            "A listener should get a client after each Start, got " + first + "; after Stop, " + again + "; after two more, from Start(1), " + withBacklog
+            + "; after a Stop before the first Start, " + afterStop);
+    }
+
+    private static void TestTcpListenerStopKeepsEndPoint()
+    {
+        foreach (IPAddress address in new[] { IPAddress.Any, IPAddress.Loopback, IPAddress.IPv6Any })
+        {
+            IPEndPoint asked = new(address, RestartedPort);
+            DotNetTcpListener listener = new(asked);
+            listener.Start();
+            listener.Stop();
+            string endPoint = listener.LocalEndpoint?.ToString() ?? "null";
+            Assert.True(endPoint == asked.ToString(), "LocalEndpoint should be the constructor's " + asked + " after Stop, got " + endPoint);
+
+            // Tested, as reading a member of a null one halts the kernel.
+            Socket? server = listener.Server;
+            if (server is null)
+            {
+                Assert.Fail("Server should give a socket after Stop, got null");
+                return;
+            }
+
+            bool unbound = server.LocalEndPoint is null && server.AddressFamily == address.AddressFamily;
+            string pending = OutcomeOf(() => listener.Pending());
+            string start = OutcomeOf(listener.Start);
+            bool same = ReferenceEquals(server, listener.Server);
+            listener.Stop();
+            Assert.True(unbound && pending == MustStart && start == "no exception" && same,
+                "Server should give, after Stop, an unbound socket of " + address + "'s family that the next Start listens on, got " + (unbound ? "one" : "another")
+                + ", Pending " + pending + ", Start " + start + (same ? "" : " on another socket"));
+        }
+    }
+
+    // Another listener takes the port the first Start was given, so a second
+    // Start that bound that one again, and not port 0, would be refused.
+    private static void TestTcpListenerPortZeroStartsAgain()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        DotNetTcpListener listener = new(IPAddress.Any, 0);
+        string first = OutcomeOfStart(second, listener, listener.Start, PortClientPort);
+        int given = PortOf(listener.LocalEndpoint);
+        listener.Stop();
+        int stopped = PortOf(listener.LocalEndpoint);
+        DotNetTcpListener other = new(IPAddress.Any, given);
+        string taken = OutcomeOf(other.Start);
+        string again = OutcomeOfStart(second, listener, listener.Start, PortClientPort + 1);
+        int givenAgain = PortOf(listener.LocalEndpoint);
+        listener.Stop();
+        other.Stop();
+        UnregisterSecondAdapter(second);
+        Assert.True(first == "a client" && IsFreePort(given) && stopped == 0 && taken == "no exception"
+            && again == "a client" && IsFreePort(givenAgain) && givenAgain != given,
+            "A listener on port 0 should have port 0 after Stop and another free port after the next Start, got " + first + " on port " + given + ", port " + stopped
+            + " after Stop, " + taken + " from a listener on " + given + ", then " + again + " on port " + givenAgain);
+    }
+
+    private static void TestTcpListenerPortConstructor()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+#pragma warning disable CS0618 // The constructor .NET marks obsolete.
+        DotNetTcpListener listener = new(PortConstructorPort);
+#pragma warning restore CS0618
+        string asked = new IPEndPoint(IPAddress.Any, PortConstructorPort).ToString();
+        string before = listener.LocalEndpoint?.ToString() ?? "null";
+        string start = OutcomeOfStart(second, listener, listener.Start, PortClientPort);
+        listener.Stop();
+        UnregisterSecondAdapter(second);
+        Assert.True(before == asked && start == "a client",
+            "new TcpListener(int) should be at " + asked + " and get a client once started, got " + before + " and " + start);
     }
 
     // ==================== Host names in the clients ====================
