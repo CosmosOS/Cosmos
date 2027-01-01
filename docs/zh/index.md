@@ -1,6 +1,6 @@
 ---
 _layout: landing
-source_hash: 5bb13135b097a90a65aaa94f2e04f2ea0e6a18b8
+source_hash: 50a54976ae7107ac6040ee078a5d674f1989edcf
 ---
 
 欢迎来到 Cosmos gen3 wiki！
@@ -51,7 +51,7 @@ source_hash: 5bb13135b097a90a65aaa94f2e04f2ea0e6a18b8
  - [调度器](articles/dev/scheduler.md)：抢占式、可插拔的调度器。
  - [调度器 - 术语表](articles/dev/scheduler-glossary.md)：该文章所依赖的调度概念的背景说明。
  - [内核编译步骤](articles/dev/build/kernel-compilation-steps.md)：从 C# 到可启动 ISO 的完整流程。
- - [Cosmos.Build.Asm](articles/dev/build/asm-build.md)、[Cosmos.Build.GCC](articles/dev/build/gcc-build.md)、[Cosmos.Build.Patcher](articles/dev/build/patcher-build.md)、[Cosmos.Build.Ilc](articles/dev/build/ilc-build.md)：构建流水线的各个组件。
+ - [Cosmos.Build.Asm](articles/dev/build/asm-build.md)、[Cosmos.Build.CC](articles/dev/build/gcc-build.md)、[Cosmos.Build.Patcher](articles/dev/build/patcher-build.md)、[Cosmos.Build.Ilc](articles/dev/build/ilc-build.md)：构建流水线的各个组件。
  - [驱动程序清单](articles/dev/build/driver-manifest.md)：构建会注册哪些 `[Driver]` 类、按什么顺序注册，以及内核如何排除或显式启用某个驱动程序。
 
 <a id="cross-referencing"></a>
