@@ -26,6 +26,26 @@ Kernel debugging uses remote GDB: QEMU exposes a GDB server on `localhost:1234`,
 
 ---
 
+## Turning the optimizations off
+
+The compiler optimizes a kernel in the Debug configuration too. It copies a short method into the code that calls it, so that method has no code of its own in the kernel: a breakpoint set in it lands on another line, and a step goes over its call.
+
+To debug your code as you wrote it, set `CosmosOptimize` to `false` in your kernel's `.csproj`, for the Debug configuration only:
+
+```xml
+<PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+  <CosmosOptimize>false</CosmosOptimize>
+</PropertyGroup>
+```
+
+`cosmos build` and F5 in VS Code build that configuration, so the next build takes the setting. A Release build stays optimized.
+
+The setting covers the whole kernel, the .NET and Cosmos libraries included, and it has a cost. On a small benchmark the kernel ran two to nine times slower, and its ELF went from 6.7 to 10.7 MB. Remove the setting once the bug is found.
+
+An object also stays in memory for longer: what a method has read is kept until that method returns. A finalizer can run later than it does in the optimized kernel.
+
+---
+
 ## Serial log
 
 Every kernel boot phase logs to the serial port (COM1 on x64, PL011 on ARM64), which `cosmos run` connects to your terminal. When a kernel does not come up, or crashes before the debugger is useful, the serial log is the first thing to read; see [Kernel Startup](startup.md) for a phase-by-phase walkthrough and how to symbolicate crash addresses.

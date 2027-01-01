@@ -23,6 +23,7 @@ flowchart TD
 | `IlcIntermediateOutputPath` | Directory where `.ilc.rsp` and `.o` files are written. | `$(IntermediateOutputPath)/cosmos/native/` |
 | `IlcSystemModule` | System module used as ILCompiler entry point. | `System.Private.CoreLib` |
 | `UnmanagedEntryPointsAssembly` | Assemblies whose methods are exported via `--generateunmanagedentrypoints`. | `Cosmos.Kernel.Runtime` |
+| `CosmosOptimize` | Whether ILC optimizes the kernel. `false` passes `--scan` in place of `-O`: the scan alone, which `-O` implies, still leaves out the code no path of the kernel reaches, and the kernel would not link with it. See [Turning the optimizations off](../../user/debugging.md#turning-the-optimizations-off). | `true` |
 
 ---
 

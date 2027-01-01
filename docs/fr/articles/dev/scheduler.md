@@ -1,5 +1,5 @@
 ---
-source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
+source_hash: 5890e4f7f9d1dd12d90a2f8695e7ace00bfc816a
 ---
 <a id="overview"></a>
 
@@ -407,7 +407,7 @@ Le runtime et CoreLib voient l'ordonnanceur à travers les exports de [`Runtime/
 | `RhSpinWait` | Une boucle vide comptée |
 | `RhGetThreadEntryPointAddress`, `RhSetCurrentThreadName` | Des bouchons : zéro, et une ligne de journal sur le port série |
 
-Le côté natif du changement est [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs) : cinq minuscules imports `[SuppressGCTransition]`, identiques sur les deux architectures. La paire de préparation (`_native_set_context_switch_sp`, `_native_set_context_switch_new_thread`) et l'accesseur du pointeur préparé (dont une lecture non nulle sert aussi de garde « changement déjà préparé ») pilotent le chemin de sortie ; `_native_get_sp` lit le pointeur de pile courant pour le parcours, par le GC, d'un thread en cours d'exécution ; et `_native_capture_regdisplay` amorce le parcours précis de la pile par le GC.
+Le côté natif du changement est [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs) : cinq minuscules imports, identiques sur les deux architectures. La paire de préparation (`_native_set_context_switch_sp`, `_native_set_context_switch_new_thread`) et l'accesseur du pointeur préparé (dont une lecture non nulle sert aussi de garde « changement déjà préparé ») pilotent le chemin de sortie ; `_native_get_sp` lit le pointeur de pile courant pour le parcours, par le GC, d'un thread en cours d'exécution ; et `_native_capture_regdisplay` amorce le parcours précis de la pile par le GC. Les quatre premiers sont des P/Invoke marqués `[SuppressGCTransition]`. Le dernier est un `[RuntimeImport]`, que le compilateur appelle toujours directement : dans un noyau compilé sans optimisations, un P/Invoke passe par un stub, et le parcours partirait du cadre de ce stub.
 
 ---
 

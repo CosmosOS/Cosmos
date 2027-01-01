@@ -1,5 +1,5 @@
 ---
-source_hash: ee61aff975b1787e32ccfaf0cf29273e348482b2
+source_hash: 099e881f5ff768445324203cc1ea0eac7ebe5f31
 ---
 <a id="overview"></a>
 
@@ -32,6 +32,7 @@ flowchart TD
 | `IlcIntermediateOutputPath` | Répertoire dans lequel les fichiers `.ilc.rsp` et `.o` sont écrits. | `$(IntermediateOutputPath)/cosmos/native/` |
 | `IlcSystemModule` | Module système utilisé comme point d'entrée d'ILCompiler. | `System.Private.CoreLib` |
 | `UnmanagedEntryPointsAssembly` | Assemblies dont les méthodes sont exportées via `--generateunmanagedentrypoints`. | `Cosmos.Kernel.Runtime` |
+| `CosmosOptimize` | Indique si ILC optimise le noyau. `false` passe `--scan` à la place de `-O` : l'analyse seule, que `-O` implique, écarte toujours le code qu'aucun chemin du noyau n'atteint, avec lequel l'édition de liens échouerait. Voir [Désactiver les optimisations](../../user/debugging.md#turning-the-optimizations-off). | `true` |
 
 ---
 

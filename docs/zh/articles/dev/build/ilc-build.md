@@ -1,5 +1,5 @@
 ---
-source_hash: ee61aff975b1787e32ccfaf0cf29273e348482b2
+source_hash: 099e881f5ff768445324203cc1ea0eac7ebe5f31
 ---
 <a id="overview"></a>
 
@@ -32,6 +32,7 @@ flowchart TD
 | `IlcIntermediateOutputPath` | 写入 `.ilc.rsp` 和 `.o` 文件的目录。 | `$(IntermediateOutputPath)/cosmos/native/` |
 | `IlcSystemModule` | 用作 ILCompiler 入口点的系统模块。 | `System.Private.CoreLib` |
 | `UnmanagedEntryPointsAssembly` | 其方法通过 `--generateunmanagedentrypoints` 导出的程序集。 | `Cosmos.Kernel.Runtime` |
+| `CosmosOptimize` | ILC 是否优化内核。设为 `false` 时传入 `--scan` 而不是 `-O`：单独的扫描（`-O` 本身就包含它）仍会排除内核任何路径都到达不了的代码，带上这些代码内核将无法链接。参见[关闭优化](../../user/debugging.md#turning-the-optimizations-off)。 | `true` |
 
 ---
 

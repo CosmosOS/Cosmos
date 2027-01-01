@@ -1,5 +1,5 @@
 ---
-source_hash: d5d59089b7619f7d5f2827899a5ca2837bd0b473
+source_hash: 5890e4f7f9d1dd12d90a2f8695e7ace00bfc816a
 ---
 <a id="overview"></a>
 
@@ -407,7 +407,7 @@ flowchart TD
 | `RhSpinWait` | 一个计数的空循环 |
 | `RhGetThreadEntryPointAddress`, `RhSetCurrentThreadName` | 桩实现：返回零，以及输出一条串口日志 |
 
-切换的原生一侧是 [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs)：五个很小的 `[SuppressGCTransition]` 导入，在两种架构上完全相同。暂存函数对（`_native_set_context_switch_sp`、`_native_set_context_switch_new_thread`）和已暂存指针的读取函数（读到非零值时同时充当“切换已暂存”的检查）驱动退出路径；`_native_get_sp` 读取当前栈指针，供 GC 扫描正在运行的线程；`_native_capture_regdisplay` 则为 GC 的精确栈遍历提供起点。
+切换的原生一侧是 [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs)：五个很小的导入，在两种架构上完全相同。暂存函数对（`_native_set_context_switch_sp`、`_native_set_context_switch_new_thread`）和已暂存指针的读取函数（读到非零值时同时充当“切换已暂存”的检查）驱动退出路径；`_native_get_sp` 读取当前栈指针，供 GC 扫描正在运行的线程；`_native_capture_regdisplay` 则为 GC 的精确栈遍历提供起点。前四个是带有 `[SuppressGCTransition]` 标记的 P/Invoke。最后一个是 `[RuntimeImport]`，编译器总是直接调用它：在不经优化构建的内核中，P/Invoke 会经过一个桩代码，遍历就会从该桩代码的栈帧开始。
 
 ---
 
