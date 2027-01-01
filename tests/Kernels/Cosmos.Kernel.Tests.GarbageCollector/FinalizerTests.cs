@@ -471,6 +471,14 @@ internal static class FinalizerTests
         return s_resurrected is ResurrectingProbe probe && IsPatternArray(probe.Payload);
     }
 
+    // Reads the target in a frame of its own: in a kernel built without optimizations, what a
+    // method read stays a root until that method returns.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TracksResurrected(WeakReference reference)
+    {
+        return reference.Target is object target && ReferenceEquals(target, s_resurrected);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CreateAllocatingProbe(int[] result)
     {
@@ -772,10 +780,8 @@ internal static class FinalizerTests
         Collect(1);
 
         Assert.Equal(1, counter[0], "Finalizer: the finalizer ran");
-        Assert.True(longRef.Target is not null,
-            "Finalizer: a weak reference tracking resurrection keeps its target past finalization");
-        Assert.True(ReferenceEquals(longRef.Target, s_resurrected),
-            "Finalizer: the tracking weak reference still points at the resurrected object");
+        Assert.True(TracksResurrected(longRef),
+            "Finalizer: a weak reference tracking resurrection still points at the resurrected object");
 
         s_resurrected = null;
         Collect(2);
