@@ -28,7 +28,7 @@ public static class UdpClientPlug
         s_clientSockets[id] = socket;
         s_active[id] = false;
 
-        socket.Bind(localEP);
+        BindOrClose(aThis, socket, localEP);
     }
 
     [PlugMember(".ctor")]
@@ -52,7 +52,23 @@ public static class UdpClientPlug
         var localEP = family == AddressFamily.InterNetwork
             ? new IPEndPoint(IPAddress.Any, port)
             : new IPEndPoint(IPAddress.IPv6Any, port);
-        socket.Bind(localEP);
+        BindOrClose(aThis, socket, localEP);
+    }
+
+    // The constructors' bind. When it fails, on a port another client holds,
+    // nobody gets the client, so its socket is closed here. Not in the
+    // constructors' plugs: the patcher copies no try block into a constructor.
+    private static void BindOrClose(UdpClient client, Socket socket, IPEndPoint localEP)
+    {
+        try
+        {
+            socket.Bind(localEP);
+        }
+        catch
+        {
+            Dispose(client, true);
+            throw;
+        }
     }
 
     [PlugMember(".ctor")]

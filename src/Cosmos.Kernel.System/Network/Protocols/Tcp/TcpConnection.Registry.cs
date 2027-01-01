@@ -92,24 +92,63 @@ internal partial class TcpConnection
 
         // A listener answers for any remote end, so it is only picked once no
         // connection between the two ends matched.
-        return closed ?? GetListener(localPort);
+        return closed ?? GetListener(localIp, localPort);
     }
 
     /// <summary>
-    /// Gets the connection in LISTEN on a local port. Under the stack's lock.
+    /// Gets the connection in LISTEN on a local port: when several are, the
+    /// one whose address is the closest to <paramref name="localIp"/>. Under
+    /// the stack's lock.
     /// </summary>
-    private static TcpConnection? GetListener(ushort localPort)
+    private static TcpConnection? GetListener(Address localIp, ushort localPort)
     {
+        TcpConnection? closest = null;
+        int best = -1;
         for (int i = 0; i < Connections.Count; i++)
         {
             TcpConnection connection = Connections[i];
             if (connection.LocalEndPoint.Port == localPort && connection.Status == Status.LISTEN)
             {
-                return connection;
+                int closeness = LocalBinding.Closeness(connection.LocalEndPoint.Address, localIp);
+                if (closeness > best)
+                {
+                    best = closeness;
+                    closest = connection;
+                }
             }
         }
 
-        return null;
+        return closest;
+    }
+
+    /// <summary>
+    /// Whether a connection in LISTEN holds a port at an address that
+    /// conflicts with <paramref name="localIp"/>. The connections a listener
+    /// accepted do not count, in TIME_WAIT or not: a server that stopped
+    /// starts again beside them, as .NET's does (SO_REUSEADDR). Nobody holds
+    /// port 0. Any thread.
+    /// </summary>
+    internal static bool IsListening(Address localIp, ushort localPort)
+    {
+        if (localPort == 0)
+        {
+            return false;
+        }
+
+        using (NetworkStackLock.Enter())
+        {
+            for (int i = 0; i < Connections.Count; i++)
+            {
+                TcpConnection connection = Connections[i];
+                if (connection.LocalEndPoint.Port == localPort && connection.Status == Status.LISTEN
+                    && LocalBinding.Conflicts(connection.LocalEndPoint.Address, localIp))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -157,7 +196,7 @@ internal partial class TcpConnection
             // received before. The peer has none any more: its segment is
             // the listener's, if the port has one, a SYN that opens a new
             // connection between the same ends included.
-            connection = GetListener(packet.DestinationPort);
+            connection = GetListener(packet.DestinationIP, packet.DestinationPort);
         }
 
         if (connection is null)

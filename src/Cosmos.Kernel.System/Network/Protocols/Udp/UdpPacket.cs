@@ -30,7 +30,7 @@ public class UdpPacket
     internal const ushort UdpHeaderLength = 8;
 
     /// <summary>The BOOTP/DHCP client port, which DHCP replies are addressed to.</summary>
-    private const ushort DhcpClientPort = 68;
+    internal const ushort DhcpClientPort = 68;
 
     /// <summary>
     /// Callback for receiving UDP data.
@@ -253,7 +253,7 @@ public class UdpPacket
         {
             // DNS replies reach their client through this path only: handed
             // over a second time, each would be queued twice.
-            UdpClient? client = UdpClient.GetClient(udpPacket.DestinationPort);
+            UdpClient? client = UdpClient.GetClient(udpPacket.DestinationIP, udpPacket.DestinationPort);
             client?.ReceiveData(udpPacket);
         }
 

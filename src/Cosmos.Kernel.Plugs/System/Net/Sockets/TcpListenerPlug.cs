@@ -58,18 +58,7 @@ public static class TcpListenerPlug
     [PlugMember]
     public static void Start(TcpListener aThis)
     {
-        int id = GetId(aThis);
-        if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
-        {
-            throw new InvalidOperationException("TcpListener not initialized");
-        }
-
-        socket.Bind(ep);
-        socket.Listen(int.MaxValue);
-
-        Log.WriteString("[TcpListenerPlug] Listening on port ");
-        Log.WriteNumber((ulong)ep.Port);
-        Log.WriteString("\n");
+        Start(aThis, int.MaxValue);
     }
 
     [PlugMember]
@@ -81,7 +70,20 @@ public static class TcpListenerPlug
             throw new InvalidOperationException("TcpListener not initialized");
         }
 
-        socket.Bind(ep);
+        // Started already, which .NET's Start leaves as it is, the backlog
+        // included.
+        if (SocketPlug.FindListener(socket) is not null)
+        {
+            return;
+        }
+
+        // Bound already by a Start whose Listen was refused: another
+        // listener took the port in between.
+        if (socket.LocalEndPoint is null)
+        {
+            socket.Bind(ep);
+        }
+
         socket.Listen(backlog);
 
         Log.WriteString("[TcpListenerPlug] Listening on port ");

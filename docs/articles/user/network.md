@@ -140,7 +140,7 @@ if (second.IsValid
 }
 ```
 
-DHCP configures one adapter at a time. `new DhcpClient()` runs the exchange on the primary adapter and `new DhcpClient(adapter)` on the one the handle names; the other adapters keep their configuration either way. `SendReleasePacket()` gives that adapter's address back to the server and leaves it unconfigured:
+DHCP configures one adapter at a time. `new DhcpClient()` runs the exchange on the primary adapter and `new DhcpClient(adapter)` on the one the handle names; the other adapters keep their configuration either way. You can create one client per adapter up front, then run their exchanges one after the other: `SendDiscoverPacket()` throws a `SocketException` if another exchange is still running on another thread. `SendReleasePacket()` gives that adapter's address back to the server and leaves it unconfigured:
 
 ```csharp
 NetworkAdapter second = NetworkManager.GetAdapter(1);
@@ -214,6 +214,10 @@ udpClient.Close();
 ![UDP](images/network-udp.png)
 
 The constructor, `Connect` and `Send` also take a host name, as in `udpClient.Send(message, message.Length, "example.com", 4242)`. The datagrams go to the first address the name resolves to.
+
+A port belongs to one client at a time. Creating a second client on a port that is taken throws a `SocketException` (`SocketError.AddressAlreadyInUse`), as .NET does on a PC. The port stays taken until you call `Close`, so close each client you are done with.
+
+Two clients can share a port when each is bound to an address of its own, with `new UdpClient(new IPEndPoint(address, port))`. Each one then receives what is sent to its address.
 
 ## TCP client
 
@@ -294,6 +298,8 @@ listener.Stop();
 Some clients send their request and then shut down their sending side while they wait for the answer. `Read` returns 0 once the request has been read, and `Write` still sends the answer: the connection ends when you call `Close`. An accepted client's stream waits and fails as a client's does ([TCP client](#tcp-client)), with the two ends' roles swapped.
 
 A listening port answers several clients at once. Each client's handshake opens a connection of its own, which waits for `AcceptTcpClient` to hand it out, in the order the clients came, and keeps what its client sent until then. `Start(backlog)` sets how many connections the port holds, handshakes in progress included, 64 at most (`Start()` asks for the most). A client that comes while the port holds that many gets no answer, and its stack tries again a second or more later. One that connects to a port nobody listens on is refused at once. `Stop` resets the connections nobody accepted, and an `AcceptTcpClient` blocked on another thread throws a `SocketException`.
+
+Two listeners cannot hold the same port, unless each is bound to an address of its own. While one listens, calling `Start` on the other throws a `SocketException` (`SocketError.AddressAlreadyInUse`). Once the first has stopped, a new listener can start on that port at once, even if clients of the first one are still connected.
 
 To reach a listener inside QEMU user networking from your host, forward a host port to the guest with `cosmos run --hostfwd tcp::4444-:4444` (repeatable; plain QEMU spells it `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`), then connect to `localhost:4444` on the host. QEMU itself accepts that connection, so while nothing listens on the guest's port, the client connects and then sees the connection close at once.
 
