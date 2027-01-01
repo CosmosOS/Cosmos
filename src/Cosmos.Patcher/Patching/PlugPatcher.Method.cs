@@ -118,11 +118,8 @@ public partial class PlugPatcher
         // Fix branch targets
         ILCloner.FixBranchTargets(instructionMap);
 
-        // Copy exception handlers (for non-constructor full swap)
-        if (!targetMethod.IsConstructor || !isInstance)
-        {
-            ILCloner.CopyExceptionHandlers(plugMethod, targetMethod, instructionMap);
-        }
+        // Copy exception handlers
+        ILCloner.CopyExceptionHandlers(plugMethod, targetMethod, instructionMap);
 
         // Copy body properties
         ILCloner.CopyBodyProperties(plugMethod, targetMethod);

@@ -56,8 +56,7 @@ public static class UdpClientPlug
     }
 
     // The constructors' bind. When it fails, on a port another client holds,
-    // nobody gets the client, so its socket is closed here. Not in the
-    // constructors' plugs: the patcher copies no try block into a constructor.
+    // nobody gets the client, so its socket is closed here.
     private static void BindOrClose(UdpClient client, Socket socket, IPEndPoint localEP)
     {
         try
@@ -83,8 +82,7 @@ public static class UdpClientPlug
     }
 
     // The constructor's connect. When it fails nobody gets the client, so its
-    // socket is closed here, as .NET's constructor closes it. Not in the
-    // constructor's plug: the patcher copies no try block into a constructor.
+    // socket is closed here, as .NET's constructor closes it.
     private static void ConnectOrClose(UdpClient client, string hostname, int port)
     {
         try

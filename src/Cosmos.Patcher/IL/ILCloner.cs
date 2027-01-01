@@ -131,6 +131,8 @@ public static class ILCloner
 
     /// <summary>
     /// Copies exception handlers from source to target method.
+    /// Each boundary is looked up in <paramref name="instructionMap"/>, not by its index: a constructor
+    /// keeps its call to the base constructor in front of the cloned instructions.
     /// </summary>
     public static void CopyExceptionHandlers(
         MethodDefinition sourceMethod,
@@ -146,18 +148,13 @@ public static class ILCloner
         {
             var newHandler = new ExceptionHandler(handler.HandlerType);
 
-            int tryStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryStart);
-            int tryEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.TryEnd);
-            int handlerStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerStart);
-
-            newHandler.TryStart = targetMethod.Body.Instructions[tryStartIndex];
-            newHandler.TryEnd = targetMethod.Body.Instructions[tryEndIndex];
-            newHandler.HandlerStart = targetMethod.Body.Instructions[handlerStartIndex];
+            newHandler.TryStart = instructionMap[handler.TryStart];
+            newHandler.TryEnd = instructionMap[handler.TryEnd];
+            newHandler.HandlerStart = instructionMap[handler.HandlerStart];
 
             if (handler.HandlerEnd != null)
             {
-                int handlerEndIndex = sourceMethod.Body.Instructions.IndexOf(handler.HandlerEnd);
-                newHandler.HandlerEnd = targetMethod.Body.Instructions[handlerEndIndex];
+                newHandler.HandlerEnd = instructionMap[handler.HandlerEnd];
             }
 
             if (handler.CatchType != null)
@@ -167,8 +164,7 @@ public static class ILCloner
 
             if (handler.FilterStart != null)
             {
-                int filterStartIndex = sourceMethod.Body.Instructions.IndexOf(handler.FilterStart);
-                newHandler.FilterStart = targetMethod.Body.Instructions[filterStartIndex];
+                newHandler.FilterStart = instructionMap[handler.FilterStart];
             }
 
             targetMethod.Body.ExceptionHandlers.Add(newHandler);

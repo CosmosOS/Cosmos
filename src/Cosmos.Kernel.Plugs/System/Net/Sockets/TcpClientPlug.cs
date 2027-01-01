@@ -28,8 +28,7 @@ public static class TcpClientPlug
     }
 
     // The constructor's connect. When it fails nobody gets the client, so its
-    // socket is closed here, as .NET's constructor closes it. Not in the
-    // constructor's plug: the patcher copies no try block into a constructor.
+    // socket is closed here, as .NET's constructor closes it.
     private static void ConnectOrClose(TcpClient client, string hostname, int port)
     {
         try
