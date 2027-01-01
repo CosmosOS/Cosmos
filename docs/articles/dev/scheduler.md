@@ -360,7 +360,7 @@ The runtime and CoreLib see the scheduler through exports in [`Runtime/Thread.cs
 | `RhSpinWait` | A counted empty loop |
 | `RhGetThreadEntryPointAddress`, `RhSetCurrentThreadName` | Stubs: zero, and a serial log |
 
-The native side of switching is [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs): five tiny `[SuppressGCTransition]` imports, identical on both architectures. The staging pair (`_native_set_context_switch_sp`, `_native_set_context_switch_new_thread`) and the staged-pointer getter (whose nonzero read doubles as the "switch already staged" guard) drive the exit path; `_native_get_sp` reads the live stack pointer for the GC's scan of a running thread; and `_native_capture_regdisplay` bootstraps the GC's precise stack walk.
+The native side of switching is [`ContextSwitchNative`](https://github.com/CosmosOS/Cosmos/blob/gen3/src/Cosmos.Kernel.Core/Bridge/Import/ContextSwitchNative.cs): five tiny imports, identical on both architectures. The staging pair (`_native_set_context_switch_sp`, `_native_set_context_switch_new_thread`) and the staged-pointer getter (whose nonzero read doubles as the "switch already staged" guard) drive the exit path; `_native_get_sp` reads the live stack pointer for the GC's scan of a running thread; and `_native_capture_regdisplay` bootstraps the GC's precise stack walk. The first four are P/Invokes marked `[SuppressGCTransition]`. The last is a `[RuntimeImport]`, which the compiler always calls directly: in a kernel built without optimizations a P/Invoke goes through a stub, and the walk would start from the stub's frame.
 
 ---
 
