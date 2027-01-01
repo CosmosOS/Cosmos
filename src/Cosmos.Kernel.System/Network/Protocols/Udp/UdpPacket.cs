@@ -251,11 +251,8 @@ public class UdpPacket
         }
         else
         {
-            // DNS replies reach their client through this path only. Routing
-            // them here a second time enqueued every reply twice into the one
-            // client bound to port 53: the client dequeued one and the stale
-            // copy then satisfied the next query's wait, so every second
-            // lookup on a DnsClient failed its own query-name check.
+            // DNS replies reach their client through this path only: handed
+            // over a second time, each would be queued twice.
             UdpClient? client = UdpClient.GetClient(udpPacket.DestinationPort);
             client?.ReceiveData(udpPacket);
         }

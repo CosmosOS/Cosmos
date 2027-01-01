@@ -7,6 +7,8 @@
 *                   Port of Cosmos Code.
 */
 
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.System.Network.Protocols.Dns;
 using Cosmos.Kernel.System.Network.Protocols.Udp;
@@ -19,13 +21,23 @@ namespace Cosmos.Kernel.System.Network;
 /// </summary>
 public sealed class DnsClient : UdpClient
 {
-    private string? _queryUrl;
+    /// <summary>The class of an Internet question, the one every query asks (RFC 1035, section 3.2.4).</summary>
+    private const ushort InternetClass = 1;
+
+    // The last query sent and what it asked: a reply has to match them.
+    private DnsPacketQuery? _query;
+    private string _queryUrl = "";
+    private ushort _queryType;
 
     /// <summary>
-    /// Create new instance of the <see cref="DnsClient"/> class.
+    /// Creates a client on a UDP port of its own, picked at random among the
+    /// free ones, so that clients open at the same time each get the replies
+    /// to their own queries.
     /// </summary>
-    public DnsClient() : base(53)
+    /// <exception cref="InvalidOperationException">No UDP port is free.</exception>
+    public DnsClient()
     {
+        BindRandomPort();
     }
 
     /// <summary>
@@ -34,11 +46,13 @@ public sealed class DnsClient : UdpClient
     /// <param name="address">The DNS server address.</param>
     public void Connect(Address address)
     {
-        Connect(address, 53);
+        Connect(address, DnsPacket.ServerPort);
     }
 
     /// <summary>
-    /// Sends a DNS query for the given domain name string.
+    /// Sends a DNS query for the given domain name string. The client then
+    /// waits for the reply to this query alone: one to an earlier query is
+    /// not read any more.
     /// </summary>
     /// <param name="url">The domain name string to query the DNS for.</param>
     /// <param name="recordType">The record type to ask for, one of
@@ -56,8 +70,10 @@ public sealed class DnsClient : UdpClient
 
         Address source = IPConfig.FindNetwork(_destination)
             ?? throw new InvalidOperationException("No network route to DNS server. Run 'netconfig' or 'dhcp' first.");
+        DnsPacketQuery askPacket = new(source, _destination, LocalPort, url, recordType);
+        _query = askPacket;
         _queryUrl = url;
-        DnsPacketQuery askPacket = new(source, _destination, url, recordType);
+        _queryType = recordType;
 
         askPacket.Network.Enqueue();
         NetworkStack.Update();
@@ -69,10 +85,9 @@ public sealed class DnsClient : UdpClient
     /// <param name="timeout">The timeout value - by default 5000ms.</param>
     /// <returns>The first address for the queried name, or
     /// <see langword="null"/>. The null covers every way a lookup can fail
-    /// (no reply before the timeout, a reply for a different name, a server
-    /// error code, a name that does not exist, a reply carrying no address record),
-    /// so a caller that needs to tell them apart must read the reply packet
-    /// itself off the seam.</returns>
+    /// (no reply before the timeout, a server error code, a name that does
+    /// not exist, a reply carrying no address record), so a caller that needs
+    /// to tell them apart must read the reply packet itself off the seam.</returns>
     public Address? Receive(int timeout = 5000)
     {
         List<Address>? addresses = ReceiveAll(timeout);
@@ -80,7 +95,10 @@ public sealed class DnsClient : UdpClient
     }
 
     /// <summary>
-    /// Resolves any CNAME chain and returns every address record for the final name.
+    /// Waits for the reply to the last query, resolves any CNAME chain in it
+    /// and returns every address record for the final name. A datagram that
+    /// does not answer that query, one to an earlier query or a forged one, is
+    /// dropped and the wait goes on.
     /// </summary>
     /// <param name="timeout">The timeout value - by default 5000ms.</param>
     /// <returns>All resolved addresses, in server order, or
@@ -88,21 +106,24 @@ public sealed class DnsClient : UdpClient
     /// <see cref="Receive"/> for what the null covers.</returns>
     public List<Address>? ReceiveAll(int timeout = 5000)
     {
-        // Checked every 10 ms, the timer's tick, as UdpClient.Receive does: a reply comes in a
-        // few milliseconds, and checking every 100 ms made each lookup last 100 ms at least.
-        int waited = 0;
-        while (_rxBuffer.Count < 1 && waited < timeout)
-        {
-            TimerManager.Wait(10);
-            waited += 10;
-        }
-
-        if (!TryDequeue(out UdpPacket? received))
+        if (_query is null)
         {
             return null;
         }
 
-        DnsPacketAnswer packet = new(received.RawData);
+        // Checked every 10 ms, the timer's tick, as UdpClient.Receive does: a reply comes in a
+        // few milliseconds, and checking every 100 ms made each lookup last 100 ms at least.
+        long deadline = Stopwatch.GetTimestamp() + (timeout * Stopwatch.Frequency / 1000);
+        DnsPacketAnswer? packet;
+        while (!TryTakeReply(_query, out packet) && Stopwatch.GetTimestamp() - deadline < 0)
+        {
+            TimerManager.Wait(10);
+        }
+
+        if (packet is null)
+        {
+            return null;
+        }
 
         if ((ushort)(packet.DnsFlags & 0x0F) != (ushort)ReplyCode.OK)
         {
@@ -118,19 +139,69 @@ public sealed class DnsClient : UdpClient
             return null;
         }
 
-        // Reject mismatched or unsolicited replies (e.g. spoofed/stray packets).
-        if (_queryUrl is null || packet.Queries is null || packet.Queries.Count == 0 ||
-            !string.Equals(packet.Queries[0].Name, _queryUrl, StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
         if (packet.Answers is null || packet.Answers.Count == 0)
         {
             return null;
         }
 
         return ResolveAddresses(packet.Answers, _queryUrl);
+    }
+
+    /// <summary>
+    /// Takes the datagrams queued so far, up to the one that answers
+    /// <paramref name="query"/>; the ones before it are dropped.
+    /// </summary>
+    /// <param name="query">The last query sent.</param>
+    /// <param name="reply">The reply, when one was queued.</param>
+    /// <returns>True when the reply was queued.</returns>
+    private bool TryTakeReply(DnsPacketQuery query, [NotNullWhen(true)] out DnsPacketAnswer? reply)
+    {
+        for (int queued = _rxBuffer.Count; queued > 0 && TryDequeue(out UdpPacket? received); queued--)
+        {
+            // Shorter than a DNS header, which the parser takes for granted.
+            if (received.RawData.Length < received.Network.DataOffset + UdpPacket.UdpHeaderLength + DnsPacket.HeaderLength)
+            {
+                continue;
+            }
+
+            DnsPacketAnswer packet = new(received.RawData);
+            if (IsReplyTo(packet, query))
+            {
+                reply = packet;
+                return true;
+            }
+        }
+
+        reply = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="packet"/> answers <paramref name="query"/>, the
+    /// last one sent, by the rules of RFC 5452, section 9.1: between the same
+    /// two ends, with the same transaction ID and the same question. The
+    /// client's port needs no look, since the datagram was queued on it. The
+    /// parser reads no question from a reply with an error code, and may stop
+    /// before it in a malformed one. No address is taken from either, so both
+    /// match without it.
+    /// </summary>
+    private bool IsReplyTo(DnsPacketAnswer packet, DnsPacketQuery query)
+    {
+        if (packet.TransactionID != query.TransactionID || packet.SourcePort != query.DestinationPort
+            || packet.SourceIP != query.DestinationIP || packet.DestinationIP != query.SourceIP)
+        {
+            return false;
+        }
+
+        if ((ushort)(packet.DnsFlags & 0x0F) != (ushort)ReplyCode.OK || packet.Truncated)
+        {
+            return true;
+        }
+
+        return packet.Queries is [DnsQuery question, ..]
+            && question.Type == _queryType
+            && question.Class == InternetClass
+            && string.Equals(question.Name, _queryUrl, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

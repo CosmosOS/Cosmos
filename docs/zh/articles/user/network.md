@@ -1,5 +1,5 @@
 ---
-source_hash: 466e8c165495fd6443f55118643d692ab8944a21
+source_hash: 0fa76cf65d5865df54367d0b9fe148717227264c
 ---
 <a id="network"></a>
 
@@ -481,6 +481,8 @@ if (address != null)
 
 dnsClient.Close();
 ```
+
+多个查找可以同时进行，无论是来自多个线程，还是使用多个 `DnsClient` 实例：每个客户端都从自己专用的 UDP 端口发出查询。一个客户端一次只跟踪一个查找：再次调用 `SendQuery` 之后，它只读取这次查询的应答。
 
 DNS 在两个 IP 版本上是同一个协议，因此 `DnsClient` 同时支持两者。有两件事相互独立地变化：传给 `Connect` 的服务器地址决定由哪个版本承载查询，传给 `SendQuery` 的记录类型决定应答中包含哪个地址族。IPv4 查询可以请求 IPv6 地址，反之亦然：
 

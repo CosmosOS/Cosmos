@@ -1,5 +1,5 @@
 ---
-source_hash: 466e8c165495fd6443f55118643d692ab8944a21
+source_hash: 0fa76cf65d5865df54367d0b9fe148717227264c
 ---
 <a id="network"></a>
 
@@ -481,6 +481,8 @@ if (address != null)
 
 dnsClient.Close();
 ```
+
+Plusieurs recherches peuvent se dérouler en même temps, depuis plusieurs threads ou avec plusieurs instances de `DnsClient` : chaque client envoie ses requêtes depuis un port UDP qui lui est propre. Un client ne suit qu'une recherche à la fois : après un second `SendQuery`, il ne lit plus que la réponse à cette requête.
 
 DNS est un seul et même protocole pour les deux versions d'IP, `DnsClient` sert donc les deux. Deux choses varient indépendamment : l'adresse du serveur passée à `Connect` décide de la version qui transporte la requête, et le type d'enregistrement passé à `SendQuery` décide de la famille d'adresses que contient la réponse. Une requête IPv4 peut demander une adresse IPv6, et inversement :
 

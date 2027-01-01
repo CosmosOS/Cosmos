@@ -453,6 +453,8 @@ if (address != null)
 dnsClient.Close();
 ```
 
+Several lookups can run at the same time, from several threads or with several `DnsClient` instances: each client asks from a UDP port of its own. One client follows one lookup at a time: after a second `SendQuery`, it reads the answer to that query only.
+
 DNS is one protocol at both IP versions, so `DnsClient` serves both. Two things vary independently: the server address passed to `Connect` decides which version carries the query, and the record type passed to `SendQuery` decides which address family the answer holds. An IPv4 query can ask for an IPv6 address, and the reverse:
 
 ```csharp
