@@ -49,4 +49,4 @@ Cosmos gen2 kompilował IL C# do asemblera x86 przy pomocy **IL2CPU**, czyli wł
 
 ## Licencja
 
-[BSD 3-Clause](LICENSE), oryginalna licencja Cosmosa. Prawa autorskie (c) 2007-2026, CosmosOS, Projekt COSMOS.
+[BSD 3-Clause](LICENSE), oryginalna licencja Cosmosa. Prawa autorskie (c) 2007-2027, CosmosOS, Projekt COSMOS.

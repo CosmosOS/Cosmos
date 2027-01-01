@@ -49,5 +49,5 @@ Cosmos gen2 compiled C# IL to x86 assembly through **IL2CPU**, a custom transpil
 
 ## License
 
-[BSD 3-Clause](LICENSE), the original Cosmos license. Copyright (c) 2007-2026, CosmosOS, COSMOS Project.
+[BSD 3-Clause](LICENSE), the original Cosmos license. Copyright (c) 2007-2027, CosmosOS, COSMOS Project.
 
