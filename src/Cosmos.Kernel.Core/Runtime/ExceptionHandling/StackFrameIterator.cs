@@ -49,7 +49,7 @@ internal unsafe struct StackFrameIterator
     }
 
     /// <summary>
-    /// Zero-based depth, or -1 before the first frame and after the walk ends.
+    /// Frames stepped to before the current one, or -1 before the first frame and after the walk ends.
     /// </summary>
     internal readonly int Index => _count - 1;
 
@@ -94,6 +94,16 @@ internal unsafe struct StackFrameIterator
 
         _count++;
         return true;
+    }
+
+    /// <summary>
+    /// Takes the place of the current frame for the one <paramref name="other"/> is at, with the
+    /// registers it found there. <see cref="Index"/> stays that of this walk.
+    /// </summary>
+    internal void MoveTo(in StackFrameIterator other)
+    {
+        _state = other._state;
+        _frame = other._frame;
     }
 
     /// <summary>

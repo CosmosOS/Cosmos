@@ -185,11 +185,10 @@ internal static unsafe partial class ExceptionHelper
         RunningFunclets runningFunclets = new(pExInfo);
         nuint funcletFrame = 0;
         REGDISPLAY regDisplay = default;
-        while (frames.MoveNext())
+        while (runningFunclets.MoveNext(ref frames, out int lastPassedClause))
         {
             StackFrame frame = frames.Current;
-            if (!runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
-                || !TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
+            if (!TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
             {
                 continue;
             }
@@ -253,8 +252,7 @@ internal static unsafe partial class ExceptionHelper
 
     /// <summary>
     /// Replays the walk through the catching frame, where it leaves <see cref="ExInfo.Frames"/>.
-    /// Within that frame only the clauses before the selected handler are nested inside its try. A
-    /// running funclet is skipped in both passes.
+    /// Within that frame only the clauses before the selected handler are nested inside its try.
     /// </summary>
     private static void RunFinallyFunclets(StackFrame targetFrame, int catchFrameIndex, int catchClauseIndex, ExInfo* pExInfo)
     {
@@ -262,7 +260,7 @@ internal static unsafe partial class ExceptionHelper
         frames.Start(pExInfo->ThrowContext);
         RunningFunclets runningFunclets = new(pExInfo);
         REGDISPLAY regDisplay = default;
-        while (frames.MoveNext())
+        while (runningFunclets.MoveNext(ref frames, out int lastPassedClause))
         {
             StackFrame frame = frames.Current;
             bool atCatch = frames.Index == catchFrameIndex;
@@ -272,8 +270,7 @@ internal static unsafe partial class ExceptionHelper
                 break;
             }
 
-            if (frame.FramePointer != 0 && runningFunclets.TryEnterFrame(frame.StackPointer, out int lastPassedClause)
-                && TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
+            if (frame.FramePointer != 0 && TryGetFrameClauses(frames.ControlPC, lastPassedClause, out FrameClauses clauses))
             {
                 frames.TryGetRegisterDisplay(&regDisplay);
                 PinFrameRegister(&regDisplay, frame.FramePointer);
@@ -436,21 +433,25 @@ internal static unsafe partial class ExceptionHelper
     }
 
     /// <summary>
-    /// Tells a walk up the stack which frames and clauses the throws whose funclet is still running
-    /// went past.
+    /// Takes a walk up the stack over the frames and clauses that the throws whose funclet is still
+    /// running went past.
     /// </summary>
     /// <remarks>
     /// A funclet, a catch or a finally the second pass entered, runs on top of the dispatcher, itself
     /// on top of the frames of its throw. An exception thrown while it runs, a <c>throw;</c> or a new
-    /// exception, so walks back from the funclet through that throw's frames: they are unwound as far
-    /// as the program goes, and must not see it. In the frame the funclet belongs to, the clauses the
-    /// first dispatch went past, the funclet's and those listed before it, must neither catch it nor
-    /// run again.
+    /// exception, so would walk back from the funclet through that throw's frames: they are unwound as
+    /// far as the program goes, and must not see it. The walk leaves them out and goes on from
+    /// <see cref="ExInfo.Frames"/> of that throw, at the frame the funclet belongs to. In that frame,
+    /// the clauses the first dispatch went past, the funclet's and those listed before it, must neither
+    /// catch it nor run again.
     /// <para>
-    /// Each throw's <see cref="ExInfo"/> holds the record of its funclet, and the chain links the
-    /// throws newest first, so in the order a walk meets them. Frames are told apart by their stack
-    /// pointer: a funclet has the frame pointer of its method, and a <c>try</c> inside a <c>catch</c>
-    /// has its clauses in the funclet's frame, not in the method's.
+    /// The registers of that throw's walk are still the right ones. A funclet may overwrite only the
+    /// callee-saved registers its method saves, and the next step takes those from the method's frame.
+    /// </para>
+    /// <para>
+    /// The chain links the throws newest first, so in the order a walk meets them. The funclet's own
+    /// frame keeps all its clauses: those of a <c>try</c> inside a <c>catch</c> belong there, not in
+    /// the frame the walk goes on from.
     /// </para>
     /// </remarks>
     private struct RunningFunclets
@@ -463,29 +464,38 @@ internal static unsafe partial class ExceptionHelper
         }
 
         /// <summary>
-        /// Steps to the frame at <paramref name="stackPointer"/>. Returns <c>false</c> when it is one
-        /// a running funclet's throw unwound; otherwise <paramref name="lastPassedClause"/> is the
-        /// clause whose funclet runs for that frame, or -1.
+        /// Advances <paramref name="frames"/> to the next frame the exception goes through.
+        /// <paramref name="lastPassedClause"/> is the clause whose funclet runs for that frame, or -1.
+        /// Returns <c>false</c> when the walk ends.
         /// </summary>
-        public bool TryEnterFrame(nuint stackPointer, out int lastPassedClause)
+        public bool MoveNext(ref StackFrameIterator frames, out int lastPassedClause)
         {
-            while (_throw != null && (_throw->FuncletClauseIndex < 0 || _throw->Frames.Current.StackPointer < stackPointer))
-            {
-                _throw = _throw->Previous;
-            }
-
             lastPassedClause = -1;
-            if (_throw == null || stackPointer < (nuint)_throw)
-            {
-                return true;
-            }
-
-            if (stackPointer < _throw->Frames.Current.StackPointer)
+            if (!frames.MoveNext())
             {
                 return false;
             }
 
-            lastPassedClause = _throw->FuncletClauseIndex;
+            // RhpThrowEx builds the ExInfo at the bottom of its frame: below it are the dispatcher
+            // and the funclet it runs, above it the frames its throw unwound.
+            if (_throw == null || frames.Current.StackPointer < (nuint)_throw)
+            {
+                return true;
+            }
+
+            if (_throw->FuncletClauseIndex >= 0)
+            {
+                lastPassedClause = _throw->FuncletClauseIndex;
+                frames.MoveTo(in _throw->Frames);
+            }
+
+            // That throw may itself have gone over older ones, which are behind the walk now.
+            do
+            {
+                _throw = _throw->Previous;
+            }
+            while (_throw != null && (nuint)_throw < frames.Current.StackPointer);
+
             return true;
         }
     }
