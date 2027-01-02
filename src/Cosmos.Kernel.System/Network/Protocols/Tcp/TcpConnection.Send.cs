@@ -1,5 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using Cosmos.Kernel.HAL.Devices.Network;
+
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
 /// <summary>
@@ -430,11 +432,13 @@ internal partial class TcpConnection
     /// acknowledges it. A FIN goes through <see cref="BeginClose"/>, behind
     /// the bytes the send buffer holds.
     /// </summary>
-    public void SendEmptyPacket(TcpFlags flag)
+    /// <param name="flag">The segment's flags.</param>
+    /// <param name="returnMac">For the answer to a SYN, the MAC address the SYN came from.</param>
+    public void SendEmptyPacket(TcpFlags flag, MacAddress? returnMac = null)
     {
         using (NetworkStackLock.Enter())
         {
-            TransmitControl(flag, TCB.SndNxt);
+            TransmitControl(flag, TCB.SndNxt, returnMac);
 
             if ((flag & TcpFlags.SYN) != 0)
             {
@@ -463,7 +467,10 @@ internal partial class TcpConnection
     /// sends a segment again as well as for the first time. Under the stack's
     /// lock.
     /// </summary>
-    private void TransmitControl(TcpFlags flags, uint sequenceNumber)
+    /// <param name="flags">The segment's flags.</param>
+    /// <param name="sequenceNumber">The segment's sequence number.</param>
+    /// <param name="returnMac">For the answer to a SYN, the MAC address the SYN came from.</param>
+    private void TransmitControl(TcpFlags flags, uint sequenceNumber, MacAddress? returnMac = null)
     {
         ushort window = AnnounceWindow();
         TcpPacket packet = (flags & TcpFlags.SYN) != 0
@@ -471,7 +478,7 @@ internal partial class TcpConnection
                 sequenceNumber, TCB.RcvNxt, (byte)flags, window, MaximumSegmentSize)
             : new TcpPacket(LocalEndPoint.Address, RemoteEndPoint.Address, LocalEndPoint.Port, RemoteEndPoint.Port,
                 sequenceNumber, TCB.RcvNxt, 20, (byte)flags, window, 0);
-        packet.Network.Enqueue();
+        packet.Network.Enqueue(returnMac);
     }
 
     /// <summary>

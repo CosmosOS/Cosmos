@@ -334,9 +334,9 @@ internal class IPv6Packet : InternetPacket
     }
 
     /// <inheritdoc/>
-    internal override bool Enqueue()
+    internal override bool Enqueue(MacAddress? returnMac = null)
     {
-        return IPv6OutgoingBuffer.AddPacket(this);
+        return IPv6OutgoingBuffer.AddPacket(this, returnMac);
     }
 
     /// <inheritdoc/>

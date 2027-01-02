@@ -1,5 +1,6 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.HAL.Devices.Network;
@@ -15,8 +16,25 @@ namespace Cosmos.Kernel.System.Network;
 /// </summary>
 public static class NetworkStack
 {
-    /// <summary>Reentrancy guard for <see cref="Update"/>.</summary>
-    private static bool s_updating;
+    /// <summary>
+    /// How long a thread that sends waits for its packet's next hop to
+    /// answer ARP or Neighbor Discovery, which a host on the link does
+    /// within a millisecond.
+    /// </summary>
+    private const int SendWaitMs = 25;
+
+    /// <summary>
+    /// Whether a pass over the outgoing queue runs. A device that hands a
+    /// frame to the stack from its own send would start another one inside
+    /// it. Under the stack's lock.
+    /// </summary>
+    private static bool s_sending;
+
+    /// <summary>Whether <see cref="Update"/> was called from inside a pass, which is then followed by another. Under the stack's lock.</summary>
+    private static bool s_sendAgain;
+
+    /// <summary>How many calls of <see cref="Update"/> made a pass, which numbers them from 1. Under the stack's lock.</summary>
+    private static long s_pumps;
 
     /// <summary>
     /// Maps IP (Internet Protocol) addresses to network devices.
@@ -166,41 +184,75 @@ public static class NetworkStack
     /// <summary>
     /// Updates the network stack (sends pending packets). Internal: every
     /// path that queues a packet pumps the queue itself, including
-    /// <see cref="Send"/> and each protocol client. One thread pumps at a
-    /// time; a caller that finds the pump running returns at once and leaves
-    /// its packets to it, since the pump goes on until the queues are empty.
-    /// The pump takes the stack's lock one pass at a time and waits between
-    /// passes without it, so the receive path can deliver the ARP replies and
-    /// neighbor advertisements it waits for.
+    /// <see cref="Send"/> and each protocol client. A packet whose next hop
+    /// has no known MAC address stays queued, and <see cref="HandlePacket"/>
+    /// sends it when the ARP reply or the neighbor advertisement comes in.
+    /// <para>
+    /// A thread that sends waits for that answer, up to
+    /// <see cref="SendWaitMs"/>, so that it does not queue packets faster
+    /// than they can leave; it does not wait for the packets another call
+    /// found before it. It takes the stack's lock one pass at a time and
+    /// waits without it, since the answer comes in on the kit worker, which
+    /// needs the lock. A caller that holds the lock already, the receive
+    /// path, never waits for an answer: it would keep it out. It does wait
+    /// for a device that refused a frame, whose transmit ring empties
+    /// without the kit worker.
+    /// </para>
     /// </summary>
-    internal static void Update()
+    /// <param name="waitForNextHop">False for a caller with no packet of its own to slow down for, the TCP timers.</param>
+    internal static void Update(bool waitForNextHop = true)
     {
-        using (NetworkStackLock.Enter())
+        bool mayWait = waitForNextHop && !NetworkStackLock.IsHeld;
+        long deadline = Stopwatch.GetTimestamp() + (SendWaitMs * Stopwatch.Frequency / 1000);
+        long pump = 0;
+        bool lastPass;
+        do
         {
-            if (s_updating)
+            lastPass = Stopwatch.GetTimestamp() - deadline >= 0;
+            using (NetworkStackLock.Enter())
             {
-                return;
+                if (s_sending)
+                {
+                    s_sendAgain = true;
+                    return;
+                }
+
+                if (pump == 0)
+                {
+                    pump = ++s_pumps;
+                }
+
+                PassOutcome outcome;
+                s_sending = true;
+                s_sendAgain = false;
+                try
+                {
+                    outcome = OutgoingQueue.SendPass(pump);
+                }
+                finally
+                {
+                    s_sending = false;
+                }
+
+                bool done = outcome == PassOutcome.Left || (outcome == PassOutcome.Waiting && !mayWait);
+                if (done && !s_sendAgain)
+                {
+                    return;
+                }
             }
 
-            s_updating = true;
+            Thread.SpinWait(10_000);
         }
-
-        try
-        {
-            IPv4OutgoingBuffer.Send();
-            IPv6OutgoingBuffer.Send();
-        }
-        finally
-        {
-            Volatile.Write(ref s_updating, false);
-        }
+        while (!lastPass);
     }
 
     /// <summary>
     /// Transmits a packet through the stack's outgoing queue: the sending
     /// device is resolved from the packet's source address, the destination
     /// MAC address is resolved by ARP or by Neighbor Discovery depending on
-    /// the packet's version, and the queue is pumped before returning.
+    /// the packet's version, and the queue is pumped before returning. A
+    /// packet whose next hop has not answered by then, after 25 ms, leaves
+    /// when it does, and is dropped after a second without an answer.
     /// </summary>
     /// <param name="packet">A built packet, typically created through one of the
     /// packet type constructors. A transport packet passes its
@@ -225,7 +277,8 @@ public static class NetworkStack
     /// entry point registered on every configured device. The frame is
     /// handled under the stack's lock (<see cref="NetworkStackLock"/>), with
     /// interrupts on: on the kit worker, a contended lock anywhere below
-    /// blocks it until the holder lets go.
+    /// blocks it until the holder lets go. Packets queued for a MAC address
+    /// the frame brought leave before it returns.
     /// </summary>
     /// <param name="packetData">Packet data array.</param>
     /// <param name="length">Packet length.</param>
@@ -258,6 +311,11 @@ public static class NetworkStack
                 default:
                     // An EtherType the stack does not speak: dropped.
                     break;
+            }
+
+            if (!OutgoingQueue.IsEmpty)
+            {
+                Update();
             }
         }
     }

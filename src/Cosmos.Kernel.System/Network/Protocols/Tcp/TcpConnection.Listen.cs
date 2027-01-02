@@ -172,8 +172,9 @@ internal partial class TcpConnection
     /// <summary>
     /// Opens the connection a peer's SYN asked a listening port for: takes
     /// the peer's sequence numbers, window and segment size, and answers with
-    /// a SYN|ACK, sent again until the peer acknowledges it. Under the
-    /// stack's lock.
+    /// a SYN|ACK, sent again until the peer acknowledges it. The answer goes
+    /// back to the MAC address the SYN came from when the stack has not
+    /// resolved the peer. Under the stack's lock.
     /// </summary>
     private void OpenPassive(TcpPacket packet)
     {
@@ -196,7 +197,7 @@ internal partial class TcpConnection
         TakePeerSegmentSize(packet);
         Status = Status.SYN_RECEIVED;
 
-        SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK);
+        SendEmptyPacket(TcpFlags.SYN | TcpFlags.ACK, packet.Network.SourceMac);
     }
 
     /// <summary>
