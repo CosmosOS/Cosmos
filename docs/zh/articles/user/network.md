@@ -1,5 +1,5 @@
 ---
-source_hash: a266ed12e3ea9a141c35cca261cd18f2da60c8e6
+source_hash: 4105c3dfea0c385fb3d761640dcfb9ed1ad4c8f7
 ---
 <a id="network"></a>
 
@@ -322,9 +322,9 @@ listener.Stop();
 
 一个监听端口可以同时应答多个客户端。每个客户端的握手都会打开一个独立的连接，按客户端到达的顺序等待 `AcceptTcpClient` 将其返回，在此之前保留其客户端发送的数据。`Start(backlog)` 设置端口最多保留多少个连接（包括正在握手的连接），上限为 64（`Start()` 请求的就是上限）。如果客户端到达时端口已保留了这么多连接，它不会得到应答，其协议栈会在一秒或更久之后重试。如果客户端连接的端口上没有监听器，连接会立即被拒绝。`Stop` 会重置无人接受的连接，而在另一个线程中阻塞的 `AcceptTcpClient` 会抛出 `SocketException`。
 
-两个监听器不能占用同一个端口，除非各自绑定到不同的地址。其中一个正在监听时，对另一个调用 `Start` 会抛出 `SocketException`（`SocketError.AddressAlreadyInUse`）。前一个停止之后，新的监听器可以立即在该端口上启动，即使前一个监听器的客户端仍处于连接状态。
+两个监听器不能占用同一个端口，除非各自绑定到不同的地址。其中一个正在监听时，对另一个调用 `Start` 会抛出 `SocketException`（`SocketError.AddressAlreadyInUse`）。前一个停止之后，新的监听器可以立即在该端口上启动，即使前一个监听器的客户端仍处于连接状态。已停止的监听器也可以再次启动：对同一个对象调用 `Start`，它就会在同一个端口上监听。
 
-端口为 0 时，`Start` 会选择一个空闲端口。监听器启动后，可以从 `((IPEndPoint)listener.LocalEndpoint).Port` 读取是哪一个。
+端口为 0 时，`Start` 会选择一个空闲端口。监听器启动后，可以从 `((IPEndPoint)listener.LocalEndpoint).Port` 读取是哪一个。调用 `Stop` 之后，下一次 `Start` 会重新选择一个空闲端口，可能与之前的不同。
 
 要从主机访问 QEMU 用户模式网络中的监听器，请用 `cosmos run --hostfwd tcp::4444-:4444` 将主机端口转发到客户机（可重复使用；直接使用 QEMU 时写作 `-nic user,model=e1000e,hostfwd=tcp::4444-:4444`），然后在主机上连接 `localhost:4444`。这个连接由 QEMU 自己接受，因此当客户机的端口上还没有监听器时，客户端会先连接成功，随后连接立即被关闭。
 

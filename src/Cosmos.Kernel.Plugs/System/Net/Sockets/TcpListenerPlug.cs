@@ -9,7 +9,9 @@ namespace Cosmos.Kernel.Plugs.System.Net.Sockets;
 [Plug(typeof(TcpListener))]
 public static class TcpListenerPlug
 {
-    // Store listener state per instance
+    // Store listener state per instance. Stop removes the socket, and the next
+    // Start or Server creates another. The end point stays, as the constructor
+    // was given it: on port 0, each Start asks for a free port again.
     internal static readonly PlugTable<Socket> s_serverSockets = new();
     internal static readonly PlugTable<IPEndPoint> s_serverSocketEPs = new();
 
@@ -37,22 +39,40 @@ public static class TcpListenerPlug
         s_serverSockets[id] = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
     }
 
-    [PlugMember("get_Server")]
-    public static Socket? get_Server(TcpListener aThis)
+    // The constructor .NET marks obsolete.
+    [PlugMember(".ctor")]
+    public static void Ctor(TcpListener aThis, int port)
     {
-        int id = GetId(aThis);
-        return s_serverSockets.TryGetValue(id, out var socket) ? socket : null;
+        Ctor(aThis, IPAddress.Any, port);
+    }
+
+    [PlugMember("get_Server")]
+    public static Socket get_Server(TcpListener aThis)
+    {
+        return GetOrCreateSocket(aThis);
+    }
+
+    private static Socket GetOrCreateSocket(TcpListener listener)
+    {
+        int id = GetId(listener);
+        if (!s_serverSockets.TryGetValue(id, out Socket? socket))
+        {
+            socket = new Socket(s_serverSocketEPs[id].AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            s_serverSockets[id] = socket;
+        }
+
+        return socket;
     }
 
     [PlugMember("get_LocalEndpoint")]
-    public static EndPoint? get_LocalEndpoint(TcpListener aThis)
+    public static EndPoint get_LocalEndpoint(TcpListener aThis)
     {
         int id = GetId(aThis);
         if (s_serverSockets.TryGetValue(id, out Socket? socket) && socket.LocalEndPoint is not null)
         {
             return socket.LocalEndPoint;
         }
-        return s_serverSocketEPs.TryGetValue(id, out var ep) ? ep : null;
+        return s_serverSocketEPs[id];
     }
 
     [PlugMember]
@@ -64,11 +84,7 @@ public static class TcpListenerPlug
     [PlugMember]
     public static void Start(TcpListener aThis, int backlog)
     {
-        int id = GetId(aThis);
-        if (!s_serverSockets.TryGetValue(id, out var socket) || !s_serverSocketEPs.TryGetValue(id, out var ep))
-        {
-            throw new InvalidOperationException("TcpListener not initialized");
-        }
+        Socket socket = GetOrCreateSocket(aThis);
 
         // Started already, which .NET's Start leaves as it is, the backlog
         // included.
@@ -81,7 +97,7 @@ public static class TcpListenerPlug
         // listener took the port in between.
         if (socket.LocalEndPoint is not IPEndPoint bound)
         {
-            socket.Bind(ep);
+            socket.Bind(s_serverSocketEPs[GetId(aThis)]);
             bound = (IPEndPoint)socket.LocalEndPoint!;
         }
 
@@ -101,7 +117,6 @@ public static class TcpListenerPlug
             socket.Close();
             s_serverSockets.Remove(id);
         }
-        s_serverSocketEPs.Remove(id);
     }
 
     [PlugMember]
