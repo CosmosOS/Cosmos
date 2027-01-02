@@ -36,6 +36,24 @@ internal static class NetworkStackLock
 {
     private static readonly SchedMutex s_mutex = new();
 
+    /// <summary>
+    /// Whether the calling thread holds the lock, as the receive path does
+    /// for a whole frame. What such a thread waits for cannot come in, so it
+    /// does not wait. False before the scheduler runs, when no thread holds
+    /// the lock.
+    /// </summary>
+    public static bool IsHeld
+    {
+        get
+        {
+            SchedulerThread? current = SchedulerManager.IsReady
+                ? SchedulerManager.CurrentCpuState?.CurrentThread
+                : null;
+
+            return current is not null && ReferenceEquals(s_mutex.OwnerThread, current);
+        }
+    }
+
     /// <summary>Takes the lock, blocking while another thread holds it, until the returned scope is disposed.</summary>
     /// <returns>The scope that releases the lock once.</returns>
     public static Scope Enter()

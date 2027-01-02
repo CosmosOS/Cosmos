@@ -72,7 +72,7 @@ internal partial class TcpConnection
         else if (Status == Status.SYN_RECEIVED && packet._syn && !packet._ack && packet.SequenceNumber == TCB.IRS)
         {
             // The peer did not get our SYN|ACK and sent its SYN again.
-            TransmitControl(TcpFlags.SYN | TcpFlags.ACK, TCB.ISS);
+            TransmitControl(TcpFlags.SYN | TcpFlags.ACK, TCB.ISS, packet.Network.SourceMac);
         }
         else
         {

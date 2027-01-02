@@ -108,7 +108,9 @@ internal partial class TcpConnection
     /// that reached CLOSED. A recurring alarm calls it once the scheduler
     /// runs, in thread context; without one, the waits of the socket plug
     /// call it through <see cref="PollTimers"/>. Takes the stack's lock, and
-    /// sends what the timers queued once it lets the lock go.
+    /// sends what the timers queued once it lets the lock go, without waiting
+    /// for a peer that does not answer: the other connections' timers run on
+    /// the same thread.
     /// </summary>
     private static void RunTimers()
     {
@@ -132,7 +134,7 @@ internal partial class TcpConnection
             }
         }
 
-        NetworkStack.Update();
+        NetworkStack.Update(waitForNextHop: false);
     }
 
     /// <summary>

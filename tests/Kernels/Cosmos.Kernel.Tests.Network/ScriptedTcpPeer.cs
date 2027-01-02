@@ -20,8 +20,7 @@ namespace Cosmos.Kernel.Tests.Network;
 /// </summary>
 internal sealed class ScriptedTcpPeer
 {
-    // How long a segment's answers get to reach the device: a pump already
-    // running on the kit worker sends them instead of this thread's.
+    // How long a segment's answers get to reach the device.
     private const uint AnswerSettleMilliseconds = 200;
 
     // The window the peer offers unless a cell gives one, Linux's first.

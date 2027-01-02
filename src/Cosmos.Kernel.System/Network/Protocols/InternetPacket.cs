@@ -130,8 +130,9 @@ public abstract class InternetPacket : EthernetPacket
     /// resolves the destination MAC address: ARP for IPv4, Neighbor Discovery
     /// for IPv6. The queue is not pumped here.
     /// </summary>
+    /// <param name="returnMac">For an answer to a received frame, the MAC address the frame came from: where the packet goes when its next hop is not resolved, instead of waiting for it.</param>
     /// <returns>False when no configured interface carries the packet's source address.</returns>
-    internal abstract bool Enqueue();
+    internal abstract bool Enqueue(MacAddress? returnMac = null);
 
     /// <summary>
     /// Parses the internet layer of a received frame, picking the version

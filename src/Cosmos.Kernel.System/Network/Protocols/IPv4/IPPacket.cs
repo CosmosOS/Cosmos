@@ -342,9 +342,9 @@ public class IPPacket : InternetPacket
     }
 
     /// <inheritdoc/>
-    internal override bool Enqueue()
+    internal override bool Enqueue(MacAddress? returnMac = null)
     {
-        return IPv4OutgoingBuffer.AddPacket(this);
+        return IPv4OutgoingBuffer.AddPacket(this, returnMac);
     }
 
     /// <inheritdoc/>

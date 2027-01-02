@@ -305,6 +305,25 @@ public class Kernel : Sys.Kernel
     private static readonly Address4 s_offLinkHost = new(198, 51, 100, 7);
     private static readonly Address6 s_client6 = Address6.Parse("fe80::77:10")!;
 
+    // The cells on next hops the stack has not resolved: their ports, hosts
+    // no other cell resolves, how long the slow one takes to answer, past
+    // the 25 ms a send waits, and the second after which the stack gives up
+    // on a silent one, and the most packets it keeps waiting.
+    private const ushort GoBackListenPort = 6150;
+    private const ushort GoBackPeerPort = 40210;
+    private const ushort WaitingAnswerListenPort = 6151;
+    private const ushort WaitingAnswerPeerPort = 40211;
+    private const ushort SilentHopPort = 6152;
+    private const ushort SilentHopPeerPort = 40212;
+    private static readonly Address6 s_unresolvedClient6 = Address6.Parse("fe80::77:20")!;
+    private static readonly Address6 s_waitingClient6 = Address6.Parse("fe80::77:21")!;
+    private static readonly Address4 s_silentHost = new(192, 168, 77, 30);
+    private static readonly Address4 s_slowHost = new(192, 168, 77, 31);
+    private static readonly Address4 s_crowdedHost = new(192, 168, 77, 32);
+    private const uint SlowHopMilliseconds = 100;
+    private const uint SilentHopMilliseconds = 1100;
+    private const int WaitingPacketsKept = 64;
+
     // The scripted cell of a listener that gets a stray acknowledgment.
     private const ushort StrayAckListenPort = 6007;
     private const ushort StrayAckPeerPort = 40007;
@@ -568,7 +587,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 156);
+        TR.Start("Network Tests", expectedTests: 160);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -683,6 +702,15 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_SecondAdapterServesPrimaryLink", TestTCPSecondAdapterServesPrimaryLink);
         TR.Run("ICMP_SecondAdapterRepliesThroughItsGateway", TestICMPSecondAdapterRepliesThroughItsGateway);
         TR.Run("IPv4_NextHopOfSendingAdapter", TestIPv4NextHopOfSendingAdapter);
+
+        // Packets whose next hop the stack has not resolved: an answer to a
+        // received frame goes back where the frame came from, any other
+        // packet leaves as the next hop answers, one that never does takes
+        // no other packet down with it, and only so many wait
+        TR.Run("NextHop_AnswersGoBack", TestNextHopAnswersGoBack);
+        TR.Run("NextHop_ReplySendsWaiting", TestNextHopReplySendsWaiting);
+        TR.Run("NextHop_SilentOneDropsAlone", TestNextHopSilentOneDropsAlone);
+        TR.Run("NextHop_WaitingBounded", TestNextHopWaitingBounded);
 
         // The receive path's copies: a segment's bytes reach the
         // connection's buffer in one copy, a TCP frame is received in a kept
@@ -4030,10 +4058,9 @@ public class Kernel : Sys.Kernel
             // A full segment over each version, built in a lent frame and
             // queued: over IPv4 to the scripted peer, whose MAC address the
             // cell puts in the ARP cache, and over IPv6 to the all-nodes
-            // address, a multicast one that needs no neighbor. Neither
-            // buffer waits on a resolution, which writes a serial line each
-            // pass, so the device refusing every frame is all that makes
-            // each give up on its queue after its last pass.
+            // address, a multicast one that needs no neighbor. Neither waits
+            // on a resolution, so the device refusing every frame is all
+            // that makes the pump give up on them after its last pass.
             using (NetworkStackLock.Enter())
             {
                 ArpCache.Update(s_scriptedPeer, new MacAddress(s_scriptedPeerMac));
@@ -4062,8 +4089,7 @@ public class Kernel : Sys.Kernel
                 heldAtRefusal += ours && waiting.Network.FrameLent ? 1 : 0;
             };
             second.RefuseNext = int.MaxValue;
-            IPv4OutgoingBuffer.Send();
-            IPv6OutgoingBuffer.Send();
+            NetworkStack.Update();
             second.RefuseNext = 0;
             second.Refusing = null;
 
@@ -4124,7 +4150,7 @@ public class Kernel : Sys.Kernel
                 1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv6SegmentPayload]);
             byte[] takenFrame = taken.RawData;
             Assert.True(taken.Network.FrameLent && taken.Network.Enqueue(), "A third segment over IPv6 should be built in a lent frame and queued");
-            IPv6OutgoingBuffer.Send();
+            NetworkStack.Update();
             byte[] afterTaken;
             using (NetworkStackLock.Enter())
             {
@@ -6481,8 +6507,7 @@ public class Kernel : Sys.Kernel
         {
             // The second adapter has to ask for its gateway: a cell before
             // may have left another MAC address for it, as the strict DHCP
-            // server's does. The gateway answers at once, since nothing else
-            // comes in while the reply waits for it.
+            // server's does. The gateway answers at once.
             ForgetHosts(s_secondGateway);
             MacAddress gatewayMac = new(s_secondGatewayMac);
             int asked = 0;
@@ -6496,19 +6521,18 @@ public class Kernel : Sys.Kernel
                 }
             };
 
-            IcmpEchoRequest ping = new(s_offLinkHost, s_secondAddress, 1, 1) { SourceMac = gatewayMac };
             int mark = second.FramesSent;
-            NetworkStack.HandlePacket(ping.RawData, ping.RawData.Length);
-            TimerManager.Wait(StraySettleMilliseconds);
-
+            NetworkStack.Send(new IcmpEchoRequest(s_secondAddress, s_offLinkHost, 1, 1));
             List<(byte[] Frame, long Time)> sent = second.FramesSince(mark);
-            Assert.True(asked == 1 && sent.Count == 2, "The second adapter should ask for its own gateway once, then reply, asked " + asked + " times in " + sent.Count + " frames");
-            if (sent.Count > 0)
-            {
-                InternetPacket reply = InternetPacket.Parse(sent[^1].Frame);
-                Assert.True(reply.DestinationIP.Equals(s_offLinkHost) && reply.DestinationMac.Equals(gatewayMac),
-                    "The reply should go to " + s_offLinkHost + " through " + gatewayMac + ", went to " + reply.DestinationIP + " through " + reply.DestinationMac);
-            }
+            second.Taken = null;
+            string left = DescribeFrames(sent);
+            Assert.True(asked == 1 && left == "ARP request to " + MacAddress.Broadcast + ", ICMP type 8 to " + gatewayMac,
+                "The second adapter should ask for its own gateway once, then send through it, asked " + asked + " times, sent " + left);
+
+            // The reply to a ping another router of the link delivered goes
+            // through the gateway too, now that it is known.
+            string reply = SentWhileHandling(second, new IcmpEchoRequest(s_offLinkHost, s_secondAddress, 1, 1), new MacAddress(s_scriptedPeerMac));
+            Assert.True(reply == "ICMP type 0 to " + gatewayMac, "The reply should go through the second adapter's gateway, " + gatewayMac + ", sent " + reply);
         }
         finally
         {
@@ -6578,6 +6602,294 @@ public class Kernel : Sys.Kernel
         MacAddress? to = sent.Count == 0 ? null : new EthernetPacket(sent[0].Frame).DestinationMac;
         bool right = nextHop is null ? sent.Count == 0 : sent.Count == 1 && nextHop.Equals(to);
         Assert.True(right, packetName + " should " + (nextHop is null ? "not be sent" : "leave once, to " + nextHop) + ", got " + sent.Count + " frames, the first to " + (to?.ToString() ?? "nobody"));
+    }
+
+    // ==================== Unresolved next hops ====================
+
+    /// <summary>
+    /// Hands a frame from <paramref name="from"/> to the stack with its lock
+    /// held, as the kit worker does for a TCP segment: an ARP reply or a
+    /// neighbor advertisement cannot come in meanwhile.
+    /// </summary>
+    /// <returns>What the adapter sent before the lock was let go (<see cref="DescribeFrames"/>).</returns>
+    private static string SentWhileHandling(RecordingNetworkDevice device, EthernetPacket packet, MacAddress from)
+    {
+        packet.SourceMac = from;
+        using (NetworkStackLock.Enter())
+        {
+            int mark = device.FramesSent;
+            NetworkStack.HandlePacket(packet.RawData, packet.RawData.Length);
+            return DescribeFrames(device.FramesSince(mark));
+        }
+    }
+
+    /// <summary>What each frame is and the MAC address it goes to.</summary>
+    private static string DescribeFrames(List<(byte[] Frame, long Time)> frames)
+    {
+        List<string> parts = [];
+        foreach ((byte[] frame, long _) in frames)
+        {
+            string kind;
+            if (frame[12] == 0x08 && frame[13] == 0x06)
+            {
+                kind = "ARP request";
+            }
+            else if (!NetworkStack.MayKeepFrame(frame))
+            {
+                kind = new TcpPacket(frame).GetFlags();
+            }
+            else if (frame[12] == 0x08)
+            {
+                kind = "ICMP type " + frame[34];
+            }
+            else
+            {
+                kind = frame[54] == 135 ? "neighbor solicitation" : "ICMPv6 type " + frame[54];
+            }
+
+            parts.Add(kind + " to " + new EthernetPacket(frame).DestinationMac);
+        }
+
+        return parts.Count == 0 ? "nothing" : string.Join(", ", parts);
+    }
+
+    private static ArpReplyEthernet ArpReplyOf(RecordingNetworkDevice device, Address4 host, MacAddress mac)
+    {
+        return new ArpReplyEthernet(mac, host, device.MacAddress, s_secondAddress);
+    }
+
+    private static void TestNextHopAnswersGoBack()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, GoBackListenPort, 2);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+        try
+        {
+            if (linkLocal is null)
+            {
+                Assert.Fail("The second adapter should carry a link-local address");
+                return;
+            }
+
+            // A host that kept this machine's MAC address while the machine
+            // lost its own table, in a restart, asks for nothing before it
+            // sends. Nor does the gateway a routed client comes through.
+            MacAddress clientMac = new(s_scriptedPeerMac);
+            MacAddress gatewayMac = new(s_secondGatewayMac);
+            ForgetHosts(s_secondGateway);
+
+            CheckGoesBack(second, new IcmpEchoRequest(s_offLinkHost, s_secondAddress, 1, 1), gatewayMac, "ICMP type 0", "A ping through an unresolved gateway");
+            CheckGoesBack(second, SynTo(GoBackListenPort, GoBackPeerPort, s_offLinkHost, s_secondAddress), gatewayMac, "SYN|ACK", "A SYN through an unresolved gateway");
+            CheckGoesBack(second, SynTo(GoBackListenPort, GoBackPeerPort, s_unresolvedClient6, linkLocal), clientMac, "SYN|ACK", "A SYN from an unresolved IPv6 client");
+            CheckGoesBack(second, SynTo(GoBackListenPort, GoBackPeerPort, s_unresolvedClient6, linkLocal), clientMac, "SYN|ACK", "The same SYN again");
+        }
+        finally
+        {
+            TcpConnection.RemoveConnection(GoBackListenPort, GoBackPeerPort, s_secondAddress, s_offLinkHost);
+            if (linkLocal is not null)
+            {
+                TcpConnection.RemoveConnection(GoBackListenPort, GoBackPeerPort, linkLocal, s_unresolvedClient6);
+            }
+
+            listener.Close();
+            ForgetHosts(s_offLinkHost);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static InternetPacket SynTo(ushort port, ushort peerPort, Address client, Address local)
+    {
+        return new TcpPacket(client, local, peerPort, port, StraySequence, 0, 20, (byte)TcpFlags.SYN, ScriptedPeerWindow, 0).Network;
+    }
+
+    /// <summary>
+    /// The adapter should answer a frame at once, to the MAC address it came
+    /// from, and ask nobody for another.
+    /// </summary>
+    private static void CheckGoesBack(RecordingNetworkDevice second, InternetPacket packet, MacAddress from, string answer, string frameName)
+    {
+        string sent = SentWhileHandling(second, packet, from);
+        Assert.True(sent == answer + " to " + from, frameName + " should get " + answer + " to " + from + " at once, sent " + sent);
+    }
+
+    private static void TestNextHopReplySendsWaiting()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        Socket? listener = ListenOnSecondAdapter(second, WaitingAnswerListenPort, 2);
+        if (listener is null)
+        {
+            UnregisterSecondAdapter(second);
+            return;
+        }
+
+        try
+        {
+            Address6? linkLocal = NetworkStack.LinkLocalOf(second);
+            if (linkLocal is null)
+            {
+                Assert.Fail("The second adapter should carry a link-local address");
+                return;
+            }
+
+            // The gateway is known during the handshake and forgotten after
+            // it. The IPv6 client is never known.
+            MacAddress gatewayMac = new(s_secondGatewayMac);
+            CacheHost(s_secondGateway, gatewayMac);
+            CheckAnswerWaits(second, s_offLinkHost, s_secondAddress, gatewayMac, "ARP request to " + MacAddress.Broadcast,
+                ArpReplyOf(second, s_secondGateway, gatewayMac), "A client behind the gateway");
+
+            MacAddress clientMac = new(s_scriptedPeerMac);
+            string solicitation = DescribeFrames([(new NeighborSolicitation(linkLocal, s_waitingClient6, second.MacAddress).RawData, 0)]);
+            CheckAnswerWaits(second, s_waitingClient6, linkLocal, clientMac, solicitation,
+                new NeighborAdvertisement(s_waitingClient6, linkLocal, clientMac, second.MacAddress, s_waitingClient6), "A client over IPv6");
+        }
+        finally
+        {
+            listener.Close();
+            ForgetHosts(s_secondGateway, s_offLinkHost);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    /// <summary>
+    /// Connects a client and sends bytes from it with its next hop not
+    /// resolved. The stack should ask for the next hop and give its lock
+    /// back, then send the acknowledgment as the reply comes in.
+    /// </summary>
+    private static void CheckAnswerWaits(RecordingNetworkDevice second, Address client, Address local, MacAddress from,
+        string request, EthernetPacket reply, string clientName)
+    {
+        try
+        {
+            List<TcpPacket> handshake = AnswersToFrame(second, new TcpPacket(SynTo(WaitingAnswerListenPort, WaitingAnswerPeerPort, client, local).RawData), from);
+            if (!IsSynAck(handshake))
+            {
+                Assert.Fail(clientName + " should get a SYN|ACK, got " + DescribeAnswers(handshake));
+                return;
+            }
+
+            uint ours = handshake[0].SequenceNumber + 1;
+            SentWhileHandling(second, new TcpPacket(client, local, WaitingAnswerPeerPort, WaitingAnswerListenPort,
+                StraySequence + 1, ours, 20, (byte)TcpFlags.ACK, ScriptedPeerWindow, 0).Network, from);
+            ForgetHosts(s_secondGateway);
+
+            string waiting = SentWhileHandling(second, new TcpPacket(client, local, WaitingAnswerPeerPort, WaitingAnswerListenPort,
+                StraySequence + 1, ours, 20, (byte)(TcpFlags.PSH | TcpFlags.ACK), ScriptedPeerWindow, 0, new byte[8]).Network, from);
+            string released = SentWhileHandling(second, reply, from);
+            Assert.True(waiting == request, clientName + " whose next hop is not resolved should make the stack ask for it, " + request + ", sent " + waiting);
+            Assert.True(released == "ACK to " + from, "The reply should send " + clientName + " its acknowledgment, to " + from + ", sent " + released);
+        }
+        finally
+        {
+            TcpConnection.RemoveConnection(WaitingAnswerListenPort, WaitingAnswerPeerPort, local, client);
+        }
+    }
+
+    private static void TestNextHopSilentOneDropsAlone()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            MacAddress mac = new(s_scriptedPeerMac);
+            CacheHost(s_scriptedPeer, mac);
+            ForgetHosts(s_silentHost, s_slowHost);
+
+            // A full segment, in a lent frame, to a host that does not
+            // answer. The sends to a known host after it do not wait for it:
+            // the fastest of five, since any of them may be preempted.
+            TcpPacket toSilent = TcpPacket.CreateInLentFrame(s_secondAddress, s_silentHost, SilentHopPort, SilentHopPeerPort,
+                1, 1, (byte)TcpFlags.ACK, 8192, new byte[FullIPv4SegmentPayload]);
+            long start = Stopwatch.GetTimestamp();
+            NetworkStack.Send(toSilent.Network);
+            long silentTicks = Stopwatch.GetTimestamp() - start;
+            long knownTicks = long.MaxValue;
+            for (ushort i = 0; i < 5; i++)
+            {
+                start = Stopwatch.GetTimestamp();
+                NetworkStack.Send(new IcmpEchoRequest(s_secondAddress, s_scriptedPeer, 1, i));
+                knownTicks = Math.Min(knownTicks, Stopwatch.GetTimestamp() - start);
+            }
+
+            string figures = (silentTicks * 1_000_000 / Stopwatch.Frequency) + " us to a silent host, " + (knownTicks * 1_000_000 / Stopwatch.Frequency) + " us to a known one after it";
+            Log.WriteString("[Test] Sends: " + figures + "\n");
+            Assert.True(knownTicks < silentTicks / 2, "A send to a known host should not wait for a silent one, " + figures);
+
+            // A host that answers after the send gave its thread back gets
+            // its packet then, whatever the silent one does.
+            NetworkStack.Send(new IcmpEchoRequest(s_secondAddress, s_slowHost, 1, 1));
+            TimerManager.Wait(SlowHopMilliseconds);
+            string slow = SentWhileHandling(second, ArpReplyOf(second, s_slowHost, mac), mac);
+            Assert.True(slow == "ICMP type 8 to " + mac, "A host that answers late should get its packet, to " + mac + ", sent " + slow);
+            Assert.True(toSilent.Network.FrameLent, "The silent host's segment should still be queued");
+
+            TimerManager.Wait(SilentHopMilliseconds);
+            string silent = SentWhileHandling(second, ArpReplyOf(second, s_silentHost, mac), mac);
+            Assert.True(silent == "nothing" && !toSilent.Network.FrameLent,
+                "The silent host's segment should be dropped after a second and its frame handed back, sent " + silent + ", frame " + (toSilent.Network.FrameLent ? "kept" : "handed back"));
+        }
+        finally
+        {
+            ForgetHosts(s_scriptedPeer, s_silentHost, s_slowHost);
+            UnregisterSecondAdapter(second);
+        }
+    }
+
+    private static void TestNextHopWaitingBounded()
+    {
+        RecordingNetworkDevice second = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterSecondAdapter(second).IsValid)
+        {
+            Assert.Fail("The network manager should register a second adapter");
+            return;
+        }
+
+        try
+        {
+            const int queued = WaitingPacketsKept + 6;
+            MacAddress mac = new(s_scriptedPeerMac);
+            ForgetHosts(s_crowdedHost);
+
+            List<(byte[] Frame, long Time)> sent;
+            using (NetworkStackLock.Enter())
+            {
+                for (ushort i = 0; i < queued; i++)
+                {
+                    new IcmpEchoRequest(s_secondAddress, s_crowdedHost, 1, i).Enqueue();
+                }
+
+                NetworkStack.Update();
+                int mark = second.FramesSent;
+                SentWhileHandling(second, ArpReplyOf(second, s_crowdedHost, mac), mac);
+                sent = second.FramesSince(mark);
+            }
+
+            // The newest ones, in the order they were queued.
+            int inOrder = 0;
+            for (int i = 0; i < sent.Count; i++)
+            {
+                inOrder += new IcmpEchoRequest(sent[i].Frame).IcmpSequence == queued - WaitingPacketsKept + i ? 1 : 0;
+            }
+
+            Assert.True(sent.Count == WaitingPacketsKept && inOrder == WaitingPacketsKept,
+                "The last " + WaitingPacketsKept + " of " + queued + " packets should leave in order as their next hop answers, sent " + sent.Count + ", " + inOrder + " at their place");
+        }
+        finally
+        {
+            ForgetHosts(s_crowdedHost);
+            UnregisterSecondAdapter(second);
+        }
     }
 
     // ==================== TCP accept queue ====================

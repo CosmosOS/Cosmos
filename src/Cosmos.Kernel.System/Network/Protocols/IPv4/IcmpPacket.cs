@@ -121,7 +121,7 @@ public class IcmpPacket : IPPacket
                 IcmpEchoRequest request = new(packetData);
                 IcmpEchoReply reply = new(request);
 
-                IPv4OutgoingBuffer.AddPacket(reply);
+                reply.Enqueue(request.SourceMac);
                 NetworkStack.Update();
 
                 LastEchoRequestData = request.GetIcmpData();
