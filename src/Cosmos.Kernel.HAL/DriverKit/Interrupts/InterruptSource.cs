@@ -9,8 +9,8 @@ namespace Cosmos.Kernel.HAL.DriverKit.Interrupts;
 /// message of an MSI or MSI-X block, or a synthetic source a test raises.
 /// A driver picks one by index from <see cref="DeviceNode.Interrupts"/> and
 /// asks the binding to connect a handler; the source knows how to route it
-/// on its platform, and how to mask it at the controller. A bus implements
-/// the protected members; the kit calls them through the internal ones, so a
+/// on its platform, and how to mask it alone. A bus implements the
+/// protected members; the kit calls them through the internal ones, so a
 /// driver holding a source can neither connect nor mask it behind the kit's
 /// back. Every implementation keeps its connection state under one IRQ-safe
 /// lock, so a raise cannot see a half-built connection and a handler never
@@ -19,7 +19,7 @@ namespace Cosmos.Kernel.HAL.DriverKit.Interrupts;
 [Experimental(Experimentals.DriverKitSeamDiagId)]
 public abstract class InterruptSource
 {
-    /// <summary>The source in words, for the log: "line 11", "message 0 of 4", "synthetic 0".</summary>
+    /// <summary>The source in words, for the log: "line 16", "message 0 of 4", "synthetic 0".</summary>
     public abstract string Describe();
 
     /// <summary>
@@ -30,7 +30,7 @@ public abstract class InterruptSource
     /// <returns>False when the platform cannot deliver the source (no routing, no vector left), or it is already connected.</returns>
     protected abstract bool TryConnectCore(InterruptTrampoline trampoline);
 
-    /// <summary>Stops deliveries at the controller until <see cref="UnmaskCore"/>. Allocation-free; any context.</summary>
+    /// <summary>Stops this source's deliveries until <see cref="UnmaskCore"/>. Allocation-free; any context.</summary>
     protected abstract void MaskCore();
 
     /// <summary>Lets deliveries through again. Allocation-free; any context.</summary>

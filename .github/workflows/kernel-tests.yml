@@ -508,10 +508,10 @@ jobs:
 
   # ── Drivers ───────────────────────────────────────────────────────────────────
   # bare, usb-kbd, usb-kbd-ehci, usb-kbd-ohci, usb-kbd-ehci-ohci, usb-kbd-ohci-hub,
-  # usb-mouse and virtio-blk-pci on both arches (eight x64 cells), virtio-blk-mmio
-  # on arm64 as well (nine arm64 cells); the hardware half runs on q35's default
-  # NIC on x64, except the four EHCI/OHCI cells, which drop it to keep the
-  # controllers' legacy line free. Nine arm64 cells at up to 120 s each plus the
+  # usb-mouse and virtio-blk-pci on both arches, usb-kbd-ehci-nic on x64 and
+  # virtio-blk-mmio on arm64 as well (nine cells each); the hardware half runs on
+  # q35's default NIC on x64, except four of the EHCI/OHCI cells, which drop it to
+  # give the controllers their legacy line alone. Nine arm64 cells at up to 120 s each plus the
   # publish/ILC/ISO build in the same step need more than the 10 minutes five
   # cells did; hung cells must still leave OutputHandlerXml time to write.
   # The job budget stays above the step budget by the setup time (checkout,

@@ -1,5 +1,5 @@
 ---
-source_hash: 37a71e0f8dee3f1eab54e1fb4e293ebfafe2b1e5
+source_hash: 0384961003b6e20bc891d3d4da7a42b64477c0fb
 ---
 # Audio
 
@@ -47,10 +47,10 @@ Le journal série montre le pilote qui se lie au contrôleur :
 ```
 [Audio] primary: HdAudioDriver "hda"
 [Drivers] pci:0000:00:02.0 HdAudioDriver published device "hda" (consumed)
-[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 11
+[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 22
 ```
 
-Le dernier champ indique si la ligne d'interruption du contrôleur est parvenue jusqu'au pilote. Il vaut `line 11` ci-dessus, sur une machine x64 sans carte réseau. Il vaut `no line` sur ARM64, où le kit ne route aucune ligne PCI legacy, et sur x64 à côté de la carte réseau e1000e par défaut, qui détient la ligne que le contrôleur partage avec elle. Dans les deux cas, la sortie joue de la même façon : le lecteur suit la position du moteur de flux plutôt que d'attendre l'interruption.
+Le dernier champ indique si la ligne d'interruption du contrôleur est parvenue jusqu'au pilote. Il vaut `line 22` ci-dessus, sur la machine x64 de QEMU sans carte réseau. Le numéro dépend de la machine et de l'emplacement du contrôleur : le vôtre peut donc être différent. Il vaut `no line` sur ARM64, où le kit ne route aucune ligne PCI legacy, et sur un PC dont le firmware ne décrit pas le câblage. Dans les deux cas, la sortie joue de la même façon : le lecteur suit la position du moteur de flux plutôt que d'attendre l'interruption.
 
 Voici les directives `using` sur lesquelles s'appuient les extraits ci-dessous :
 

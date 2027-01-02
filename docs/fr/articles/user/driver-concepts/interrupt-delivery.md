@@ -1,5 +1,5 @@
 ---
-source_hash: e773f33586b94f7400dcb76900c636a202aebec5
+source_hash: 371dfffe53e14a3ba861d9af731445576ea09d09
 ---
 <a id="interrupt-delivery"></a>
 
@@ -11,4 +11,4 @@ La fin d'interruption informe le contrôleur, pas le périphérique. Le périph�
 
 Une fonction PCI classique signale ses interruptions sur une broche héritée (INTx), un fil déclenché sur niveau, au routage propre à la carte, que plusieurs périphériques peuvent partager ; chaque gestionnaire d'interruption qui y est branché vérifie donc que c'est son propre périphérique qui l'a levée. MSI et MSI-X remplacent le fil par une écriture en mémoire : le périphérique écrit une valeur à une adresse, toutes deux choisies par le noyau, et le contrôleur transforme cette écriture en interruption. Les messages ne sont jamais partagés, n'exigent aucun routage sur la carte, et un périphérique peut en avoir un par file. MSI-X conserve sa table de messages, avec un bit de masquage par entrée, dans l'un des [BAR](pci.md) du périphérique.
 
-Dans le kit de pilotes, la ligne héritée d'un nœud PCI n'est routée que sur x64, pour les lignes 3 à 15, n'est jamais partagée et est programmée en déclenchement sur front, ce que QEMU achemine mais qu'un vrai chipset peut ne pas acheminer ; ses messages sont uniquement MSI-X, jusqu'à 32, nécessitent sur ARM64 le service de traduction des interruptions (ITS) de GICv3, et en connecter un désactive la ligne. `InterruptHandle.Mask()` et `Unmask()` arrêtent et relancent une seule source, au niveau du contrôleur pour une ligne et dans la table pour un message. Voir [Interruptions](../drivers.md#interrupts), [La ligne héritée](../drivers.md#the-legacy-line) et [Interruptions par message](../drivers.md#message-interrupts).
+Dans le kit de pilotes, la ligne héritée d'un nœud PCI n'est routée que sur x64, vers l'entrée de l'I/O APIC que les tables ACPI du firmware désignent pour sa broche, et les fonctions reliées à cette entrée la partagent. Ses messages sont uniquement MSI-X, jusqu'à 32, nécessitent sur ARM64 le service de traduction des interruptions (ITS) de GICv3, et en connecter un désactive la ligne. `InterruptHandle.Mask()` et `Unmask()` arrêtent et relancent une seule source : un message dans la table, une ligne dans la fonction elle-même, si bien que les autres fonctions de la ligne gardent leurs interruptions. Voir [Interruptions](../drivers.md#interrupts), [La ligne héritée](../drivers.md#the-legacy-line) et [Interruptions par message](../drivers.md#message-interrupts).

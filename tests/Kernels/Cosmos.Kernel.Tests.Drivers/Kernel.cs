@@ -108,8 +108,8 @@ namespace Cosmos.Kernel.Tests.Drivers;
 /// </summary>
 public class Kernel : Sys.Kernel
 {
-    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 3 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
-    private const int ExpectedTestCount = 65;
+    /// <summary>Total tests: 6 manifest, 2 engine, 5 arbitration, 7 keyboard device, 1 display device, 3 block device, 3 retract, 3 children, 1 diagnostics, 5 hardware, 3 USB host, 6 USB keyboard, 2 PCI lines, 4 USB mouse, 7 PS/2, 6 virtio-blk, 3 PCI Express root port.</summary>
+    private const int ExpectedTestCount = 67;
 
     /// <summary>Key of the node the constructor publishes, before the engine starts.</summary>
     private const string BootKey = "boot";
@@ -457,6 +457,30 @@ public class Kernel : Sys.Kernel
     /// <summary>Shift of an upper 32 bits register to its place in the address.</summary>
     private const int UpperHalfShift = 32;
 
+    /// <summary>Device number of q35's LPC bridge, 00:1f.0.</summary>
+    private const byte LpcBridgeDevice = 0x1F;
+
+    /// <summary>The vendor and device id of q35's LPC bridge, an Intel ICH9.</summary>
+    private const uint Ich9LpcId = 0x29188086;
+
+    /// <summary>The LPC bridge's routing registers of PIRQA# to PIRQD#, then of PIRQE# to PIRQH#, a byte each.</summary>
+    private static ReadOnlySpan<ushort> PirqRoutingOffsets => [0x60, 0x68];
+
+    /// <summary>Bit 7 of each routing register: the wire reaches no ISA interrupt.</summary>
+    private const uint PirqRoutingDisabled = 0x80808080;
+
+    /// <summary>The first I/O APIC input q35 wires PCI pins to; the ones below are the ISA lines.</summary>
+    private const int FirstPciInput = 16;
+
+    /// <summary>How a line source describes itself, before its number.</summary>
+    private const string LineDescriptionPrefix = "line ";
+
+    /// <summary>Skip reason of the line tests where the platform routes no PCI line.</summary>
+    private const string SkipNoPciLines = "the platform routes no PCI line";
+
+    /// <summary>Skip reason of the shared line test on a cell without the two functions.</summary>
+    private const string SkipNoSharedLine = "no EHCI next to an e1000e on this cell";
+
     /// <summary>The name the replugged disk must come back under: the lowest free index.</summary>
     private const string ReplugDiskName = "vblk0";
 
@@ -487,11 +511,41 @@ public class Kernel : Sys.Kernel
     /// <summary>
     /// Publishes the boot node. The constructor runs before
     /// <see cref="Sys.Kernel.Start"/>, so the engine is not started yet and
-    /// the node waits in the queue for the driver stage to offer it.
+    /// the node waits in the queue for the driver stage to offer it. The PCI
+    /// host's functions are probed there too, so the chipset is set up here.
     /// </summary>
     public Kernel()
     {
         _bootNode = SyntheticBus.Publish(BootKey, []);
+        DisconnectPciLinesFromIsa();
+    }
+
+    /// <summary>
+    /// Wires q35 as a PC is once its OS uses the I/O APIC. SeaBIOS turns the
+    /// chipset's ISA routing on, and QEMU then delivers every PCI line on two
+    /// I/O APIC inputs, the one the firmware's tables name (16 and up) and the
+    /// ISA input the function's Interrupt Line register names, so a kernel that
+    /// believes the register works there and on no PC (CosmosOS/Cosmos#3430).
+    /// Without the second, the register leads nowhere. The PS/2 lines are the
+    /// ISA bus's own and keep working.
+    /// </summary>
+    private static void DisconnectPciLinesFromIsa()
+    {
+        if (PlatformHAL.Architecture == PlatformArchitecture.ARM64)
+        {
+            return;
+        }
+
+        PciPortConfigSpace configSpace = PciConfigSpace.Ports;
+        if (configSpace.Read32(0, LpcBridgeDevice, 0, 0) != Ich9LpcId)
+        {
+            return;
+        }
+
+        foreach (ushort offset in PirqRoutingOffsets)
+        {
+            configSpace.Write32(0, LpcBridgeDevice, 0, offset, configSpace.Read32(0, LpcBridgeDevice, 0, offset) | PirqRoutingDisabled);
+        }
     }
 
     /// <inheritdoc/>
@@ -606,6 +660,15 @@ public class Kernel : Sys.Kernel
         TR.RunIf(hasUsbKeyboard, "Usb_Keyboard_Unplug_RetractsNode", TestUsbKeyboardUnplugRetractsNode, skipUsbKeyboard);
         TR.RunIf(hasUsbKeyboard, "Usb_Keyboard_Replug_PublishesAgain", TestUsbKeyboardReplugPublishesAgain, skipUsbKeyboard);
         TR.RunIf(hasUsbKeyboard, "Usb_Keyboard_Replug_SetLeds", TestUsbKeyboardReplugSetLeds, skipUsbKeyboard);
+
+        // ==================== PCI lines ====================
+        // The kernel's constructor cut the PCI lines off the ISA inputs, so on
+        // x64 every test above that took an interrupt from an EHCI, an OHCI or
+        // an e1000e already went through the firmware's routing. The
+        // usb-kbd-ehci-nic cell puts two of them on one input.
+        bool routesLines = PlatformHAL.Architecture != PlatformArchitecture.ARM64;
+        TR.RunIf(routesLines, "Pci_Lines_FollowTheFirmwareRouting", TestPciLinesFollowTheFirmwareRouting, SkipNoPciLines);
+        TR.RunIf(routesLines && hasE1000E && _ehciPath is not null, "Pci_SharedLine_RunsBothHandlers", TestPciSharedLineRunsBothHandlers, SkipNoSharedLine);
 
         // ==================== USB mouse ====================
         // The usb-mouse cell carries a qemu-xhci controller with a usb-mouse
@@ -1712,10 +1775,10 @@ public class Kernel : Sys.Kernel
 
     /// <summary>
     /// Checks how an EHCI or OHCI takes its events. Both are INTx-only
-    /// functions: on x64 the I/O APIC routes the line and the cell's profile
-    /// leaves it free (no NIC), so the handler path must be the one in use,
-    /// not only the invariant; the ARM64 platform routes no legacy line, so
-    /// there the controller polls, and either way it is one or the other.
+    /// functions: on x64 the I/O APIC routes the line, so the handler path
+    /// must be the one in use, not only the invariant; the ARM64 platform
+    /// routes no legacy line, so there the controller polls, and either way it
+    /// is one or the other.
     /// </summary>
     /// <param name="hasInterrupt">The state's HasInterrupt.</param>
     /// <param name="isPolling">The state's IsPolling.</param>
@@ -1725,8 +1788,70 @@ public class Kernel : Sys.Kernel
         Assert.True(hasInterrupt != isPolling, "the controller takes its events from the line interrupt or polls, never both or neither");
         if (PlatformHAL.Architecture != PlatformArchitecture.ARM64 && TR.ProfileContains(profileFragment))
         {
-            Assert.True(hasInterrupt, "on x64 the function's line is routed and free, so the handler should be the path in use");
+            Assert.True(hasInterrupt, "on x64 the function's line is routed, so the handler should be the path in use");
         }
+    }
+
+    // ==================== PCI lines ====================
+
+    /// <summary>
+    /// Every function with an interrupt pin has a line, on an input PCI pins
+    /// are wired to: on q35 the firmware's tables cover the root bus, and the
+    /// pin of a function behind a root port is followed through the port.
+    /// </summary>
+    private static void TestPciLinesFollowTheFirmwareRouting()
+    {
+        int functions = 0;
+        IReadOnlyList<DeviceNode> nodes = DriverEngine.Nodes;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (!nodes[i].TryGetAccess(out PciAccess? pci) || pci.InterruptPin == 0)
+            {
+                continue;
+            }
+
+            functions++;
+            string line = nodes[i].Interrupts[0].Describe();
+            Log.WriteString($"[DriversTests] {nodes[i].Path} pin {pci.InterruptPin} register {pci.InterruptLine} -> {line}\n");
+            Assert.True(
+                line.StartsWith(LineDescriptionPrefix, StringComparison.Ordinal)
+                    && int.TryParse(line.AsSpan(LineDescriptionPrefix.Length), out int input)
+                    && input >= FirstPciInput,
+                $"{nodes[i].Path} should be on an input from {FirstPciInput}, not on {line}");
+        }
+
+        Assert.True(functions >= 1, "q35 carries at least one function with an interrupt pin");
+    }
+
+    /// <summary>
+    /// The EHCI and the e1000e are wired to the same input, and both have it:
+    /// neither polls for want of the line, and a transfer on the keyboard,
+    /// which only the EHCI raises, runs the handlers of both.
+    /// </summary>
+    private void TestPciSharedLineRunsBothHandlers()
+    {
+        EhciState? ehci = FindDriverState<EhciState>(_ehciPath!);
+        E1000EState? nic = FindE1000EState(_e1000ePath!);
+        DeviceNode? ehciNode = FindNode(_ehciPath!);
+        DeviceNode? nicNode = FindNode(_e1000ePath!);
+        if (ehci is null || nic is null || ehciNode is null || nicNode is null)
+        {
+            Assert.Fail("the EHCI and the e1000e should both be bound");
+            return;
+        }
+
+        Assert.True(ehciNode.Interrupts[0].Describe() == nicNode.Interrupts[0].Describe(), $"the cell should wire both to one input, not to {ehciNode.Interrupts[0].Describe()} and {nicNode.Interrupts[0].Describe()}");
+        Assert.True(ehci.HasInterrupt, "the EHCI should have the line");
+        Assert.True(nic.HasLine, "the e1000e should have it too");
+
+        int ehciBefore = ehci.InterruptCount;
+        int nicBefore = nic.InterruptCount;
+        TestUsbKeyboardSetLedsRoundTrip();
+        int ehciRuns = ehci.InterruptCount - ehciBefore;
+        int nicRuns = nic.InterruptCount - nicBefore;
+        Log.WriteString($"[DriversTests] shared line: {ehciRuns} runs of the EHCI handler, {nicRuns} of the e1000e's\n");
+        Assert.True(ehciRuns >= 1, "the keyboard's transfer should have raised the line");
+        Assert.True(nicRuns >= ehciRuns, "every delivery of the line should run the e1000e's handler as well");
     }
 
     // ==================== USB keyboard ====================

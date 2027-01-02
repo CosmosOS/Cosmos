@@ -1,5 +1,5 @@
 ---
-source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
+source_hash: f8b1fd65bdd5c82d9ac315c0ca2bd897e7e564aa
 ---
 <a id="gen2gen3-feature-comparison"></a>
 
@@ -8,7 +8,7 @@ source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
 | 功能 | Gen2 | Gen3 | 说明 |
 |---------|------|-------------|-------|
 | 底层汇编访问 | ✅ | ✅ | 以前使用 X#，现在使用 x64 NASM + ARM64 GAS 汇编。 |
-| ACPI | ✅ | ✅ | 通过 C 互操作使用 [uACPI](https://github.com/uACPI/uACPI)：两种架构都用它读取 ACPI 表，x64 上用它的 AML 解释器关机和重启。  |
+| ACPI | ✅ | ✅ | 通过 C 互操作使用 [uACPI](https://github.com/uACPI/uACPI)：两种架构都用它读取 ACPI 表，x64 上用它的 AML 解释器获取 PCI 中断路由、关机和重启。  |
 | 中断处理 | ✅  | ✅  | x64：APIC（Local + I/O）。ARM64：GIC。 |
 | 内存管理 | ✅ | ✅ ||
 | 驱动程序支持 | ✅ | ✅ | 基于驱动工具包的 PCI 和 MMIO；平台总线由 ACPI、设备树（ARM64）或机器的表填充；根端口上的 PCI Express 热插拔 |

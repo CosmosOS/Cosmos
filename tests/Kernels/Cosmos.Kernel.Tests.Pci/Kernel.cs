@@ -30,8 +30,8 @@ public class Kernel : Sys.Kernel
     // Host_* tests stay unconditional and fail there instead.
     private const string SkipNoFunction = "no PCI function node in the tree, the PCI host was not described or published nothing";
 
-    /// <summary>Number of tests announced to the runner in TR.Start: 4 host, 4 config space.</summary>
-    private const int ExpectedTestCount = 8;
+    /// <summary>Number of tests announced to the runner in TR.Start: 4 host, 5 config space.</summary>
+    private const int ExpectedTestCount = 9;
 
     /// <summary>All-ones vendor/device id returned by an unmapped or empty config-space read (PCI spec: 0xFFFF = no device).</summary>
     private const ushort AllOnesId = 0xFFFF;
@@ -102,7 +102,13 @@ public class Kernel : Sys.Kernel
     /// <summary>Line interrupt sources every function node carries first: its legacy line, routed or not, before any message source.</summary>
     private const int PciFunctionLineCount = 1;
 
-    /// <summary>Prefix of the description of a function's legacy line source ("line 11" or "line (none)").</summary>
+    /// <summary>Command register offset.</summary>
+    private const ushort CommandOffset = 0x04;
+
+    /// <summary>Command bit 10: the function is kept from asserting its legacy line.</summary>
+    private const ushort CommandInterruptDisable = 0x0400;
+
+    /// <summary>Prefix of the description of a function's legacy line source ("line 16" or "line (none)").</summary>
     private const string LineSourcePrefix = "line";
 
     /// <summary>Prefix of the description of a function's first message source, completed by the size of its MSI-X table.</summary>
@@ -134,6 +140,7 @@ public class Kernel : Sys.Kernel
         TR.RunIf(anyFunction, "ConfigSpace_DeviceId_NotAllOnes", TestConfigSpace_DeviceIdNotAllOnes, SkipNoFunction);
         TR.RunIf(anyFunction, "ConfigSpace_ClassCode_InRange", TestConfigSpace_ClassCodeInRange, SkipNoFunction);
         TR.RunIf(anyFunction, "ConfigSpace_VendorRead_StableAcrossCalls", TestConfigSpace_VendorReadStable, SkipNoFunction);
+        TR.RunIf(anyFunction, "ConfigSpace_UnboundFunction_OffItsLine", TestConfigSpace_UnboundFunctionOffItsLine, SkipNoFunction);
 
         TR.Finish();
 
@@ -291,6 +298,34 @@ public class Kernel : Sys.Kernel
 
         Assert.True(scanned >= 1, "a raw scan of the host's buses should find at least one function: " + hostNode.Path);
         Assert.Equal(scanned, published, "the kit should publish one node per function a raw scan of the host's buses finds: " + hostNode.Path);
+    }
+
+    // A function no driver bound has nobody to acknowledge its interrupt, and
+    // its line may be another function's: the kit keeps it off, whether no
+    // driver matched it or every one declined.
+    private static void TestConfigSpace_UnboundFunctionOffItsLine()
+    {
+        int unbound = 0;
+        int count = DriverDiagnostics.NodeCount;
+        for (int i = 0; i < count; i++)
+        {
+            if (!DriverDiagnostics.TryGetNode(i, out DeviceNodeInfo info) || info.BusName != PciBusName || info.State != DeviceNodeState.Unbound)
+            {
+                continue;
+            }
+
+            if (!TryFindKitNode(info.Path, out DeviceNode? node))
+            {
+                Assert.Fail("the function node should be in the engine's tree: " + info.Path);
+                continue;
+            }
+
+            unbound++;
+            ushort command = node.Access<PciAccess>().ReadConfig16(CommandOffset);
+            Assert.True((command & CommandInterruptDisable) != 0, "a function without a driver should be kept off its line: " + info.Path);
+        }
+
+        Assert.True(unbound >= 1, "the cell carries at least one function no driver binds");
     }
 
     // ==================== ConfigSpace ====================

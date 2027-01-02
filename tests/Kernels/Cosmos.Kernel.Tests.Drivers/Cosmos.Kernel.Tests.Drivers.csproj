@@ -23,9 +23,10 @@
        usb-kbd-ohci and usb-kbd-ohci-hub, the same keyboard on a usb-ehci, on
        a pci-ohci and behind a usb-hub on a pci-ohci, and usb-kbd-ehci-ohci,
        an ICH9 EHCI with a pci-ohci companion the full-speed keyboard is
-       handed to, so the two groups run once per shipped host driver (the
-       four drop q35's default NIC, which would take the controllers' legacy
-       line); usb-mouse, the xHCI with a usb-mouse for the USB mouse group;
+       handed to, so the two groups run once per shipped host driver, with
+       the line to themselves (the four drop q35's default NIC);
+       usb-kbd-ehci-nic, on x64 alone, the EHCI next to that NIC, wired to
+       the same line; usb-mouse, the xHCI with a usb-mouse for the USB mouse group;
        virtio-blk-pci, a virtio-blk disk behind a PCI Express root port for
        the virtio-blk and root port groups; and, on arm64 alone,
        virtio-blk-mmio, the same disk in the virt machine's window.
@@ -34,6 +35,7 @@
     <CosmosTestProfile Include="bare" />
     <CosmosTestProfile Include="usb-kbd" />
     <CosmosTestProfile Include="usb-kbd-ehci" />
+    <CosmosTestProfile Include="usb-kbd-ehci-nic" />
     <CosmosTestProfile Include="usb-kbd-ohci" />
     <CosmosTestProfile Include="usb-kbd-ehci-ohci" />
     <CosmosTestProfile Include="usb-kbd-ohci-hub" />

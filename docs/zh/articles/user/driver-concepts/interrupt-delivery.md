@@ -1,5 +1,5 @@
 ---
-source_hash: e773f33586b94f7400dcb76900c636a202aebec5
+source_hash: 371dfffe53e14a3ba861d9af731445576ea09d09
 ---
 <a id="interrupt-delivery"></a>
 
@@ -11,4 +11,4 @@ source_hash: e773f33586b94f7400dcb76900c636a202aebec5
 
 经典的 PCI 功能通过传统引脚（INTx）发出中断信号，这是一根电平触发的连线，其路由因主板而异，并且可能被多个设备共享，因此挂在它上面的每个处理程序都要检查中断是不是自己的设备发出的。MSI 和 MSI-X 用一次内存写入取代了这根连线：设备把一个值写入一个地址，两者都由内核选定，控制器再把这次写入转换成中断。消息从不共享，不需要主板路由，而且一个设备可以为每个队列各配一个消息。MSI-X 把它的消息表（每个表项带一个屏蔽位）放在设备的某个 [BAR](pci.md) 中。
 
-在驱动工具包中，PCI 节点的传统中断线只在 x64 上路由，仅限第 3 到第 15 号中断线，从不共享，并被编程为边沿触发，QEMU 能够投递这种中断，但真实芯片组未必能；它的消息只支持 MSI-X，最多 32 个，在 ARM64 上需要 GICv3 中断转换服务（ITS），并且连接其中一个消息就会关闭该中断线。`InterruptHandle.Mask()` 和 `Unmask()` 停止和恢复单个中断源：对中断线是在控制器上操作，对消息则是在表中操作。参见[中断](../drivers.md#interrupts)、[传统中断线](../drivers.md#the-legacy-line)和[消息中断](../drivers.md#message-interrupts)。
+在驱动工具包中，PCI 节点的传统中断线只在 x64 上路由，连接到固件的 ACPI 表为其引脚指定的 I/O APIC 输入，接在该输入上的各个功能共享这条线。它的消息只支持 MSI-X，最多 32 个，在 ARM64 上需要 GICv3 中断转换服务（ITS），并且连接其中一个消息就会关闭该中断线。`InterruptHandle.Mask()` 和 `Unmask()` 停止和恢复单个中断源：对消息是在表中操作；对中断线则是在该功能自身上操作，因此线上的其他功能仍能收到中断。参见[中断](../drivers.md#interrupts)、[传统中断线](../drivers.md#the-legacy-line)和[消息中断](../drivers.md#message-interrupts)。

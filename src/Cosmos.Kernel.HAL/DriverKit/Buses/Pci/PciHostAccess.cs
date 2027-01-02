@@ -43,8 +43,12 @@ public sealed class PciHostAccess
     /// <summary>The mechanism behind this host.</summary>
     internal PciConfigSpace ConfigSpace { get; }
 
-    internal PciHostAccess(PciConfigSpace configSpace, ushort segment, byte startBus, byte endBus)
+    /// <summary>How the functions' interrupt pins reach the interrupt controller; null when the platform routes none.</summary>
+    internal PciLineRouting? LineRouting { get; }
+
+    internal PciHostAccess(PciConfigSpace configSpace, ushort segment, byte startBus, byte endBus, PciLineRouting? lineRouting = null)
     {
+        LineRouting = lineRouting;
         ConfigSpace = configSpace;
         Segment = segment;
         StartBus = startBus;
@@ -55,9 +59,10 @@ public sealed class PciHostAccess
     /// <param name="segment">The segment group.</param>
     /// <param name="startBus">The first bus.</param>
     /// <param name="endBus">The last bus.</param>
-    internal static PciHostAccess ForPorts(ushort segment, byte startBus, byte endBus)
+    /// <param name="lineRouting">The line routing of the host's functions, or null when the platform has none.</param>
+    internal static PciHostAccess ForPorts(ushort segment, byte startBus, byte endBus, PciLineRouting? lineRouting = null)
     {
-        return new PciHostAccess(PciConfigSpace.Ports, segment, startBus, endBus);
+        return new PciHostAccess(PciConfigSpace.Ports, segment, startBus, endBus, lineRouting);
     }
 
     /// <summary>
@@ -202,7 +207,7 @@ public sealed class PciHostAccess
             return false;
         }
 
-        return PciFunctionDescriber.TryDescribe(ConfigSpace, Segment, EndBus, bus, device, function, null, out description);
+        return PciFunctionDescriber.TryDescribe(ConfigSpace, Segment, EndBus, bus, device, function, null, LineRouting, out description);
     }
 
     /// <summary>Refuses an access outside the host's buses, a bad device or function number, or a register the mechanism does not reach or the access does not align to.</summary>

@@ -1,5 +1,5 @@
 ---
-source_hash: 4f29db838034cda1a53981710d5f17662167d6b6
+source_hash: 93ef6213adab4cd3c2b878842371d78b76c7d349
 ---
 <a id="firmware-handoff"></a>
 
@@ -11,4 +11,4 @@ Un noyau peut refaire ce travail ou s'appuyer dessus. S'appuyer dessus épargne 
 
 Le piège est le démarrage hérité. Avec son CSM (module de support de compatibilité), le firmware UEFI émule un ancien BIOS de PC, et l'affichage reste en mode VGA au lieu d'un framebuffer linéaire, si bien qu'un pilote qui attend la surface du firmware n'en trouve aucune.
 
-Dans le kit de pilotes, le pilote de l'hôte PCI s'appuie sur ce que le firmware a laissé : il conserve les numéros de bus et l'attribution des BAR du firmware plutôt que de les refaire. Le kit désactive le bus mastering et les interruptions d'une fonction avant le premier sondage, afin qu'aucun pilote ne voie un périphérique que le firmware a laissé en marche, et rétablit les réglages du firmware quand aucun pilote ne se lie à cette fonction ([L'objet d'accès PCI](../drivers.md#the-pci-access-object)). Le framebuffer du chargeur d'amorçage est publié comme un écran nommé `framebuffer`, et retiré quand un pilote se lie à la fonction PCI dont la mémoire le contient ([Publier un périphérique](../drivers.md#publishing-a-device)). `AmdDcnDriver` et `IntelGraphicsDriver` conservent le mode UEFI, déclinent après un démarrage CSM, et remettent la surface du firmware à l'écran dans `OnDetach` ([Les pilotes d'écran](../drivers.md#the-display-drivers)).
+Dans le kit de pilotes, le pilote de l'hôte PCI s'appuie sur ce que le firmware a laissé : il conserve les numéros de bus et l'attribution des BAR du firmware plutôt que de les refaire. Le kit désactive le bus mastering et les interruptions d'une fonction avant le premier sondage, afin qu'aucun pilote ne voie un périphérique que le firmware a laissé en marche, et rétablit les réglages du firmware quand aucun pilote ne se lie à cette fonction, sauf sa ligne d'interruption héritée, qui reste coupée ([L'objet d'accès PCI](../drivers.md#the-pci-access-object)). Le framebuffer du chargeur d'amorçage est publié comme un écran nommé `framebuffer`, et retiré quand un pilote se lie à la fonction PCI dont la mémoire le contient ([Publier un périphérique](../drivers.md#publishing-a-device)). `AmdDcnDriver` et `IntelGraphicsDriver` conservent le mode UEFI, déclinent après un démarrage CSM, et remettent la surface du firmware à l'écran dans `OnDetach` ([Les pilotes d'écran](../drivers.md#the-display-drivers)).

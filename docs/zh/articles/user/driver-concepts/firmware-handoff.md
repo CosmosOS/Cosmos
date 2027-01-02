@@ -1,5 +1,5 @@
 ---
-source_hash: 4f29db838034cda1a53981710d5f17662167d6b6
+source_hash: 93ef6213adab4cd3c2b878842371d78b76c7d349
 ---
 <a id="firmware-handoff"></a>
 
@@ -11,4 +11,4 @@ source_hash: 4f29db838034cda1a53981710d5f17662167d6b6
 
 陷阱在于传统启动。借助 CSM（兼容性支持模块），UEFI 固件会模拟老式 PC BIOS，显示停留在 VGA 模式，而不是线性帧缓冲区上，因此期望使用固件表面的驱动程序将找不到任何表面。
 
-在驱动工具包中，PCI 主机驱动程序沿用固件留下的配置：它保留固件分配的总线号和 BAR，而不是重新分配。工具包会在第一次探测之前关闭功能的总线主控和中断，这样任何驱动程序都不会看到固件留下仍在运行的设备；当没有驱动程序绑定该功能时，工具包会恢复固件的设置（[PCI 访问对象](../drivers.md#the-pci-access-object)）。引导加载程序的帧缓冲区被发布为名为 `framebuffer` 的显示设备，当某个驱动程序绑定了其内存中包含该帧缓冲区的 PCI 功能时，它会被撤回（[发布设备](../drivers.md#publishing-a-device)）。`AmdDcnDriver` 和 `IntelGraphicsDriver` 保留 UEFI 模式，在 CSM 启动之后拒绝绑定，并在 `OnDetach` 中把固件的表面重新显示到屏幕上（[显示设备驱动程序](../drivers.md#the-display-drivers)）。
+在驱动工具包中，PCI 主机驱动程序沿用固件留下的配置：它保留固件分配的总线号和 BAR，而不是重新分配。工具包会在第一次探测之前关闭功能的总线主控和中断，这样任何驱动程序都不会看到固件留下仍在运行的设备；当没有驱动程序绑定该功能时，工具包会恢复固件的设置，只有它的传统中断线保持关闭（[PCI 访问对象](../drivers.md#the-pci-access-object)）。引导加载程序的帧缓冲区被发布为名为 `framebuffer` 的显示设备，当某个驱动程序绑定了其内存中包含该帧缓冲区的 PCI 功能时，它会被撤回（[发布设备](../drivers.md#publishing-a-device)）。`AmdDcnDriver` 和 `IntelGraphicsDriver` 保留 UEFI 模式，在 CSM 启动之后拒绝绑定，并在 `OnDetach` 中把固件的表面重新显示到屏幕上（[显示设备驱动程序](../drivers.md#the-display-drivers)）。

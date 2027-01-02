@@ -147,6 +147,18 @@ internal static class DriverLog
         WriteLine($"pci host at 0x{physicalBase:x}: buses {firstUnmappedBus:x2} to {endBus:x2} not mapped, enumeration ends at bus {lastMappedBus:x2}");
     }
 
+    /// <summary>
+    /// A PCI line kept being delivered with nobody to quiet it:
+    /// <c>pci line 16: pci:0000:00:1a.0 still asserts it after its handler ran, interrupt disabled</c>,
+    /// or <c>pci line 16: asserted by a function without a driver, masked</c>.
+    /// </summary>
+    internal static void PciLineStuck(uint line, string? function)
+    {
+        WriteLine(function is null
+            ? $"pci line {line}: asserted by a function without a driver, masked"
+            : $"pci line {line}: {function} still asserts it after its handler ran, interrupt disabled");
+    }
+
     /// <summary>A virtio device did not acknowledge a reset in time, and the kit went on as if it had: <c>virtio type 1: status did not return to 0 within 100 ms after reset</c>. Keyed on the type: the access has no node when the handshake starts.</summary>
     internal static void VirtioResetTimedOut(VirtioDeviceType deviceType, uint timeoutMilliseconds)
     {

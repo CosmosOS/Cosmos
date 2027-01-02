@@ -19,6 +19,13 @@ namespace Cosmos.Kernel.HAL.DriverKit.Buses.Pci;
 /// and the ranges.
 /// </summary>
 /// <remarks>
+/// A described function is also kept off its legacy line, which only
+/// <see cref="PciLineInterruptSource"/> lets it assert again. The line may be
+/// another function's, and one firmware left with an interrupt pending and no
+/// driver to acknowledge it would hold the line for good. Doing it here covers
+/// the functions no driver matches, and comes before any driver opens a line:
+/// the host describes all its functions before the first is offered.
+/// <para/>
 /// Sizing writes all ones to each register and reads the mask back, and
 /// placement writes the chosen address and reads it back, so for their
 /// duration the function decodes neither memory nor I/O while bus
@@ -81,6 +88,8 @@ internal static class PciFunctionDescriber
     private const ushort SubsystemVendorIdOffset = 0x2C;
     /// <summary>Subsystem id offset of a type 0 header.</summary>
     private const ushort SubsystemIdOffset = 0x2E;
+    /// <summary>Secondary bus number offset of a type 1 header.</summary>
+    private const ushort SecondaryBusOffset = 0x19;
     /// <summary>Interrupt line offset.</summary>
     private const ushort InterruptLineOffset = 0x3C;
     /// <summary>Interrupt pin offset.</summary>
@@ -120,9 +129,10 @@ internal static class PciFunctionDescriber
     /// <param name="device">The device, 0 to 31.</param>
     /// <param name="function">The function, 0 to 7.</param>
     /// <param name="windows">The windows of the hot-plug bridge the function sits behind, or null to place nothing.</param>
+    /// <param name="lineRouting">The host's line routing, told of every bridge described, or null when it has none.</param>
     /// <param name="description">What to publish; default when the function is absent.</param>
     /// <returns>False when the vendor id reads 0xFFFF or 0x0000.</returns>
-    internal static bool TryDescribe(PciConfigSpace configSpace, ushort segment, byte lastBus, byte bus, byte device, byte function, PciBridgeWindows? windows, out PciFunctionDescription description)
+    internal static bool TryDescribe(PciConfigSpace configSpace, ushort segment, byte lastBus, byte bus, byte device, byte function, PciBridgeWindows? windows, PciLineRouting? lineRouting, out PciFunctionDescription description)
     {
         description = default;
         ushort vendorId = configSpace.Read16(bus, device, function, VendorIdOffset);
@@ -158,6 +168,7 @@ internal static class PciFunctionDescriber
         else if (headerType == BridgeHeaderType)
         {
             bars = SizeBars(configSpace, bus, device, function, BridgeBarCount);
+            lineRouting?.NoteBridge(configSpace.Read8(bus, device, function, SecondaryBusOffset), bus, device);
         }
         else
         {
@@ -176,11 +187,12 @@ internal static class PciFunctionDescriber
             resources[slot] = ResourceOf(bars[slot]);
         }
 
-        PciAccess access = new(configSpace, segment, lastBus, bus, device, function, headerType, bars, interruptLine, interruptPin);
+        PciAccess access = new(configSpace, segment, lastBus, bus, device, function, headerType, bars, interruptLine, interruptPin, lineRouting);
+        access.SetInterruptDisable(true);
         PciMessageTable? table = access.MessageTable;
         int messageCount = table is null ? 0 : Math.Min(table.EntryCount, PciHostAccess.MaxDescribedMessages);
         InterruptSource[] interrupts = new InterruptSource[1 + messageCount];
-        interrupts[0] = new PciLineInterruptSource(access);
+        interrupts[0] = new PciLineInterruptSource(access, lineRouting);
         if (table is not null)
         {
             for (int message = 0; message < messageCount; message++)

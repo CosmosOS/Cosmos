@@ -187,14 +187,22 @@
       // write, the interrupt pipe (the key the engine types lands through
       // the periodic schedule's dummy-qTD re-queue) and the unplug and
       // replug the engine performs over QMP, which put the keyboard back
-      // on port 1. No NIC: the EHCI is an INTx-only function and with
-      // QEMU's default e1000e on the bus SeaBIOS routes its INTD# to the
-      // line the NIC's driver claims first, so the controller would poll
-      // and its handler would go untested; without the NIC the line is
-      // free (the AHCI polls) and Usb_EhciHost_Bound asserts the handler
-      // path on x64. ARM64 routes no legacy line, so the EHCI polls there.
+      // on port 1. No NIC, so the EHCI, an INTx-only function, has its line
+      // to itself, and Usb_EhciHost_Bound asserts the handler path on x64.
+      // ARM64 routes no legacy line, so the EHCI polls there.
       "name": "usb-kbd-ehci",
       "nic": "none",
+      "usbController": "ehci",
+      "keyboard": "usb-kbd"
+    },
+    {
+      // The same EHCI next to q35's default e1000e. The board rotates the
+      // pins by slot, which puts the NIC's INTA# (slot 2) and the EHCI's
+      // INTD# (slot 3) on one I/O APIC input: the one cell where two drivers
+      // share a line, for the Drivers suite's Pci_SharedLine test. x64 only,
+      // as ARM64 routes no legacy line.
+      "name": "usb-kbd-ehci-nic",
+      "architectures": ["x64"],
       "usbController": "ehci",
       "keyboard": "usb-kbd"
     },
@@ -203,9 +211,7 @@
       // device is full speed: OhciDriver enumerates it through its control
       // list and polls its report endpoint through the periodic tree, and
       // the key the engine types lands through the done-queue re-queue. The
-      // node is usb:1-1:0, as on the EHCI. No NIC for the same reason: on
-      // q35 the OHCI's INTA# shares the default NIC's line, and the cell
-      // proves the OHCI's handler path.
+      // node is usb:1-1:0, as on the EHCI. No NIC, as there.
       "name": "usb-kbd-ohci",
       "nic": "none",
       "usbController": "ohci",
@@ -221,8 +227,9 @@
       // function node, the EHCI's bus stays empty and the keyboard group
       // runs on the OHCI. The one cell with two host controllers and the
       // only reachable companion hand-off: QEMU's standalone usb-ehci
-      // refuses a full-speed device outright. No NIC: both functions are
-      // INTx-only and the cell proves both handler paths.
+      // refuses a full-speed device outright. No NIC, as on the two cells
+      // above: both functions are INTx-only and the cell proves both handler
+      // paths.
       "name": "usb-kbd-ehci-ohci",
       "nic": "none",
       "usbController": "ehci-ohci",
@@ -320,12 +327,8 @@
       // backend would then open no voice for the codec. `none` still takes
       // the frames at the stream's rate, so the guest's stream engine runs
       // and the Audio suite can watch its position move and its playback
-      // complete. The function is a plain PCI device on both machines.
-      //
-      // No NIC: the kit gives a legacy line to one handler and refuses a
-      // second, and on q35 the default e1000e at 00:02.0 takes the line the
-      // controller at 00:03.0 shares with it, which would leave the stream's
-      // completion interrupt unconnected on every cell.
+      // complete. The function is a plain PCI device on both machines. No
+      // NIC: the suite has no use for one.
       "name": "hda",
       "architectures": ["x64", "arm64"],
       "nic": "none",
