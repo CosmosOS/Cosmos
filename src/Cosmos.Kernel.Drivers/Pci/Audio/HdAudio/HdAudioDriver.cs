@@ -195,7 +195,7 @@ public sealed class HdAudioDriver : Driver
 
         byte major = registers.Read8(HdAudioRegisters.VersionMajor);
         byte minor = registers.Read8(HdAudioRegisters.VersionMinor);
-        string line = hasLine ? $"line {pci.InterruptLine}" : "no line";
+        string line = hasLine ? binding.Node.Interrupts[LineInterruptIndex].Describe() : "no line";
         binding.Log(
             $"version {major}.{minor}, codec {path.Codec} converter {path.Converter} pin {path.Pin}, " +
             $"stream {streamIndex} ({inputStreams} in, {outputStreams} out), 48 kHz stereo 16-bit, {line}");

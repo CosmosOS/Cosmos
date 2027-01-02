@@ -721,7 +721,7 @@ private readonly DeviceMatch[] _matches = [PlatformMatch.Compatible("virtio,mmio
 
 ### The PCI host driver
 
-`PciHostDriver` binds the PCI host node, scans every bus behind it, following bridges, and publishes one `pci:` node per function it finds. The functions behind a PCI Express hot-plug slot are published by `PcieRootPortDriver` instead, at boot for a device already in a powered slot and later when one is plugged in. A function no driver matches is left as the [firmware](driver-concepts/firmware-handoff.md) set it up.
+`PciHostDriver` binds the PCI host node, scans every bus behind it, following bridges, and publishes one `pci:` node per function it finds. The functions behind a PCI Express hot-plug slot are published by `PcieRootPortDriver` instead, at boot for a device already in a powered slot and later when one is plugged in. A function no driver matches is left as the [firmware](driver-concepts/firmware-handoff.md) set it up, except for its legacy interrupt line, which the kit turns off because nobody would acknowledge it.
 
 ---
 
@@ -757,7 +757,7 @@ A match must set at least one field. Prefer the device ids you tested over a cla
 - `EnableMemorySpace`, `EnableIoSpace` and `EnableBusMastering` turn on what the driver uses: decoding makes the registers answer, [bus mastering](driver-concepts/dma.md) lets the device reach DMA memory.
 - `Bars` describes the six base address registers (next section).
 
-Before the first probe, the kit turns bus mastering and interrupts off on the function, so a probe turns on what it needs itself. It does so again after each probe that did not bind, before that probe's memory is freed, so the device stops writing into it, and once more after a binding is torn down while the device is still present. If every driver declines, the kit restores what the firmware had set.
+Before the first probe, the kit turns bus mastering and interrupts off on the function, so a probe turns on what it needs itself. It does so again after each probe that did not bind, before that probe's memory is freed, so the device stops writing into it, and once more after a binding is torn down while the device is still present. If every driver declines, the kit restores what the firmware had set, except for the legacy interrupt line, which stays off.
 
 ### BAR resources
 
@@ -779,7 +779,9 @@ pci.EnableBusMastering(true);
 
 ### The legacy line
 
-`Node.Interrupts[0]` is the function's [legacy interrupt line](driver-concepts/interrupt-delivery.md). The kit routes it on x64 only, for lines 3 to 15, and gives each line to one function rather than share it, so `TryRequestInterrupt` returns `false` on ARM64, for any other line, and for a line another driver holds. Even when it connects, the kit programs the line edge-triggered, which QEMU delivers but a real chipset, whose PCI lines are level-triggered and shared, may not. Pair it with a periodic drain that keeps the device working if the line never fires:
+`Node.Interrupts[0]` is the function's [legacy interrupt line](driver-concepts/interrupt-delivery.md). The kit routes it on x64 only, to the input of the interrupt controller that the firmware's ACPI tables name. A board often wires several functions to the same input. The kit then shares the line between their drivers, and since nothing says which device raised it, your handler also runs for the others.
+
+`TryRequestInterrupt` returns `false` on ARM64, on a PC whose firmware does not describe the function's wiring, and when the line is taken and cannot be shared, for example because one of the functions is too old (before PCI 2.3) to turn its own interrupt off. Pair the line with a periodic drain that keeps the device working without it:
 
 ```csharp
 // In Probe:
@@ -794,7 +796,9 @@ if (!hasLine && !polling)
 }
 ```
 
-The handler acknowledges the device and schedules the same drain, which must therefore be safe to run at any time.
+The handler reads its device's cause register first and returns when nothing is pending, since the interrupt may be another device's. Otherwise it acknowledges the device and schedules the same drain, which must therefore be safe to run at any time.
+
+A line stays raised until every device on it is acknowledged, so a handler that leaves its own device unacknowledged runs again at once, forever, and nothing else gets the CPU. The kit watches for that: it turns the function's interrupt off, which leaves the device to the periodic drain, and says so in the log, for example `pci line 22: pci:0000:00:03.0 still asserts it after its handler ran, interrupt disabled`. When none of the connected functions holds the line up, the kit masks the whole line instead, and every driver on it is left to its drain.
 
 ### Message interrupts
 

@@ -1,76 +1,78 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
-using Cosmos.Build.API.Enum;
 using Cosmos.Kernel.Core.CPU;
-using Cosmos.Kernel.HAL.Boot;
 using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 using SchedSpinLock = Cosmos.Kernel.Core.Scheduler.SpinLock;
 
 namespace Cosmos.Kernel.HAL.DriverKit.Buses.Pci;
 
 /// <summary>
-/// A PCI function's legacy interrupt line, routed the way the x64 platform
-/// routes an ISA IRQ: the line register firmware wrote is the I/O APIC
-/// input, programmed edge-triggered and active-high as it is today, which
-/// QEMU delivers and a real chipset may not (there the register is not the
-/// GSI and INTx is level-triggered). Only lines 3 to 15 are routable: the
-/// platform's ISA routing is defined for lines 0 to 15, the lowest three
-/// are its own (the timer, the 8042's keyboard line, the cascade), and a register above 15 would
-/// land on a vector with another owner (the dynamic message vectors, the
-/// CPU exceptions) while the I/O APIC silently ignores it. One function
-/// per line: a line another handler holds is refused rather than shared.
-/// Never routable on ARM64, where the register names nothing. Connection
-/// state lives under one IRQ-safe lock; the adapter from the platform's
-/// handler shape to the kit's trampoline is allocated once, at the first
-/// connect, in thread context.
+/// A PCI function's legacy interrupt line: the input of the interrupt
+/// controller its pin reaches, found when the function is described through
+/// the host's <see cref="PciLineRouting"/>. Not routable when the function has
+/// no pin, when the host has no routing (ARM64) or the firmware describes no
+/// route, and then a driver polls. The Interrupt Line register plays no part:
+/// it names an input of the 8259, which the kernel masks.
 /// </summary>
-internal sealed class PciLineInterruptSource : InterruptSource
+/// <remarks>
+/// The line may be shared, so the function is masked at its own end, with the
+/// INTx disable bit of its Command register: the other functions of the line
+/// keep their interrupts. A function older than PCI 2.3 lacks the bit, gets
+/// its line alone and is masked at the controller. Connection state lives
+/// under one IRQ-safe lock.
+/// </remarks>
+internal sealed class PciLineInterruptSource : InterruptSource, IPciLineMember
 {
-    /// <summary>A line register of zero: the function has no line.</summary>
-    private const byte NoLine = 0;
-    /// <summary>A line register of 0xFF: firmware routed nothing.</summary>
-    private const byte UnroutedLine = 0xFF;
-    /// <summary>Lines below this are ISA lines the platform owns (the timer, the 8042's keyboard line, the cascade).</summary>
-    private const byte FirstPciLine = 3;
-    /// <summary>The last ISA line: the platform's line primitives are defined for 0 to 15, and a higher register names no routable input.</summary>
-    private const byte LastIsaLine = 15;
+    /// <summary>INTA# in the interrupt pin register.</summary>
+    private const byte FirstPin = 1;
+    /// <summary>INTD# in the interrupt pin register; higher values are reserved.</summary>
+    private const byte LastPin = 4;
 
     private readonly PciAccess _access;
-    private readonly byte _line;
+    private readonly PciLineRouting? _routing;
+    private readonly PciLineRoute _route;
+    private readonly bool _hasRoute;
     private SchedSpinLock _lock;
     private InterruptTrampoline? _trampoline;
-    private InterruptManager.IrqDelegate? _adapter;
     private volatile bool _connected;
+    private bool _canDisable;
 
-    /// <summary>True when the register names a line at all.</summary>
-    private bool HasLine => _line != NoLine && _line != UnroutedLine;
-
-    internal PciLineInterruptSource(PciAccess access)
+    /// <summary>Creates the source and resolves its line. Thread context.</summary>
+    /// <param name="access">The function.</param>
+    /// <param name="routing">The host's line routing, or null when it has none.</param>
+    internal PciLineInterruptSource(PciAccess access, PciLineRouting? routing)
     {
         _access = access;
-        _line = access.InterruptLine;
+        _routing = routing;
+        if (routing is not null && access.InterruptPin is >= FirstPin and <= LastPin)
+        {
+            _hasRoute = routing.TryResolve(access.Bus, access.Device, (byte)(access.InterruptPin - FirstPin), out _route);
+        }
     }
+
+    /// <inheritdoc/>
+    string IPciLineMember.Name => _trampoline?.Node.Path ?? Describe();
+
+    /// <inheritdoc/>
+    bool IPciLineMember.ReportsAssertion => _canDisable;
+
+    /// <inheritdoc/>
+    bool IPciLineMember.IsAsserting => _access.IsAssertingInterrupt;
 
     /// <inheritdoc/>
     public override string Describe()
     {
-        return HasLine ? $"line {_line}" : "line (none)";
+        return _hasRoute ? $"line {_route.Line}" : "line (none)";
     }
 
     /// <inheritdoc/>
     protected override bool TryConnectCore(InterruptTrampoline trampoline)
     {
-        if (PlatformHAL.Architecture != PlatformArchitecture.X64
-            || !HasLine
-            || _line < FirstPciLine
-            || _line > LastIsaLine
-            || !InterruptManager.IsControllerInitialized
-            || InterruptManager.HasIrqHandler(_line))
+        if (_routing is null || !_hasRoute || !InterruptManager.IsControllerInitialized)
         {
             return false;
         }
 
-        _adapter ??= HandleIrq;
         using (_lock.AcquireIrqSafe())
         {
             if (_connected)
@@ -82,53 +84,71 @@ internal sealed class PciLineInterruptSource : InterruptSource
             _connected = true;
         }
 
-        // The redirection entry is opened first: it is edge-triggered, so a
-        // function whose interrupt is already pending has to assert the
-        // line after the entry is unmasked, and clearing INTx disable is
-        // what makes that edge. The other way round the first delivery
-        // would be lost until the function deasserted and asserted again.
-        InterruptManager.SetIrqHandler(_line, _adapter);
-        _access.SetInterruptDisable(false);
-        return true;
+        // The function stays off the line until it is on it. The bit read
+        // back says whether the function has it at all.
+        _access.SetInterruptDisable(true);
+        _canDisable = _access.IsInterruptDisabled;
+        if (_routing.TryConnect(_route, this))
+        {
+            _access.SetInterruptDisable(false);
+            return true;
+        }
+
+        ClearConnection();
+        return false;
     }
 
     /// <inheritdoc/>
     protected override void MaskCore()
     {
-        if (_connected)
+        if (!_connected || _routing is null)
         {
-            InterruptManager.MaskIrq(_line);
+            return;
+        }
+
+        if (_canDisable)
+        {
+            _access.SetInterruptDisable(true);
+        }
+        else
+        {
+            _routing.MaskLine(_route.Line);
         }
     }
 
     /// <inheritdoc/>
     protected override void UnmaskCore()
     {
-        if (_connected)
+        if (!_connected || _routing is null)
         {
-            InterruptManager.UnmaskIrq(_line);
+            return;
+        }
+
+        if (_canDisable)
+        {
+            _access.SetInterruptDisable(false);
+        }
+        else
+        {
+            _routing.UnmaskLine(_route.Line);
         }
     }
 
     /// <inheritdoc/>
     protected override void DisconnectCore()
     {
-        if (!_connected)
+        if (!_connected || _routing is null)
         {
             return;
         }
 
-        InterruptManager.ClearIrqHandler(_line);
         _access.SetInterruptDisable(true);
-        using (_lock.AcquireIrqSafe())
-        {
-            _trampoline = null;
-            _connected = false;
-        }
+        _routing.Disconnect(_route, this);
+        ClearConnection();
     }
 
-    /// <summary>The platform's handler: runs the kit's trampoline. Interrupt context.</summary>
-    private void HandleIrq(ref IRQContext context)
+    /// <inheritdoc/>
+    void IPciLineMember.Deliver()
     {
         InterruptTrampoline? trampoline;
         using (_lock.AcquireIrqSafe())
@@ -137,5 +157,20 @@ internal sealed class PciLineInterruptSource : InterruptSource
         }
 
         trampoline?.Invoke(synthetic: false);
+    }
+
+    /// <inheritdoc/>
+    void IPciLineMember.Silence()
+    {
+        _access.SetInterruptDisable(true);
+    }
+
+    private void ClearConnection()
+    {
+        using (_lock.AcquireIrqSafe())
+        {
+            _trampoline = null;
+            _connected = false;
+        }
     }
 }

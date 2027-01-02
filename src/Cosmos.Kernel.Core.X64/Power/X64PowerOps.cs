@@ -59,7 +59,9 @@ internal class X64PowerOps : IPowerOps
         InternalCpu.DisableInterrupts();
 
         // 1. ACPI S5 through uACPI (real-hardware path; also works on QEMU/KVM
-        //    with the firmware-provided DSDT). Loads the AML namespace on first call.
+        //    with the firmware-provided DSDT). Loads the AML namespace when the
+        //    boot did not (a kernel without PCI or interrupts).
+        AcpiPciRouting.UseDeviceMapper();
         AcpiPmNative.Shutdown();
 
         // 2. Emulator-specific ACPI shutdown ports for environments where

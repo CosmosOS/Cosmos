@@ -18,7 +18,7 @@ public sealed class InterruptHandle
     /// <summary>The source this handle is connected to.</summary>
     public InterruptSource Source { get; }
 
-    /// <summary>True while deliveries are stopped at the controller.</summary>
+    /// <summary>True while deliveries are stopped.</summary>
     public bool IsMasked => _masked;
 
     /// <summary>The dispatcher connected for this handle.</summary>
@@ -29,7 +29,7 @@ public sealed class InterruptHandle
         Source = source;
     }
 
-    /// <summary>Stops deliveries at the controller. Allocation-free; any context.</summary>
+    /// <summary>Stops this source's deliveries; the other sources of a shared line keep theirs. Allocation-free; any context.</summary>
     public void Mask()
     {
         _masked = true;

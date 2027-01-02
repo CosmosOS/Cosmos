@@ -42,10 +42,10 @@ The serial log shows the driver binding the controller:
 ```
 [Audio] primary: HdAudioDriver "hda"
 [Drivers] pci:0000:00:02.0 HdAudioDriver published device "hda" (consumed)
-[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 11
+[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 22
 ```
 
-The last field says whether the controller's interrupt line reached the driver. It reads `line 11` above, on an x64 machine with no NIC. It reads `no line` on ARM64, where the kit routes no PCI legacy line, and on x64 next to the default e1000e NIC, which holds the line the controller shares with it. Either way the output plays the same: the player tracks the stream engine's position rather than waiting for the interrupt.
+The last field says whether the controller's interrupt line reached the driver. It reads `line 22` above, on QEMU's x64 machine with no NIC. The number depends on the machine and on the slot the controller sits in, so yours may differ. It reads `no line` on ARM64, where the kit routes no PCI legacy line, and on a PC whose firmware does not describe the wiring. Either way the output plays the same: the player tracks the stream engine's position rather than waiting for the interrupt.
 
 These are the `using`s the snippets below rely on:
 

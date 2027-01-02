@@ -302,7 +302,7 @@ public sealed class E1000EDriver : Driver
         state.Sink = binding.PublishNetwork(state);
 
         // 10.
-        string line = hasLine ? $"line {pci.InterruptLine}" : "no line";
+        string line = hasLine ? binding.Node.Interrupts[LineInterruptIndex].Describe() : "no line";
         string polls = polling ? $"polling every {DrainPeriodMilliseconds} ms" : "no polling";
         binding.Log($"mac {macAddress}, link {(state.LinkUp ? "up" : "down")}, {line}, {polls}");
         return ProbeResult.Bound;

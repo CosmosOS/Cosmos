@@ -4,7 +4,8 @@
 // x86: parses MADT for Local APIC / IO APIC / ISOs
 // ARM64: parses MADT for GICD / GICR / GICC entries
 // Both: MCFG (PCI ECAM), ARM64 also IORT.
-// x86 power-off and reset go through uACPI's AML interpreter.
+// x86 brings uACPI's AML interpreter up, for the PCI interrupt routing
+// (acpi_pci_routing.c), power-off and reset.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -13,6 +14,12 @@
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
 #include <uacpi/sleep.h>
+
+#ifdef ARCH_X64
+// Cosmos.Kernel.Native.X64 (IO/PortIO.s)
+extern uint8_t _native_io_read_byte(uint16_t port);
+extern void _native_io_write_byte(uint16_t port, uint8_t value);
+#endif
 
 #define NULL_PTR ((void*)0)
 
@@ -623,37 +630,60 @@ int cosmos_acpi_ecam_lookup(uint16_t segment, uint8_t bus, uint64_t* out_base) {
 }
 
 // ============================================================================
-// Power management: ACPI S5 and the FADT reset register through uACPI (x86)
+// The AML interpreter (x86)
 // ============================================================================
 
 #ifdef ARCH_X64
 
-// The interpreter is brought up by the first power call rather than at boot:
-// nothing else in the kernel evaluates AML yet, and this keeps the firmware's
-// _INI methods off every boot. uacpi_initialize() also switches the chipset
-// to ACPI mode (SMI_CMD), which firmware that boots in legacy mode needs
-// before it honours a sleep request.
-static uacpi_status acpi_bring_up(uacpi_init_level target) {
-    uacpi_status ret;
+// Until an OS asks for ACPI mode, the firmware itself handles the power button
+// and the general-purpose events, in the SMIs their enable bits raise. uACPI
+// clears those bits when it comes up, as an OS that takes the events over has
+// to. This one does not handle them, so the bits are put back: without that, a
+// short press on the power button would no longer turn a PC off.
+#define MAX_EVENT_ENABLE_BYTES 256
 
-    if (uacpi_get_current_init_level() < UACPI_INIT_LEVEL_SUBSYSTEM_INITIALIZED) {
-        __cosmos_serial_write("[ACPI-PM] Initializing uACPI...\n");
-        ret = uacpi_initialize(0);
-        if (uacpi_unlikely_error(ret)) {
-            write_status("[ACPI-PM] uacpi_initialize failed: ", ret);
-            return ret;
+static uint8_t g_event_enables[MAX_EVENT_ENABLE_BYTES];
+
+// The upper half of an event block holds its enable registers.
+static uint32_t transfer_event_block(const struct acpi_gas* block, uint32_t length, uint32_t at, int restore) {
+    uint32_t count = length / 2;
+    if (block->address == 0 || block->address_space_id != UACPI_ADDRESS_SPACE_SYSTEM_IO ||
+        block->address + length > 0x10000 || at + count > MAX_EVENT_ENABLE_BYTES) {
+        return at;
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint16_t port = (uint16_t)(block->address + count + i);
+        if (restore) {
+            _native_io_write_byte(port, g_event_enables[at + i]);
+        } else {
+            g_event_enables[at + i] = _native_io_read_byte(port);
         }
     }
+    return at + count;
+}
 
-    if (target < UACPI_INIT_LEVEL_NAMESPACE_LOADED) {
-        return UACPI_STATUS_OK;
+static void transfer_event_enables(int restore) {
+    struct acpi_fadt* fadt;
+    if (uacpi_table_fadt(&fadt) != UACPI_STATUS_OK || (fadt->flags & ACPI_HW_REDUCED_ACPI) != 0) {
+        return;
     }
 
+    uint32_t at = 0;
+    at = transfer_event_block(&fadt->x_pm1a_evt_blk, fadt->pm1_evt_len, at, restore);
+    at = transfer_event_block(&fadt->x_pm1b_evt_blk, fadt->pm1_evt_len, at, restore);
+    at = transfer_event_block(&fadt->x_gpe0_blk, fadt->gpe0_blk_len, at, restore);
+    transfer_event_block(&fadt->x_gpe1_blk, fadt->gpe1_blk_len, at, restore);
+}
+
+static uacpi_status acpi_load_namespace(void) {
+    uacpi_status ret;
+
     if (uacpi_get_current_init_level() < UACPI_INIT_LEVEL_NAMESPACE_LOADED) {
-        __cosmos_serial_write("[ACPI-PM] Loading the AML namespace...\n");
+        __cosmos_serial_write("[ACPI] Loading the AML namespace...\n");
         ret = uacpi_namespace_load();
         if (uacpi_unlikely_error(ret)) {
-            write_status("[ACPI-PM] uacpi_namespace_load failed: ", ret);
+            write_status("[ACPI] uacpi_namespace_load failed: ", ret);
             return ret;
         }
     }
@@ -661,7 +691,7 @@ static uacpi_status acpi_bring_up(uacpi_init_level target) {
     if (uacpi_get_current_init_level() < UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED) {
         ret = uacpi_namespace_initialize();
         if (uacpi_unlikely_error(ret)) {
-            write_status("[ACPI-PM] uacpi_namespace_initialize failed: ", ret);
+            write_status("[ACPI] uacpi_namespace_initialize failed: ", ret);
             return ret;
         }
     }
@@ -669,14 +699,58 @@ static uacpi_status acpi_bring_up(uacpi_init_level target) {
     return UACPI_STATUS_OK;
 }
 
+// Brings the interpreter up as far as 'target', from wherever it is. The
+// chipset stays in the mode it is in: only the power paths below ask for ACPI
+// mode. The first caller is the boot, for the PCI interrupt routing; a kernel
+// without PCI or interrupts gets here at its first power call instead.
+uacpi_status cosmos_acpi_bring_up(uacpi_init_level target) {
+    uacpi_init_level level = uacpi_get_current_init_level();
+    if (level >= target) {
+        return UACPI_STATUS_OK;
+    }
+
+    transfer_event_enables(0);
+
+    uacpi_status ret = UACPI_STATUS_OK;
+    if (level < UACPI_INIT_LEVEL_SUBSYSTEM_INITIALIZED) {
+        __cosmos_serial_write("[ACPI] Initializing uACPI...\n");
+        ret = uacpi_initialize(UACPI_FLAG_NO_ACPI_MODE);
+        if (uacpi_unlikely_error(ret)) {
+            write_status("[ACPI] uacpi_initialize failed: ", ret);
+        }
+    }
+
+    if (ret == UACPI_STATUS_OK && target >= UACPI_INIT_LEVEL_NAMESPACE_LOADED) {
+        ret = acpi_load_namespace();
+    }
+
+    transfer_event_enables(1);
+    return ret;
+}
+
 // Brings the interpreter up without using it: 0 once the namespace is loaded
 // and initialized, 1 if that failed, 2 where there is no interpreter (ARM64).
 int cosmos_acpi_load_namespace(void) {
-    return uacpi_unlikely_error(acpi_bring_up(UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED)) ? 1 : 0;
+    return uacpi_unlikely_error(cosmos_acpi_bring_up(UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED)) ? 1 : 0;
+}
+
+// ============================================================================
+// Power management: ACPI S5 and the FADT reset register through uACPI (x86)
+// ============================================================================
+
+// Firmware that boots in legacy mode needs the switch to ACPI mode (SMI_CMD)
+// before it honours a sleep request. A failure is logged by uACPI and the
+// request made all the same.
+static uacpi_status acpi_bring_up_for_power(uacpi_init_level target) {
+    uacpi_status ret = cosmos_acpi_bring_up(target);
+    if (!uacpi_unlikely_error(ret)) {
+        uacpi_enter_acpi_mode();
+    }
+    return ret;
 }
 
 int cosmos_acpi_shutdown(void) {
-    uacpi_status ret = acpi_bring_up(UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED);
+    uacpi_status ret = acpi_bring_up_for_power(UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED);
     if (uacpi_unlikely_error(ret)) {
         return 1;
     }
@@ -696,7 +770,7 @@ int cosmos_acpi_shutdown(void) {
 
 int cosmos_acpi_reset(void) {
     // The reset register is in the FADT: no namespace needed.
-    uacpi_status ret = acpi_bring_up(UACPI_INIT_LEVEL_SUBSYSTEM_INITIALIZED);
+    uacpi_status ret = acpi_bring_up_for_power(UACPI_INIT_LEVEL_SUBSYSTEM_INITIALIZED);
     if (uacpi_unlikely_error(ret)) {
         return 1;
     }

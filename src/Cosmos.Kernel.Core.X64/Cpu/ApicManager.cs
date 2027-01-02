@@ -24,10 +24,16 @@ public static class ApicManager
     /// </summary>
     internal static bool CanRouteIrqs => s_initialized && IoApic.IsInitialized;
 
+    /// <summary>The last ISA IRQ.</summary>
+    private const byte LastIsaIrq = 15;
+
+    /// <summary>One past the highest global system interrupt an I/O APIC serves; 0 without one.</summary>
+    internal static uint GsiLimit => IoApic.GsiLimit;
+
     /// <summary>
-    /// Initializes the Local APIC from IA32_APIC_BASE and the I/O APIC from
+    /// Initializes the Local APIC from IA32_APIC_BASE and the I/O APICs from
     /// the MADT. The Local APIC is architectural, so a machine without ACPI
-    /// still gets its timer, its EOIs and MSI delivery; only the I/O APIC
+    /// still gets its timer, its EOIs and MSI delivery; only the I/O APICs
     /// and the ISA overrides need the table, and without it no hardware line
     /// is routed.
     /// </summary>
@@ -59,9 +65,11 @@ public static class ApicManager
         }
         else if (madtPtr->IoApics.Length > 0)
         {
-            Serial.Write("[ApicManager] Initializing I/O APIC...\n");
-            // For now, just use the first I/O APIC
-            IoApic.Initialize(madtPtr->IoApics[0]);
+            foreach (IoApicInfo info in madtPtr->IoApics)
+            {
+                Serial.Write("[ApicManager] Initializing I/O APIC...\n");
+                IoApic.Initialize(info);
+            }
         }
         else
         {
@@ -97,6 +105,75 @@ public static class ApicManager
     }
 
     /// <summary>
+    /// Routes a global system interrupt to a vector, unmasked, with the
+    /// trigger and polarity the firmware gives it. Refused while an ISA IRQ
+    /// that arrives on it has a handler. Thread context.
+    /// </summary>
+    /// <param name="gsi">The global system interrupt.</param>
+    /// <param name="vector">Target interrupt vector.</param>
+    /// <param name="levelTriggered">True for a level-triggered input.</param>
+    /// <param name="activeLow">True when the input is asserted low.</param>
+    /// <returns>False when the GSI is held, or no I/O APIC serves it.</returns>
+    internal static bool TryRouteGsi(uint gsi, byte vector, bool levelTriggered, bool activeLow)
+    {
+        if (!CanRouteIrqs)
+        {
+            return false;
+        }
+
+        for (byte irq = 0; irq <= LastIsaIrq; irq++)
+        {
+            if (InterruptManager.HasIrqHandler(irq) && ResolveGsi(irq) == gsi)
+            {
+                return false;
+            }
+        }
+
+        byte targetApicId = LocalApic.GetId();
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            return IoApic.TryRouteGsi(gsi, vector, targetApicId, levelTriggered, activeLow);
+        }
+    }
+
+    /// <summary>Masks a GSI <see cref="TryRouteGsi"/> routed and lets another handler take it. Thread context.</summary>
+    /// <param name="gsi">The global system interrupt.</param>
+    internal static void ReleaseGsi(uint gsi)
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            IoApic.ReleaseGsi(gsi);
+        }
+    }
+
+    /// <summary>Masks a GSI at its I/O APIC. Same rules as <see cref="MaskIrq"/>. Allocation-free; any context.</summary>
+    /// <param name="gsi">The global system interrupt.</param>
+    internal static void MaskGsi(uint gsi)
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            IoApic.MaskIrq(gsi);
+        }
+    }
+
+    /// <summary>Unmasks a GSI at its I/O APIC. Same rules as <see cref="MaskIrq"/>. Allocation-free; any context.</summary>
+    /// <param name="gsi">The global system interrupt.</param>
+    internal static void UnmaskGsi(uint gsi)
+    {
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            IoApic.UnmaskIrq(gsi);
+        }
+    }
+
+    /// <summary>True while <see cref="TryRouteGsi"/> holds the GSI an ISA IRQ arrives on. Any context.</summary>
+    /// <param name="irq">ISA IRQ number (0-15).</param>
+    internal static bool IsIrqHeldByGsi(byte irq)
+    {
+        return IoApic.IsGsiClaimed(ResolveGsi(irq));
+    }
+
+    /// <summary>
     /// Sends End of Interrupt signal.
     /// Must be called at the end of every interrupt handler.
     /// </summary>
@@ -115,11 +192,7 @@ public static class ApicManager
     /// <param name="irq">ISA IRQ number (0-15).</param>
     public static void MaskIrq(byte irq)
     {
-        uint gsi = ResolveGsi(irq);
-        using (InternalCpu.DisableInterruptsScope())
-        {
-            IoApic.MaskIrq(gsi);
-        }
+        MaskGsi(ResolveGsi(irq));
     }
 
     /// <summary>
@@ -130,11 +203,7 @@ public static class ApicManager
     /// <param name="irq">ISA IRQ number (0-15).</param>
     public static void UnmaskIrq(byte irq)
     {
-        uint gsi = ResolveGsi(irq);
-        using (InternalCpu.DisableInterruptsScope())
-        {
-            IoApic.UnmaskIrq(gsi);
-        }
+        UnmaskGsi(ResolveGsi(irq));
     }
 
     /// <summary>The GSI an ISA IRQ arrives on: its MADT override's, or the IRQ number itself.</summary>

@@ -154,11 +154,11 @@ internal class X64PlatformInitializer : IPlatformInitializer
     /// used on x64 because sub-4 GiB MMIO carries Limine's cacheable
     /// attributes there, and the ports need no mapping at all. The 8042
     /// node is published first, so its driver binds first and holds lines 1
-    /// and 12 before any PCI function is offered (the PCI line source then
-    /// refuses line 12 as held). Always: every PC has the controller; its
-    /// lines are only described here and connected by the driver that binds
-    /// it. Thread context, interrupts disabled, from the HAL library
-    /// initializer; the PCI host node only when PCI is compiled in.
+    /// and 12 before any PCI function is offered. Always: every PC has the
+    /// controller; its lines are only described here and connected by the
+    /// driver that binds it. Thread context, interrupts disabled, from the HAL
+    /// library initializer; the PCI host node only when PCI is compiled in,
+    /// and with it the firmware's AML runs, for the wiring of the PCI lines.
     /// </summary>
     public void PublishPlatformNodes()
     {
@@ -172,8 +172,25 @@ internal class X64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[X64HAL] Publishing the legacy PCI host node...\n");
         PlatformIdentity identity = new("pci@cf8", ["pci-host-legacy"]);
         DeviceResource[] resources = [DeviceResource.PortRange(LegacyConfigAddressPort, LegacyConfigPortCount)];
-        PciHostAccess host = PciHostAccess.ForPorts(LegacyPciSegment, LegacyFirstBus, LegacyLastBus);
+        PciHostAccess host = PciHostAccess.ForPorts(LegacyPciSegment, LegacyFirstBus, LegacyLastBus, CreatePciLineRouting());
         PlatformBus.Publish(identity, resources, [], host);
+    }
+
+    /// <summary>
+    /// The routing of the PCI functions' legacy lines, or null when no line
+    /// can be routed: no I/O APIC, interrupts compiled out, or a firmware that
+    /// does not describe the wiring. Drivers poll then. Thread context,
+    /// interrupts disabled.
+    /// </summary>
+    private static IoApicPciLineRouting? CreatePciLineRouting()
+    {
+        if (!ApicManager.CanRouteIrqs)
+        {
+            return null;
+        }
+
+        Serial.WriteString("[X64HAL] Reading the PCI interrupt routing...\n");
+        return AcpiPciRouting.Load() ? new IoApicPciLineRouting(LegacyPciSegment) : null;
     }
 
     /// <summary>

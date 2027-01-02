@@ -4,9 +4,10 @@
 // HHDM, the heap, the clock, locks and port/PCI access.
 //
 // The table API runs from kmain (early table access, see acpi_wrapper.c) and
-// only needs the RSDP, map/unmap and the log. The AML interpreter is brought
-// up later, from the x64 power-off and reset paths, which run on one CPU with
-// interrupts masked. That is what the choices below lean on:
+// only needs the RSDP, map/unmap and the log. The AML interpreter runs on x64
+// alone, at boot for the PCI interrupt routing (acpi_pci_routing.c), then from
+// the power-off and reset paths, each time on one CPU with interrupts masked.
+// That is what the choices below lean on:
 // - the SCI is not routed, so no GPE or fixed event (power button) is ever
 //   delivered;
 // - deferred work runs synchronously in the caller;
@@ -18,6 +19,7 @@
 
 #include <uacpi/kernel_api.h>
 #include <uacpi/status.h>
+#include <uacpi/uacpi.h>
 
 // Implemented in C# (Cosmos.Kernel.Core/Bridge/Export)
 extern void* __cosmos_heap_alloc(size_t size);
@@ -49,6 +51,20 @@ void cosmos_uacpi_set_boot_info(void* rsdp_address, uint64_t hhdm_offset)
     g_hhdm_offset = hhdm_offset;
 }
 
+#ifdef ARCH_X64
+// Maps the 2 MiB block holding a physical address into the HHDM when nothing
+// maps it yet, and returns 0 when it cannot. Handed over by AcpiPciRouting.cs
+// before any AML runs.
+typedef int (*cosmos_block_mapper)(uint64_t physical_address);
+
+static cosmos_block_mapper g_map_block = UACPI_NULL;
+
+void cosmos_uacpi_set_block_mapper(cosmos_block_mapper mapper)
+{
+    g_map_block = mapper;
+}
+#endif
+
 // ============================================================================
 // Tables and memory
 // ============================================================================
@@ -72,12 +88,32 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out_rsdp_address)
     return UACPI_STATUS_OK;
 }
 
+#define LIMINE_MAP_END 0x100000000ull
+#define DEVICE_BLOCK_SIZE 0x200000ull
+
 // Limine's blanket map (base revision 0) covers the low 4 GiB and every
-// memory-map region through the HHDM, which holds the ACPI tables and the
-// memory the firmware's AML regions point at.
+// memory-map region through the HHDM, which holds the ACPI tables and most of
+// the memory the firmware's AML regions point at. A region may also be the
+// registers of a device the firmware placed above 4 GiB, which nothing maps:
+// those blocks are mapped here. The tables are read before the heap the page
+// tables come from exists, and need none of it.
 void* uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len)
 {
+#ifdef ARCH_X64
+    if (g_map_block != UACPI_NULL && addr + len > LIMINE_MAP_END)
+    {
+        uint64_t block = addr & ~(DEVICE_BLOCK_SIZE - 1);
+        for (; block < addr + len; block += DEVICE_BLOCK_SIZE)
+        {
+            if (!g_map_block(block))
+            {
+                return UACPI_MAP_FAILED;
+            }
+        }
+    }
+#else
     (void)len;
+#endif
     return (void*)(uintptr_t)(addr + g_hhdm_offset);
 }
 
@@ -251,7 +287,7 @@ void uacpi_kernel_signal_semaphore(uacpi_handle handle)
 }
 
 // Never UACPI_THREAD_ID_NONE ((void*)-1). One id is enough while every call
-// comes from the masked power paths: nothing can preempt them.
+// comes from a path that runs with interrupts masked: nothing can preempt it.
 uacpi_thread_id uacpi_kernel_get_thread_id(void)
 {
     return (uacpi_thread_id)1;

@@ -1,5 +1,5 @@
 ---
-source_hash: 754bab93ba912e8c9ecc09fcb47be830080815ea
+source_hash: 2d6ecc80638e8b1aa4327ee3d04b0dc594583385
 ---
 <a id="writing-a-driver"></a>
 
@@ -776,7 +776,7 @@ private readonly DeviceMatch[] _matches = [PlatformMatch.Compatible("virtio,mmio
 
 ### PCI 主机驱动程序
 
-`PciHostDriver` 绑定 PCI 主机节点，沿着桥扫描其后的每条总线，并为发现的每个功能发布一个 `pci:` 节点。PCI Express 热插拔插槽后面的功能则改由 `PcieRootPortDriver` 发布：已插在通电插槽中的设备在启动时发布，之后插入的设备在插入时发布。没有任何驱动程序匹配的功能，会保持[固件](driver-concepts/firmware-handoff.md)设置时的状态。
+`PciHostDriver` 绑定 PCI 主机节点，沿着桥扫描其后的每条总线，并为发现的每个功能发布一个 `pci:` 节点。PCI Express 热插拔插槽后面的功能则改由 `PcieRootPortDriver` 发布：已插在通电插槽中的设备在启动时发布，之后插入的设备在插入时发布。没有任何驱动程序匹配的功能，会保持[固件](driver-concepts/firmware-handoff.md)设置时的状态，只有它的传统中断线除外：由于没有人会确认它的中断，工具包会将其关闭。
 
 ---
 
@@ -818,7 +818,7 @@ private readonly DeviceMatch[] _matches =
 - `EnableMemorySpace`、`EnableIoSpace` 和 `EnableBusMastering` 开启驱动程序要使用的功能：开启解码使寄存器能够响应，[总线主控](driver-concepts/dma.md)让设备能够访问 DMA 内存。
 - `Bars` 描述六个基址寄存器（见下一节）。
 
-在第一次探测之前，工具包会关闭该功能的总线主控和中断，因此探测过程需要自己开启所需的功能。每次探测没有完成绑定后，工具包会在释放该探测的内存之前再次关闭它们，使设备停止向这块内存写入；在设备仍然存在而绑定被拆除后，也会再关闭一次。如果所有驱动程序都拒绝，工具包会恢复固件原先的设置。
+在第一次探测之前，工具包会关闭该功能的总线主控和中断，因此探测过程需要自己开启所需的功能。每次探测没有完成绑定后，工具包会在释放该探测的内存之前再次关闭它们，使设备停止向这块内存写入；在设备仍然存在而绑定被拆除后，也会再关闭一次。如果所有驱动程序都拒绝，工具包会恢复固件原先的设置，只有传统中断线保持关闭。
 
 <a id="bar-resources"></a>
 
@@ -844,7 +844,9 @@ pci.EnableBusMastering(true);
 
 ### 传统中断线
 
-`Node.Interrupts[0]` 是该功能的[传统中断线](driver-concepts/interrupt-delivery.md)。工具包只在 x64 上为第 3 到第 15 号中断线做路由，并且把每条线只分配给一个功能，而不共享，因此在 ARM64 上、对于其他任何中断线，以及对于已被另一个驱动程序占用的中断线，`TryRequestInterrupt` 都会返回 `false`。即使连接成功，工具包也会把该线编程为边沿触发，QEMU 能够投递这种中断，但真实芯片组的 PCI 中断线是电平触发且共享的，未必能投递。请为它配上一个周期性清空任务，这样即使该线从不触发，设备也能继续工作：
+`Node.Interrupts[0]` 是该功能的[传统中断线](driver-concepts/interrupt-delivery.md)。工具包只在 x64 上为它做路由，连接到固件的 ACPI 表所指定的中断控制器输入。主板常常把多个功能接到同一个输入上。这时工具包会让它们的驱动程序共享这条线；由于无法得知中断由哪个设备发出，你的处理程序也会为其他设备的中断运行。
+
+在以下情况下，`TryRequestInterrupt` 会返回 `false`：在 ARM64 上；在固件没有描述该功能接线的 PC 上；以及这条线已被占用且无法共享时，例如其中某个功能过于老旧（早于 PCI 2.3），无法关闭自己的中断。请为这条线配上一个周期性清空任务，这样即使没有它，设备也能继续工作：
 
 ```csharp
 // In Probe:
@@ -859,7 +861,9 @@ if (!hasLine && !polling)
 }
 ```
 
-处理程序确认设备的中断，并调度同一个清空任务，因此该任务必须在任何时候运行都是安全的。
+处理程序首先读取自己设备的中断原因寄存器，如果没有待处理的原因就直接返回，因为中断可能来自另一个设备。否则，它确认设备的中断，并调度同一个清空任务，因此该任务必须在任何时候运行都是安全的。
+
+在线上所有设备的中断都得到确认之前，这条线会一直保持有效，因此不确认自己设备的处理程序会立即再次运行，无休无止，其他任何代码都得不到 CPU。工具包会留意这种情况：它会关闭该功能的中断，让设备只依靠周期性清空任务工作，并写入日志，例如 `pci line 22: pci:0000:00:03.0 still asserts it after its handler ran, interrupt disabled`。如果已连接的功能中没有一个在保持这条线有效，工具包会屏蔽整条线，线上的每个驱动程序就只能依靠自己的清空任务。
 
 <a id="message-interrupts"></a>
 

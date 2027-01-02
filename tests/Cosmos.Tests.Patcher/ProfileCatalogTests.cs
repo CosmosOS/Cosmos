@@ -184,9 +184,9 @@ public class ProfileCatalogTests
     }
 
     // The Drivers suite's four EHCI/OHCI cells are the only runs where those
-    // host controllers exist at all. Each drops the default NIC, which on
-    // q35 takes the INTx line the controller shares with it and would leave
-    // the handler path untested; the companion cell asks for a full-speed
+    // host controllers exist at all, next to the x64 cell below. Each drops
+    // the default NIC, so the controller has its INTx line to itself; the
+    // companion cell asks for a full-speed
     // keyboard so the EHCI has something to hand to the OHCI; the hub cell
     // is the one place a device sits behind a hub.
     [Theory]
@@ -210,6 +210,21 @@ public class ProfileCatalogTests
             Assert.Equal("none", cell.NetworkCard);
             Assert.Empty(cell.Disks);
         }
+    }
+
+    // The one cell where two drivers share an INTx line: q35 wires the EHCI
+    // and its default NIC to the same I/O APIC input, so the cell must keep
+    // that NIC. ARM64 routes no legacy line, so it has no such cell.
+    [Fact]
+    public void DriversSuiteSharesALineBetweenTheEhciAndTheDefaultNicOnX64()
+    {
+        string suiteDir = Path.Combine(FindRepoRoot(), "tests", "Kernels", "Cosmos.Kernel.Tests.Drivers");
+
+        TestProfile cell = Assert.Single(TestProfileLoader.LoadFor(suiteDir, "x64"), c => c.Name == "usb-kbd-ehci-nic");
+        Assert.Equal(UsbHostControllerModel.Ehci, cell.UsbController);
+        Assert.Equal("usb-kbd", cell.KeyboardDevice);
+        Assert.Null(cell.NetworkCard);
+        Assert.DoesNotContain(TestProfileLoader.LoadFor(suiteDir, "arm64"), c => c.Name == "usb-kbd-ehci-nic");
     }
 
     // The xHCI cells keep the default controller, the default device

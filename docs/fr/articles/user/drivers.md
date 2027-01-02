@@ -1,5 +1,5 @@
 ---
-source_hash: 754bab93ba912e8c9ecc09fcb47be830080815ea
+source_hash: 2d6ecc80638e8b1aa4327ee3d04b0dc594583385
 ---
 <a id="writing-a-driver"></a>
 
@@ -776,7 +776,7 @@ private readonly DeviceMatch[] _matches = [PlatformMatch.Compatible("virtio,mmio
 
 ### Le pilote de l'hôte PCI
 
-`PciHostDriver` se lie au nœud de l'hôte PCI, parcourt chaque bus derrière lui en suivant les ponts, et publie un nœud `pci:` par fonction trouvée. Les fonctions situées derrière un emplacement PCI Express à branchement à chaud sont publiées par `PcieRootPortDriver` à la place, au démarrage pour un périphérique déjà présent dans un emplacement alimenté, et plus tard quand un périphérique y est branché. Une fonction à laquelle aucun pilote ne correspond est laissée telle que le [firmware](driver-concepts/firmware-handoff.md) l'a configurée.
+`PciHostDriver` se lie au nœud de l'hôte PCI, parcourt chaque bus derrière lui en suivant les ponts, et publie un nœud `pci:` par fonction trouvée. Les fonctions situées derrière un emplacement PCI Express à branchement à chaud sont publiées par `PcieRootPortDriver` à la place, au démarrage pour un périphérique déjà présent dans un emplacement alimenté, et plus tard quand un périphérique y est branché. Une fonction à laquelle aucun pilote ne correspond est laissée telle que le [firmware](driver-concepts/firmware-handoff.md) l'a configurée, sauf sa ligne d'interruption héritée, que le kit coupe parce que personne ne l'acquitterait.
 
 ---
 
@@ -818,7 +818,7 @@ Une correspondance doit définir au moins un champ. Préférez les identifiants 
 - `EnableMemorySpace`, `EnableIoSpace` et `EnableBusMastering` activent ce que le pilote utilise : le décodage fait répondre les registres, le [bus mastering](driver-concepts/dma.md) permet au périphérique d'atteindre la mémoire DMA.
 - `Bars` décrit les six registres d'adresse de base (section suivante).
 
-Avant le premier sondage, le kit désactive le bus mastering et les interruptions sur la fonction : un sondage active donc lui-même ce dont il a besoin. Le kit recommence après chaque sondage qui n'a pas abouti à une liaison, avant que la mémoire de ce sondage ne soit libérée, afin que le périphérique cesse d'y écrire, et encore une fois après le démontage d'une liaison alors que le périphérique est toujours présent. Si tous les pilotes déclinent, le kit restaure ce que le firmware avait configuré.
+Avant le premier sondage, le kit désactive le bus mastering et les interruptions sur la fonction : un sondage active donc lui-même ce dont il a besoin. Le kit recommence après chaque sondage qui n'a pas abouti à une liaison, avant que la mémoire de ce sondage ne soit libérée, afin que le périphérique cesse d'y écrire, et encore une fois après le démontage d'une liaison alors que le périphérique est toujours présent. Si tous les pilotes déclinent, le kit restaure ce que le firmware avait configuré, sauf la ligne d'interruption héritée, qui reste coupée.
 
 <a id="bar-resources"></a>
 
@@ -844,7 +844,9 @@ pci.EnableBusMastering(true);
 
 ### La ligne héritée
 
-`Node.Interrupts[0]` est la [ligne d'interruption héritée](driver-concepts/interrupt-delivery.md) de la fonction. Le kit ne la route que sur x64, pour les lignes 3 à 15, et attribue chaque ligne à une seule fonction plutôt que de la partager : `TryRequestInterrupt` renvoie donc `false` sur ARM64, pour toute autre ligne, et pour une ligne que détient un autre pilote. Même quand la connexion réussit, le kit programme la ligne en déclenchement sur front, ce que QEMU délivre mais qu'un vrai chipset, dont les lignes PCI sont déclenchées sur niveau et partagées, peut ne pas délivrer. Associez-la à un vidage périodique qui maintient le périphérique en marche si la ligne ne se déclenche jamais :
+`Node.Interrupts[0]` est la [ligne d'interruption héritée](driver-concepts/interrupt-delivery.md) de la fonction. Le kit ne la route que sur x64, vers l'entrée du contrôleur d'interruptions que désignent les tables ACPI du firmware. Une carte mère relie souvent plusieurs fonctions à la même entrée. Le kit partage alors la ligne entre leurs pilotes et, comme rien n'indique quel périphérique l'a levée, votre gestionnaire d'interruption s'exécute aussi pour les autres.
+
+`TryRequestInterrupt` renvoie `false` sur ARM64, sur un PC dont le firmware ne décrit pas le câblage de la fonction, et quand la ligne est prise et ne peut pas être partagée, par exemple parce qu'une des fonctions est trop ancienne (avant PCI 2.3) pour couper sa propre interruption. Associez la ligne à un vidage périodique qui maintient le périphérique en marche sans elle :
 
 ```csharp
 // In Probe:
@@ -859,7 +861,9 @@ if (!hasLine && !polling)
 }
 ```
 
-Le gestionnaire d'interruption acquitte le périphérique et planifie le même vidage, qui doit donc pouvoir s'exécuter sans risque à tout moment.
+Le gestionnaire d'interruption lit d'abord le registre de cause de son périphérique et se termine si rien n'est en attente, car l'interruption peut venir d'un autre périphérique. Sinon, il acquitte le périphérique et planifie le même vidage, qui doit donc pouvoir s'exécuter sans risque à tout moment.
+
+Une ligne reste levée tant que tous ses périphériques n'ont pas été acquittés : un gestionnaire d'interruption qui n'acquitte pas le sien est donc relancé aussitôt, sans fin, et rien d'autre n'obtient le CPU. Le kit surveille ce cas : il coupe l'interruption de la fonction, ce qui laisse le périphérique au vidage périodique, et l'indique dans le journal, par exemple `pci line 22: pci:0000:00:03.0 still asserts it after its handler ran, interrupt disabled`. Quand aucune des fonctions connectées ne maintient la ligne levée, le kit masque toute la ligne, et chaque pilote qui s'y trouve ne compte plus que sur son vidage.
 
 <a id="message-interrupts"></a>
 

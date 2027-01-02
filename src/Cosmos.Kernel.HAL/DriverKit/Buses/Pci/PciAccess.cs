@@ -2,6 +2,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Cosmos.Kernel.HAL.DriverKit.Engine;
+using Cosmos.Kernel.HAL.DriverKit.Interrupts;
 
 namespace Cosmos.Kernel.HAL.DriverKit.Buses.Pci;
 
@@ -12,7 +13,7 @@ namespace Cosmos.Kernel.HAL.DriverKit.Buses.Pci;
 /// hooks: the function is quiesced before the first driver sees it (bus
 /// mastering off, legacy line disabled, a firmware-enabled MSI-X masked
 /// and disabled), quiesced again after each probe that did not bind, before
-/// the probe's memory is freed, restored as firmware left it when nobody
+/// the probe's memory is freed, restored as it was described when nobody
 /// binds, and quiesced once more after a binding is torn down. A bound
 /// driver owns the state from its probe on and enables what it needs. For
 /// a bridge it also carries the secondary and subordinate bus and, for a
@@ -38,6 +39,10 @@ public sealed class PciAccess : INodeHooks
     private const int MaxCapabilityEntries = 48;
     /// <summary>Highest header layout with a capabilities pointer at <see cref="CapabilityPointerOffset"/>.</summary>
     private const byte LastHeaderTypeWithCapabilityPointer = 1;
+    /// <summary>Status bit 3: an interrupt is pending in the function, whatever Command's INTx disable bit says.</summary>
+    private const ushort StatusInterrupt = 0x0008;
+    /// <summary>Shift of Status in the dword it shares with Command.</summary>
+    private const int StatusShift = 16;
     /// <summary>Status bit 4: a capabilities list is present.</summary>
     private const ushort StatusCapabilitiesList = 0x0010;
 
@@ -91,6 +96,7 @@ public sealed class PciAccess : INodeHooks
     private readonly byte _headerType;
     private readonly PciBar[] _bars;
     private readonly byte _msiXCapability;
+    private readonly PciLineRouting? _lineRouting;
     private PciBridgeWindows? _childWindows;
     private ushort _savedCommand;
     private ushort _savedMessageControl;
@@ -99,7 +105,11 @@ public sealed class PciAccess : INodeHooks
     /// <summary>The six base address registers as the kit sized them (and, behind a hot-plug slot, placed them); the resource at the same index is the mappable form.</summary>
     public ReadOnlySpan<PciBar> Bars => _bars;
 
-    /// <summary>The interrupt line register at 0x3C as firmware wrote it, read at describe time.</summary>
+    /// <summary>
+    /// The interrupt line register at 0x3C as firmware wrote it, read at
+    /// describe time: an input of the 8259, not the one the function's line
+    /// arrives on, which <see cref="InterruptSource.Describe"/> names.
+    /// </summary>
     public byte InterruptLine { get; }
 
     /// <summary>The interrupt pin register at 0x3D, read at describe time: 0 for none, 1 to 4 for INTA to INTD.</summary>
@@ -139,6 +149,19 @@ public sealed class PciAccess : INodeHooks
     /// <summary>The mechanism the function is reached through.</summary>
     internal PciConfigSpace ConfigSpace { get; }
 
+    /// <summary>True while Command keeps the function off its legacy line; never on a function older than PCI 2.3, which lacks the bit. Any context; allocation-free.</summary>
+    internal bool IsInterruptDisabled => (ReadConfig16(CommandOffset) & CommandInterruptDisable) != 0;
+
+    /// <summary>True while the function asserts its legacy line: an interrupt pending and the line not disabled. Any context; allocation-free.</summary>
+    internal bool IsAssertingInterrupt
+    {
+        get
+        {
+            uint registers = ReadConfig32(CommandOffset);
+            return ((registers >> StatusShift) & StatusInterrupt) != 0 && (registers & CommandInterruptDisable) == 0;
+        }
+    }
+
     /// <summary>The bus number.</summary>
     internal byte Bus { get; }
 
@@ -148,8 +171,9 @@ public sealed class PciAccess : INodeHooks
     /// <summary>The function number.</summary>
     internal byte Function { get; }
 
-    internal PciAccess(PciConfigSpace configSpace, ushort segment, byte lastBus, byte bus, byte device, byte function, byte headerType, PciBar[] bars, byte interruptLine, byte interruptPin)
+    internal PciAccess(PciConfigSpace configSpace, ushort segment, byte lastBus, byte bus, byte device, byte function, byte headerType, PciBar[] bars, byte interruptLine, byte interruptPin, PciLineRouting? lineRouting)
     {
+        _lineRouting = lineRouting;
         ConfigSpace = configSpace;
         _segment = segment;
         _lastBus = lastBus;
@@ -313,7 +337,7 @@ public sealed class PciAccess : INodeHooks
             windows = _childWindows;
         }
 
-        return PciFunctionDescriber.TryDescribe(ConfigSpace, _segment, _lastBus, bus, device, function, windows, out description);
+        return PciFunctionDescriber.TryDescribe(ConfigSpace, _segment, _lastBus, bus, device, function, windows, _lineRouting, out description);
     }
 
     /// <summary>Turns bus mastering on or off: a read-modify-write of Command under the mechanism's lock. Any context; allocation-free.</summary>
@@ -380,8 +404,8 @@ public sealed class PciAccess : INodeHooks
 
     /// <summary>
     /// Writes the snapshot <see cref="Quiesce"/> took back: Command, then
-    /// Message Control. Nothing without a snapshot. Worker only, from the
-    /// bus hooks.
+    /// Message Control. The legacy line stays disabled, as the description
+    /// left it. Nothing without a snapshot. Worker only, from the bus hooks.
     /// </summary>
     internal void Restore()
     {

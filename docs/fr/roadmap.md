@@ -1,5 +1,5 @@
 ---
-source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
+source_hash: f8b1fd65bdd5c82d9ac315c0ca2bd897e7e564aa
 ---
 <a id="gen2gen3-feature-comparison"></a>
 
@@ -8,7 +8,7 @@ source_hash: 9cd793ca2853d37aba7af9164ad65f65aa372594
 | Fonctionnalité | Gen2 | Gen3 | Remarques |
 |---------|------|-------------|-------|
 | Accès bas niveau à l'assembleur | ✅ | ✅ | Auparavant X#, désormais assembleur NASM x64 + GAS ARM64. |
-| ACPI | ✅ | ✅ | [uACPI](https://github.com/uACPI/uACPI) via l'interopérabilité C : les tables sur les deux architectures, son interpréteur AML pour l'arrêt et le redémarrage sur x64.  |
+| ACPI | ✅ | ✅ | [uACPI](https://github.com/uACPI/uACPI) via l'interopérabilité C : les tables sur les deux architectures, son interpréteur AML pour le routage des interruptions PCI, l'arrêt et le redémarrage sur x64.  |
 | Gestion des interruptions | ✅  | ✅  | x64 : APIC (local + I/O). ARM64 : GIC. |
 | Gestion de la mémoire | ✅ | ✅ ||
 | Prise en charge des pilotes | ✅ | ✅ | PCI et MMIO au-dessus du kit de pilotes ; le bus de plateforme peuplé à partir d'ACPI, du device tree (ARM64) ou de la table de la machine ; branchement à chaud PCI Express sur les ports racines |

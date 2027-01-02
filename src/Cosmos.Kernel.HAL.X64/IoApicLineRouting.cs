@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
 using Cosmos.Kernel.Core.CPU;
+using Cosmos.Kernel.Core.X64.Cpu;
 using Cosmos.Kernel.HAL.DriverKit.Buses.Platform;
 
 namespace Cosmos.Kernel.HAL.X64;
@@ -10,10 +11,10 @@ namespace Cosmos.Kernel.HAL.X64;
 /// to 15, its handler lives in the slot at vector 0x20 + line, and the I/O
 /// APIC routes it edge-triggered and active-high with the MADT override
 /// applied, as <see cref="InterruptManager.SetIrqHandler"/> programs it.
-/// One handler per line: a line another handler holds (the PIT's IRQ 0, a
-/// PCI function's legacy line) is refused rather than shared, and
-/// <c>PciLineInterruptSource</c> refuses a line this routing holds the same
-/// way.
+/// One handler per line: a line another handler holds (the PIT's IRQ 0), or
+/// whose input <see cref="IoApicPciLineRouting"/> opened for PCI functions, is
+/// refused rather than shared, and that routing refuses an input held here the
+/// same way.
 /// </summary>
 internal sealed class IoApicLineRouting : PlatformLineRouting
 {
@@ -36,7 +37,7 @@ internal sealed class IoApicLineRouting : PlatformLineRouting
     /// <inheritdoc/>
     public override bool TryConnect(uint line, InterruptManager.IrqDelegate handler)
     {
-        if (line > LastIsaLine || !InterruptManager.IsControllerInitialized || InterruptManager.HasIrqHandler((byte)line))
+        if (line > LastIsaLine || !InterruptManager.IsControllerInitialized || InterruptManager.HasIrqHandler((byte)line) || ApicManager.IsIrqHeldByGsi((byte)line))
         {
             return false;
         }

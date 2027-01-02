@@ -1,5 +1,5 @@
 ---
-source_hash: 37a71e0f8dee3f1eab54e1fb4e293ebfafe2b1e5
+source_hash: 0384961003b6e20bc891d3d4da7a42b64477c0fb
 ---
 <a id="audio"></a>
 
@@ -49,10 +49,10 @@ HD Audio 控制器本身是一条总线，而不是一块完整的声卡：把�
 ```
 [Audio] primary: HdAudioDriver "hda"
 [Drivers] pci:0000:00:02.0 HdAudioDriver published device "hda" (consumed)
-[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 11
+[Drivers] pci:0000:00:02.0 HdAudioDriver: version 1.0, codec 0 converter 2 pin 3, stream 4 (4 in, 4 out), 48 kHz stereo 16-bit, line 22
 ```
 
-最后一个字段表示控制器的中断线是否到达了驱动程序。上面显示的是 `line 11`，对应一台没有网卡的 x64 机器。在 ARM64 上它显示 `no line`，因为驱动工具包不路由任何 PCI 传统中断线；在 x64 上与默认的 e1000e 网卡并存时也是如此，因为该网卡占用了它与控制器共享的中断线。无论哪种情况，输出的播放效果都一样：播放器跟踪流引擎的位置，而不是等待中断。
+最后一个字段表示控制器的中断线是否到达了驱动程序。上面显示的是 `line 22`，对应没有网卡的 QEMU x64 机器。这个编号取决于机器以及控制器所在的插槽，因此你看到的可能不同。在 ARM64 上它显示 `no line`，因为驱动工具包在那里不路由任何 PCI 传统中断线；在固件没有描述接线的 PC 上也是如此。无论哪种情况，输出的播放效果都一样：播放器跟踪流引擎的位置，而不是等待中断。
 
 下面的代码片段依赖以下 `using` 指令：
 
