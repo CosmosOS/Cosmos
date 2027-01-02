@@ -356,20 +356,12 @@ internal static unsafe class SmallHeap
     /// </exception>
     private static void CreatePage(SMTPage* aPage, uint aItemSize)
     {
-        IO.Serial.WriteString("[SmallHeap] CreatePage - itemSize: ");
-        IO.Serial.WriteNumber(aItemSize);
-        IO.Serial.WriteString("\n");
-
         byte* xPtr = (byte*)PageAllocator.AllocPages(PageType.HeapSmall, 1, zero: true);
         if (xPtr == null)
         {
             IO.Serial.WriteString("[SmallHeap] ERROR: Failed to allocate HeapSmall page!\n");
             return; // we failed to create the page, Alloc should still handle this case
         }
-
-        IO.Serial.WriteString("[SmallHeap] HeapSmall page allocated at: 0x");
-        IO.Serial.WriteHex((ulong)xPtr);
-        IO.Serial.WriteString("\n");
 
         ulong xSlotSize = aItemSize + PrefixBytes;
         ulong xItemCount = PageAllocator.PageSize / xSlotSize;
