@@ -573,6 +573,118 @@ public class TcpConnectionTest
     }
 
     [TestFixture]
+    public class TryOpenActive : TcpConnectionTest
+    {
+        private const ushort LocalPort = 6150;
+        private const ushort RemotePort = 80;
+
+        private static readonly Address4 s_local = new(10, 0, 0, 1);
+        private static readonly Address4 s_remote = new(10, 0, 0, 2);
+
+        private readonly List<TcpConnection> _opened = [];
+
+        [TearDown]
+        public void Remove()
+        {
+            foreach (TcpConnection connection in _opened)
+            {
+                TcpConnection.RemoveConnection(connection);
+            }
+
+            _opened.Clear();
+        }
+
+        [TestCase("SYN_SENT")]
+        [TestCase("SYN_RECEIVED")]
+        [TestCase("ESTABLISHED")]
+        [TestCase("FIN_WAIT1")]
+        [TestCase("CLOSE_WAIT")]
+        [TestCase("CLOSING")]
+        [TestCase("LAST_ACK")]
+        public void WhenAConnectionIsOpenBetweenTheEnds_ReturnsNull(string status)
+        {
+            TcpConnection held = Hold(status);
+
+            Assert.That(Open(LocalPort, RemotePort), Is.Null);
+            Assert.That(Find(), Is.SameAs(held));
+        }
+
+        [TestCase("FIN_WAIT2")]
+        [TestCase("TIME_WAIT")]
+        public void WhenThisEndClosedTheOneBetweenTheEnds_TakesItsPlace_PastItsNumbers(string status)
+        {
+            TcpConnection held = Hold(status);
+            held.TCB.SndNxt += 3000;
+
+            TcpConnection? opened = Open(LocalPort, RemotePort);
+
+            Assert.That(opened, Is.Not.Null);
+            Assert.That(Find(), Is.SameAs(opened));
+            Assert.That(held.Status, Is.EqualTo(Status.CLOSED));
+            Assert.That((int)(opened!.TCB.ISS - held.TCB.SndNxt), Is.GreaterThan(128 * 1024));
+            Assert.That(TcpConnection.RemoveConnection(held), Is.False);
+        }
+
+        [Test]
+        public void WhenTheOneBetweenTheEndsEnded_OpensBesideIt()
+        {
+            TcpConnection held = Hold("CLOSED");
+
+            TcpConnection? opened = Open(LocalPort, RemotePort);
+
+            Assert.That(opened, Is.Not.Null);
+            Assert.That(Find(), Is.SameAs(opened));
+            Assert.That(TcpConnection.RemoveConnection(held), Is.True);
+        }
+
+        [Test]
+        public void WhenThePortListens_OrIsConnectedToAnotherPeer_Opens()
+        {
+            _opened.Add(TcpConnection.TryOpenListener(Address4.Zero, LocalPort, 1)!);
+
+            TcpConnection? first = Open(LocalPort, RemotePort);
+            TcpConnection? second = Open(LocalPort, RemotePort + 1);
+
+            Assert.That(first?.LocalEndPoint.Port, Is.EqualTo(LocalPort));
+            Assert.That(second?.LocalEndPoint.Port, Is.EqualTo(LocalPort));
+        }
+
+        [Test]
+        public void WhenThePortIsZero_OpensFromAFreeOne()
+        {
+            TcpConnection? first = Open(0, RemotePort);
+            TcpConnection? second = Open(0, RemotePort);
+
+            Assert.That(first?.LocalEndPoint.Port, Is.GreaterThanOrEqualTo(TcpConnection.DynamicPortStart));
+            Assert.That(second?.LocalEndPoint.Port, Is.GreaterThanOrEqualTo(TcpConnection.DynamicPortStart));
+            Assert.That(second?.LocalEndPoint.Port, Is.Not.EqualTo(first?.LocalEndPoint.Port));
+        }
+
+        private static TcpConnection? Find()
+        {
+            return TcpConnection.GetConnection(LocalPort, RemotePort, s_local, s_remote);
+        }
+
+        private TcpConnection? Open(ushort localPort, ushort remotePort)
+        {
+            TcpConnection? connection = TcpConnection.TryOpenActive(localPort, remotePort, s_local, s_remote);
+            if (connection is not null)
+            {
+                _opened.Add(connection);
+            }
+
+            return connection;
+        }
+
+        private TcpConnection Hold(string status)
+        {
+            TcpConnection connection = Open(LocalPort, RemotePort)!;
+            connection.Status = Enum.Parse<Status>(status);
+            return connection;
+        }
+    }
+
+    [TestFixture]
     public class AdvanceDataOffset : TcpConnectionTest
     {
         [Test]

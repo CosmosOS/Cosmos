@@ -54,6 +54,30 @@ public static class TcpClientPlug
         s_clientSockets[id] = socket;
     }
 
+    [PlugMember(".ctor")]
+    public static void Ctor(TcpClient aThis, IPEndPoint localEP)
+    {
+        ArgumentNullException.ThrowIfNull(localEP);
+
+        Ctor(aThis, localEP.AddressFamily);
+        BindOrClose(aThis, localEP);
+    }
+
+    // The constructor's bind. When it fails, on a port a listener holds,
+    // nobody gets the client, so its socket is closed here.
+    private static void BindOrClose(TcpClient client, IPEndPoint localEP)
+    {
+        try
+        {
+            GetOrCreateSocket(client).Bind(localEP);
+        }
+        catch
+        {
+            Dispose(client, true);
+            throw;
+        }
+    }
+
     [PlugMember("set_Client")]
     public static void set_Client(TcpClient aThis, Socket value)
     {

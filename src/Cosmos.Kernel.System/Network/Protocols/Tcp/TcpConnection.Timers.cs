@@ -128,8 +128,7 @@ internal partial class TcpConnection
 
                 if (connection.Detached && connection.Status == Status.CLOSED)
                 {
-                    connection.Dispose();
-                    Connections.RemoveAt(i);
+                    RemoveAt(i);
                 }
             }
         }

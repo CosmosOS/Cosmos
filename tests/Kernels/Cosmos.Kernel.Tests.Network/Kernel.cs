@@ -448,6 +448,20 @@ public class Kernel : Sys.Kernel
     private static int s_echoedPort;
     private static string? s_connectCallOutcome;
 
+    // The cells on a Connect from a bound port: the ports they bind, and the
+    // ones of their peers. A cell with more than one peer or case counts up
+    // from its first port.
+    private const ushort BoundConnectPort = 6160;
+    private const ushort BoundConnectPeerPort = 40220;
+    private const ushort SharedConnectPort = 6161;
+    private const ushort SharedConnectPeerPort = 40223;
+    private const ushort ReconnectPort = 6162;
+    private const ushort ReconnectPeerPort = 40226;
+    private const ushort BoundClientPort = 6166;
+    private const ushort BoundClientTakenPort = 6167;
+    private const ushort BoundClientPeerPort = 40227;
+    private const ushort HostServersPort = 6168;
+
     // The ports of the cells on a listener started again.
     private const ushort RestartedPort = 6139;
     private const ushort StoppedFirstPort = 6140;
@@ -587,7 +601,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 160);
+        TR.Start("Network Tests", expectedTests: 165);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -807,6 +821,15 @@ public class Kernel : Sys.Kernel
         TR.Run("UDP_LastFreePort", TestUDPLastFreePort);
         TR.Run("TcpListener_PortZero", TestTcpListenerPortZero);
         TR.Run("TCP_FreePortPastTaken", TestTCPFreePortPastTaken);
+
+        // A Connect from the port Bind gave, as .NET's: shared by sockets
+        // that connect to different peers, refused to a second connection to
+        // the same one, and used again once the first is closed
+        TR.Run("Socket_ConnectsFromBoundPort", TestSocketConnectsFromBoundPort);
+        TR.Run("Socket_BoundPortSharedByPeers", TestSocketBoundPortSharedByPeers);
+        TR.Run("Socket_ReconnectsFromBoundPort", TestSocketReconnectsFromBoundPort);
+        TR.Run("TcpClient_BoundToEndPoint", TestTcpClientBoundToEndPoint);
+        TR.Run("TCP_BoundPortToHostServers", TestTCPBoundPortToHostServers);
 
         // A TcpListener that was stopped: it starts again, keeps the end
         // point it was constructed with and asks for a free port again when
@@ -8275,8 +8298,14 @@ public class Kernel : Sys.Kernel
     /// Has <paramref name="socket"/> connect to a scripted peer through the
     /// primary adapter, on a thread of its own, and waits for its SYN.
     /// </summary>
-    /// <returns>The peer and the sequence number its answer acknowledges, or <see langword="null"/> once the cell failed: no SYN came.</returns>
-    private static (ScriptedTcpPeer Peer, uint Acknowledgment)? StartConnect(RecordingNetworkDevice primary, Socket socket, ushort peerPort)
+    /// <returns>The peer, the sequence number its answer acknowledges and the port the SYN came from, or <see langword="null"/> once the cell failed: no SYN came.</returns>
+    private static (ScriptedTcpPeer Peer, uint Acknowledgment, int Port)? StartConnect(RecordingNetworkDevice primary, Socket socket, ushort peerPort)
+    {
+        return StartConnect(primary, remote => socket.Connect(remote), peerPort);
+    }
+
+    /// <summary>The same for <paramref name="connect"/>, which is given the peer's end point.</summary>
+    private static (ScriptedTcpPeer Peer, uint Acknowledgment, int Port)? StartConnect(RecordingNetworkDevice primary, Action<IPEndPoint> connect, ushort peerPort)
     {
         // The socket picks its port, so this peer only reads the SYN, and has
         // the MAC address cached for it to leave.
@@ -8284,7 +8313,7 @@ public class Kernel : Sys.Kernel
         int mark = reader.Mark;
         IPEndPoint remote = new(new IPAddress(s_scriptedPeer.ToBytes()), peerPort);
         Volatile.Write(ref s_connectCallOutcome, null);
-        new Thread(() => Volatile.Write(ref s_connectCallOutcome, OutcomeOf(() => socket.Connect(remote)))).Start();
+        new Thread(() => Volatile.Write(ref s_connectCallOutcome, OutcomeOf(() => connect(remote)))).Start();
 
         long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
         while (Stopwatch.GetTimestamp() < deadline)
@@ -8293,7 +8322,7 @@ public class Kernel : Sys.Kernel
             {
                 if (sent.Segment._syn && sent.Segment.DestinationPort == peerPort)
                 {
-                    return (PeerOf(primary, sent.Segment.SourcePort, peerPort), sent.Segment.SequenceNumber + 1);
+                    return (PeerOf(primary, sent.Segment.SourcePort, peerPort), sent.Segment.SequenceNumber + 1, sent.Segment.SourcePort);
                 }
             }
 
@@ -9201,6 +9230,336 @@ public class Kernel : Sys.Kernel
         }
 
         return false;
+    }
+
+    // ==================== Connect from a bound port ====================
+
+    /// <summary>
+    /// Has the scripted peer at <paramref name="peerPort"/> answer
+    /// <paramref name="connect"/>, and checks that the connection left from
+    /// <paramref name="port"/>, or from a free port when that is 0.
+    /// </summary>
+    /// <returns>The peer and the sequence number of the SYN it answered, or <see langword="null"/> once the cell failed.</returns>
+    private static (ScriptedTcpPeer Peer, uint Sequence)? CheckConnectsFrom(RecordingNetworkDevice primary, string what, Action<IPEndPoint> connect, int peerPort, int port)
+    {
+        if (StartConnect(primary, connect, (ushort)peerPort) is not { } started)
+        {
+            return null;
+        }
+
+        started.Peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: started.Acknowledgment);
+        string outcome = WaitConnectOutcome();
+        bool connected = outcome == "no exception" && (port == 0 ? IsFreePort(started.Port) : started.Port == port);
+        Assert.True(connected, what + " should connect from " + (port == 0 ? "a free port" : "port " + port) + ", got " + outcome + " from port " + started.Port);
+        if (!connected)
+        {
+            started.Peer.Remove();
+            return null;
+        }
+
+        return (started.Peer, started.Acknowledgment - 1);
+    }
+
+    private static void TestSocketConnectsFromBoundPort()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Socket onPort = NewSocket(ProtocolType.Tcp);
+        Socket onZero = NewSocket(ProtocolType.Tcp);
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            onPort.Bind(new IPEndPoint(IPAddress.Any, BoundConnectPort));
+            onZero.Bind(new IPEndPoint(IPAddress.Any, 0));
+            (string What, Socket Socket, int Port)[] cases =
+            [
+                ("A socket bound to a port", onPort, BoundConnectPort),
+                ("A socket bound to port 0", onZero, PortOf(onZero.LocalEndPoint)),
+            ];
+
+            int peerPort = BoundConnectPeerPort;
+            foreach ((string what, Socket socket, int port) in cases)
+            {
+                if (CheckConnectsFrom(primary, what, remote => socket.Connect(remote), peerPort, port) is { } connected)
+                {
+                    int local = PortOf(socket.LocalEndPoint);
+                    Assert.True(local == port, what + " should still have port " + port + " in LocalEndPoint once connected, got " + local);
+                    CheckHoldsConnection(socket, connected.Peer, peerPort);
+                    connected.Peer.Remove();
+                }
+
+                peerPort++;
+            }
+        }
+        finally
+        {
+            onPort.Close(0);
+            onZero.Close(0);
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    private static void TestSocketBoundPortSharedByPeers()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Socket[] sockets = [NewSocket(ProtocolType.Tcp), NewSocket(ProtocolType.Tcp), NewSocket(ProtocolType.Tcp)];
+        List<ScriptedTcpPeer> peers = [];
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            foreach (Socket socket in sockets)
+            {
+                socket.Bind(new IPEndPoint(IPAddress.Any, SharedConnectPort));
+            }
+
+            for (int i = 0; i < 2; i++)
+            {
+                Socket socket = sockets[i];
+                if (CheckConnectsFrom(primary, "Socket " + i + " of the port", remote => socket.Connect(remote), SharedConnectPeerPort + i, SharedConnectPort) is not { } connected)
+                {
+                    return;
+                }
+
+                peers.Add(connected.Peer);
+            }
+
+            // Two connections between the same ends could not be told apart.
+            // The refused socket leaves from a free port on its next try, as
+            // .NET's does after any Connect that failed.
+            Socket third = sockets[2];
+            string refused = OutcomeOf(() => third.Connect(new IPEndPoint(new IPAddress(s_scriptedPeer.ToBytes()), SharedConnectPeerPort)));
+            int local = PortOf(third.LocalEndPoint);
+            string notAvailable = SocketErrorOutcome(SocketError.AddressNotAvailable);
+            Assert.True(refused == notAvailable && local == SharedConnectPort,
+                "A Connect to a peer the port is connected to should throw " + notAvailable + " and change no port, got " + refused + ", port " + local);
+            if (CheckConnectsFrom(primary, "The refused socket", remote => third.Connect(remote), SharedConnectPeerPort + 2, 0) is not { } elsewhere)
+            {
+                return;
+            }
+
+            peers.Add(elsewhere.Peer);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                peers[i].Send(TcpFlags.PSH | TcpFlags.ACK, new byte[i + 1]);
+            }
+
+            string available = string.Join(", ", Array.ConvertAll(sockets, socket => socket.Available));
+            Assert.True(available == "1, 2, 3", "Each socket should get its own peer's bytes, 1, 2 and 3 of them, got " + available);
+        }
+        finally
+        {
+            foreach (Socket socket in sockets)
+            {
+                socket.Close(0);
+            }
+
+            foreach (ScriptedTcpPeer peer in peers)
+            {
+                peer.Remove();
+            }
+
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    private static void TestSocketReconnectsFromBoundPort()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            CheckReconnects(primary, "both ends closed, this one first", ReconnectPort, "TIME_WAIT", (socket, peer) =>
+            {
+                socket.Close(0);
+                peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+            });
+            CheckReconnects(primary, "this end alone closed", ReconnectPort + 1, "FIN_WAIT2", (socket, peer) =>
+            {
+                socket.Close(0);
+                peer.Send(TcpFlags.ACK);
+            });
+            CheckReconnects(primary, "both ends closed, the peer first", ReconnectPort + 2, "none", (socket, peer) =>
+            {
+                peer.Send(TcpFlags.FIN | TcpFlags.ACK);
+                socket.Close(0);
+                peer.Send(TcpFlags.ACK);
+            });
+            CheckReconnects(primary, "the peer reset", ReconnectPort + 3, "CLOSED", (socket, peer) => peer.Send(TcpFlags.RST | TcpFlags.ACK));
+        }
+        finally
+        {
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    /// <summary>
+    /// Connects a socket bound to <paramref name="port"/> to the scripted
+    /// peer, ends the connection with <paramref name="end"/>, which leaves it
+    /// in <paramref name="status"/>, and checks that a second socket connects
+    /// between the same ends and keeps its connection once the first closed.
+    /// </summary>
+    private static void CheckReconnects(RecordingNetworkDevice primary, string what, int port, string status, Action<Socket, ScriptedTcpPeer> end)
+    {
+        Socket first = NewSocket(ProtocolType.Tcp);
+        Socket again = NewSocket(ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            first.Bind(new IPEndPoint(IPAddress.Any, port));
+            if (CheckConnectsFrom(primary, "A socket bound to a port", remote => first.Connect(remote), ReconnectPeerPort, port) is not { } connected)
+            {
+                return;
+            }
+
+            // 3000 bytes take the connection's numbers past the next initial
+            // one the stack hands out.
+            peer = connected.Peer;
+            TcpConnection old = peer.Connection;
+            int mark = peer.Mark;
+            first.Send(new byte[3000]);
+            WaitForDataSegments(peer, mark, 3, 500);
+            peer.Send(TcpFlags.ACK);
+            end(first, peer);
+            TcpConnection? left = peer.Find();
+            string ended = left is null ? "none" : TcpConnection.Table[(int)left.Status];
+            Assert.True(ended == status, "The connection " + what + " should be in " + status + ", got " + ended);
+
+            again.Bind(new IPEndPoint(IPAddress.Any, port));
+            if (CheckConnectsFrom(primary, "A socket bound to the port of a connection " + what, remote => again.Connect(remote), ReconnectPeerPort, port) is not { } reconnected)
+            {
+                return;
+            }
+
+            // A peer that reset the connection keeps nothing of it. Any other
+            // takes the SYN for a new connection past the old one's numbers.
+            uint oldEnd;
+            using (NetworkStackLock.Enter())
+            {
+                oldEnd = old.TCB.SndNxt;
+            }
+
+            Assert.True(status == "CLOSED" || (int)(reconnected.Sequence - oldEnd) > 0,
+                "The connection after one " + what + " should start past its last number, " + oldEnd + ", started at " + reconnected.Sequence);
+            first.Close(0);
+            CheckHoldsConnection(again, reconnected.Peer, ReconnectPeerPort);
+        }
+        finally
+        {
+            first.Close(0);
+            again.Close(0);
+            peer?.Remove();
+        }
+    }
+
+    private static void TestTcpClientBoundToEndPoint()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        DotNetTcpListener listener = new(IPAddress.Any, BoundClientTakenPort);
+        DotNetTcpClient client = new(new IPEndPoint(IPAddress.Any, BoundClientPort));
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            listener.Start();
+            string none = ExceptionNameOf(() => new DotNetTcpClient((IPEndPoint)null!));
+            string taken = OutcomeOf(() => new DotNetTcpClient(new IPEndPoint(IPAddress.Any, BoundClientTakenPort)));
+            Assert.True(none == "ArgumentNullException" && taken == s_portInUse,
+                "The constructor should throw ArgumentNullException without an end point and " + s_portInUse + " on a port a listener holds, got " + none + " and " + taken);
+
+            int bound = PortOf(client.Client?.LocalEndPoint);
+            Assert.True(bound == BoundClientPort, "The client's socket should be bound to port " + BoundClientPort + ", got " + bound);
+            if (CheckConnectsFrom(primary, "The client", remote => client.Connect(remote), BoundClientPeerPort, BoundClientPort) is { } connected)
+            {
+                CheckHoldsConnection(client.Client!, connected.Peer, BoundClientPeerPort);
+                connected.Peer.Remove();
+            }
+        }
+        finally
+        {
+            client.Client?.Close(0);
+            client.Close();
+            listener.Stop();
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    // From one port to each of two servers of the engine, twice. At the second
+    // connect, QEMU's user network still holds the first connection: in
+    // TIME_WAIT for the server that closes first, half open for the one that
+    // never closes.
+    private static void TestTCPBoundPortToHostServers()
+    {
+        if (!s_networkConfigured)
+        {
+            TestDHCPConfiguration();
+        }
+
+        const string said = "COSMOS_BOUND_PORT";
+        string[] heard =
+        [
+            TalkFrom(HostServersPort, TcpBannerPort, null),
+            TalkFrom(HostServersPort, TcpBannerPort, null),
+            TalkFrom(HostServersPort, TcpLingerPort, said),
+            TalkFrom(HostServersPort, TcpLingerPort, said),
+        ];
+        string banner = TcpBanner + " on " + HostServersPort;
+        string echo = said + " on " + HostServersPort;
+        string expected = string.Join(", ", banner, banner, echo, echo);
+        string got = string.Join(", ", heard);
+        Assert.True(got == expected, "Two connections to each server should go through from one port, expected " + expected + ", got " + got);
+    }
+
+    /// <summary>
+    /// Connects a socket bound to <paramref name="port"/> to a server of the
+    /// engine, says <paramref name="say"/>, or nothing to the server that
+    /// speaks first and closes, and closes the socket once it was answered.
+    /// </summary>
+    /// <returns>What the server said and the port the socket was on, or how the exchange failed.</returns>
+    private static string TalkFrom(ushort port, ushort serverPort, string? say)
+    {
+        Socket socket = NewSocket(ProtocolType.Tcp);
+        socket.ReceiveTimeout = 5000;
+        string heard = "";
+        string outcome = OutcomeOf(() =>
+        {
+            socket.Bind(new IPEndPoint(IPAddress.Any, port));
+            long start = Stopwatch.GetTimestamp();
+            socket.Connect(new IPEndPoint(IPAddress.Parse("10.0.2.2"), serverPort));
+            Log.WriteString("[Test] Connected to port " + serverPort + " in " + ((Stopwatch.GetTimestamp() - start) * 1000 / Stopwatch.Frequency) + " ms\n");
+
+            byte[] buffer = new byte[64];
+            if (say is not null)
+            {
+                socket.Send(Encoding.ASCII.GetBytes(say));
+            }
+
+            int read = socket.Receive(buffer);
+            heard = Encoding.ASCII.GetString(buffer, 0, read) + " on " + PortOf(socket.LocalEndPoint);
+            if (say is null && socket.Receive(buffer) != 0)
+            {
+                heard += ", and the server did not close";
+            }
+        });
+        socket.Close();
+        return outcome == "no exception" ? heard : outcome;
     }
 
     // ==================== A listener started again ====================
