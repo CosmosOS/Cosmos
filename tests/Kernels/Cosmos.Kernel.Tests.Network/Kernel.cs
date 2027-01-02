@@ -285,6 +285,7 @@ public class Kernel : Sys.Kernel
     private const ushort WrongAckPeerPort = 40141;
     private const ushort WrongAckLocalPort = 6063;
     private const ushort WrongAckAnsweringPeerPort = 40142;
+    private const ushort OldConnectionPeerPort = 40228;
     private static readonly Address6 s_strayPeer6 = Address6.Parse("fe80::77:9")!;
     private const uint StraySequence = 9000;
     private const uint StrayAcknowledgment = 5000;
@@ -601,7 +602,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 165);
+        TR.Start("Network Tests", expectedTests: 166);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -699,7 +700,8 @@ public class Kernel : Sys.Kernel
         // nothing holds, over IPv4 and IPv6, on a connection that ended and
         // after one left the table, and for a wrong acknowledgment during a
         // handshake, the silence kept for the ones to or from more than one
-        // host, and a new connection between the ends of one that ended
+        // host, and a new connection between the ends of one that ended, or
+        // that the peer alone still holds
         TR.Run("TCP_ClosedPortResets", TestTCPClosedPortResets);
         TR.Run("TCP_ClosedPortResetsIPv6", TestTCPClosedPortResetsIPv6);
         TR.Run("TCP_MisaddressedSegmentsDropped", TestTCPMisaddressedSegmentsDropped);
@@ -707,6 +709,7 @@ public class Kernel : Sys.Kernel
         TR.Run("TCP_ResetConnectionReopens", TestTCPResetConnectionReopens);
         TR.Run("TCP_LateFinGetsReset", TestTCPLateFinGetsReset);
         TR.Run("TCP_HandshakeWrongAckGetsReset", TestTCPHandshakeWrongAckGetsReset);
+        TR.Run("TCP_ConnectOverOldConnection", TestTCPConnectOverOldConnection);
 
         // A second adapter beside the primary: it answers its own clients,
         // behind its gateway, over IPv6 and on a link both adapters share,
@@ -6304,10 +6307,13 @@ public class Kernel : Sys.Kernel
             opening.SendAt(TcpFlags.ACK, next, ours);
             Assert.True(opening.Find()?.Status == Status.ESTABLISHED, "The right acknowledgment should establish the connection, status " + StatusName(opening.Find()));
 
-            // SYN_SENT: the same for the SYN|ACK that answers our SYN.
+            // SYN_SENT: the same for the SYN|ACK that answers our SYN, which
+            // TCP_ConnectOverOldConnection sees leave again behind the reset.
             OpenToScriptedPeer(WrongAckLocalPort, WrongAckAnsweringPeerPort);
             ours = OpenedInitialSequence + 1;
-            CheckReset(answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours + 100), "A SYN|ACK with a wrong acknowledgment", ours + 100);
+            List<TcpPacket> answers = answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours + 100);
+            answers.RemoveAll(answer => answer._syn);
+            CheckReset(answers, "A SYN|ACK with a wrong acknowledgment", ours + 100);
             Assert.True(answering.Find()?.Status == Status.SYN_SENT, "The connect should go on after it, status " + StatusName(answering.Find()));
             answering.SendAt(TcpFlags.SYN | TcpFlags.ACK, StraySequence, ours);
             Assert.True(answering.Find()?.Status == Status.ESTABLISHED, "The right SYN|ACK should establish the connection, status " + StatusName(answering.Find()));
@@ -6319,6 +6325,86 @@ public class Kernel : Sys.Kernel
             answering.Remove();
             UnregisterSecondAdapter(second);
         }
+    }
+
+    private static void TestTCPConnectOverOldConnection()
+    {
+        RecordingNetworkDevice primary = new("second0", new MacAddress(s_secondMac));
+        if (!RegisterPrimaryAdapter(primary))
+        {
+            return;
+        }
+
+        Socket socket = NewSocket(ProtocolType.Tcp);
+        ScriptedTcpPeer? peer = null;
+        try
+        {
+            IPConfig.Enable(NetworkManager.Primary, s_secondAddress, s_secondMask, s_secondGateway);
+            int mark = primary.FramesSent;
+            if (StartConnect(primary, socket, OldConnectionPeerPort) is not { } started)
+            {
+                return;
+            }
+
+            // The peer answers for a connection it still holds between the
+            // same ends. The reset that ends it leaves first: a SYN ahead of
+            // it would get the same answer.
+            peer = started.Peer;
+            uint syn = started.Acknowledgment - 1;
+            uint old = syn - 5000;
+            string expected = "SYN " + syn + ", RST " + old + ", SYN " + syn;
+            peer.Send(TcpFlags.ACK, acknowledgment: old, settleMilliseconds: 0);
+            (string segments, int pause) = WaitForSyns(peer, mark, 2, 500);
+            Assert.True(segments == expected, "The SYN should leave again right behind the reset, expected " + expected + ", got " + segments + " within 500 ms");
+
+            // The same answer again gets a reset alone. The SYN waits for its
+            // timeout, one second after the last one: it has not doubled.
+            peer.Send(TcpFlags.ACK, acknowledgment: old, settleMilliseconds: 0);
+            (segments, pause) = WaitForSyns(peer, mark, 3, 3000);
+            expected += ", RST " + old + ", SYN " + syn;
+            Log.WriteString("[Test] The third SYN left " + pause + " ms after the second\n");
+            Assert.True(segments == expected && pause is >= 900 and < 1900,
+                "The third SYN should leave a second after the second one, left after " + pause + " ms; expected " + expected + ", got " + segments);
+
+            peer.Send(TcpFlags.SYN | TcpFlags.ACK, maximumSegmentSize: ScriptedPeerSegmentSize, acknowledgment: started.Acknowledgment);
+            string outcome = WaitConnectOutcome();
+            Assert.True(outcome == "no exception" && socket.Connected, "The Connect should end once the peer took the SYN, got " + outcome);
+        }
+        finally
+        {
+            socket.Close(0);
+            peer?.Remove();
+            UnregisterPrimaryAdapter(primary);
+        }
+    }
+
+    /// <summary>
+    /// Waits until the second adapter sent <paramref name="count"/> SYNs from
+    /// frame <paramref name="mark"/> on, at most
+    /// <paramref name="timeoutMilliseconds"/>.
+    /// </summary>
+    /// <returns>The flags and sequence numbers of the segments sent by then, and how long after the SYN before it the last SYN left.</returns>
+    private static (string Segments, int Pause) WaitForSyns(ScriptedTcpPeer peer, int mark, int count, int timeoutMilliseconds)
+    {
+        long deadline = Stopwatch.GetTimestamp() + (timeoutMilliseconds * Stopwatch.Frequency / 1000);
+        List<string> segments = [];
+        List<long> syns = [];
+        while (syns.Count < count && Stopwatch.GetTimestamp() < deadline)
+        {
+            Thread.Sleep(1);
+            segments.Clear();
+            syns.Clear();
+            foreach ((TcpPacket Segment, long Time) sent in peer.SegmentsSince(mark))
+            {
+                segments.Add(sent.Segment.GetFlags() + " " + sent.Segment.SequenceNumber);
+                if (sent.Segment._syn)
+                {
+                    syns.Add(sent.Time);
+                }
+            }
+        }
+
+        return (string.Join(", ", segments), syns.Count > 1 ? Milliseconds(syns[^1] - syns[^2]) : 0);
     }
 
     // ==================== The second adapter ====================

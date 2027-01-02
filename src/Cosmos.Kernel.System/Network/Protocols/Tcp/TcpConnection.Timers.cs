@@ -86,7 +86,9 @@ internal partial class TcpConnection
 
     /// <summary>
     /// How many times in a row the timer sent a segment again with nothing
-    /// acknowledged, or probed a closed window with no answer.
+    /// acknowledged, or probed a closed window with no answer. The SYN
+    /// <see cref="ProcessSynSent"/> sends again behind a reset counts as
+    /// one.
     /// </summary>
     private int _retransmissions;
 
