@@ -660,6 +660,31 @@ public class TcpConnectionTest
             Assert.That(second?.LocalEndPoint.Port, Is.Not.EqualTo(first?.LocalEndPoint.Port));
         }
 
+        [Test]
+        public void WhenTheKernelRestarts_DoesNotStartAtTheSameNumber()
+        {
+            SequenceDrawn(null) = false;
+            uint first = Open(LocalPort, RemotePort)!.TCB.ISS;
+            SequenceDrawn(null) = false;
+            uint second = Open(LocalPort, RemotePort + 1)!.TCB.ISS;
+
+            // The counter alone would give the next number.
+            Assert.That(second, Is.Not.EqualTo(first + 1));
+        }
+
+        [Test]
+        public void WhenAListenerOpensFirst_TheNumbersAreDrawnToo()
+        {
+            SequenceDrawn(null) = false;
+
+            _opened.Add(TcpConnection.TryOpenListener(Address4.Zero, LocalPort, 1)!);
+
+            Assert.That(SequenceDrawn(null), Is.True);
+        }
+
+        [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "s_sequenceDrawn")]
+        private static extern ref bool SequenceDrawn(TcpConnection? type);
+
         private static TcpConnection? Find()
         {
             return TcpConnection.GetConnection(LocalPort, RemotePort, s_local, s_remote);

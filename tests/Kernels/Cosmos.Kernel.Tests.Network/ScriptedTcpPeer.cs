@@ -254,7 +254,7 @@ internal sealed class ScriptedTcpPeer
                 next++;
             }
 
-            if (next > _acknowledgment || answer._syn)
+            if ((int)(next - _acknowledgment) > 0 || answer._syn)
             {
                 _acknowledgment = next;
             }

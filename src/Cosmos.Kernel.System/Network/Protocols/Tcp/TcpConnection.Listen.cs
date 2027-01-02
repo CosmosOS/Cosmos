@@ -48,6 +48,8 @@ internal partial class TcpConnection
     /// <returns>The listening connection, or <see langword="null"/> when the port is taken.</returns>
     internal static TcpConnection? TryOpenListener(Address localIp, ushort localPort, int backlog)
     {
+        DrawFirstSequence();
+
         using (NetworkStackLock.Enter())
         {
             if (IsListening(localIp, localPort))

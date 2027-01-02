@@ -8,6 +8,7 @@
 */
 
 using System.Net.Sockets;
+using System.Security.Cryptography;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
@@ -21,9 +22,12 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 internal partial class TcpConnection : IDisposable
 {
     // A plain counter, not the clock-driven initial sequence number generator
-    // RFC 793 describes. Each connection that leaves the table moves it past
-    // its own numbers (RemoveAt).
-    private static uint s_sequenceCounter = 1000;
+    // RFC 793 describes. It starts at a random number (DrawFirstSequence),
+    // and each connection that leaves the table moves it past its own numbers
+    // (RemoveAt).
+    private static uint s_sequenceCounter;
+
+    private static bool s_sequenceDrawn;
 
     /// <summary>
     /// String / enum correspondence (used for debugging)
@@ -132,6 +136,8 @@ internal partial class TcpConnection : IDisposable
     /// <returns>The connection, or <see langword="null"/> when no port is free or an open connection has the same ends.</returns>
     internal static TcpConnection? TryOpenActive(ushort localPort, ushort remotePort, Address localIp, Address remoteIp)
     {
+        DrawFirstSequence();
+
         using (NetworkStackLock.Enter())
         {
             if (localPort == 0)
@@ -162,6 +168,34 @@ internal partial class TcpConnection : IDisposable
             connection.TCB.RcvWnd = TcpWindowSize;
             connection.Status = Status.SYN_SENT;
             return connection;
+        }
+    }
+
+    /// <summary>
+    /// Starts the sequence counter at a random number, once, before the
+    /// kernel's first connection. A kernel that restarted would otherwise
+    /// open again from the same port with the same number. A peer that still
+    /// holds the connection from before, if this end had sent nothing on it,
+    /// answers that SYN with an acknowledgment of the same number: nothing
+    /// resets the old connection, and the connect never ends. Any thread,
+    /// without the stack's lock: the generator's first use seeds it, which
+    /// takes a few milliseconds.
+    /// </summary>
+    private static void DrawFirstSequence()
+    {
+        if (Volatile.Read(ref s_sequenceDrawn))
+        {
+            return;
+        }
+
+        uint first = (uint)RandomNumberGenerator.GetInt32(int.MinValue, int.MaxValue);
+        using (NetworkStackLock.Enter())
+        {
+            if (!s_sequenceDrawn)
+            {
+                s_sequenceCounter = first;
+                Volatile.Write(ref s_sequenceDrawn, true);
+            }
         }
     }
 
