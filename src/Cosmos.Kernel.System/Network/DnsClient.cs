@@ -57,7 +57,8 @@ public sealed class DnsClient : UdpClient
     /// waits for the reply to this query alone: one to an earlier query is
     /// not read any more.
     /// </summary>
-    /// <param name="url">The domain name string to query the DNS for.</param>
+    /// <param name="url">The domain name string to query the DNS for, with or
+    /// without the dot that ends a fully qualified name.</param>
     /// <param name="recordType">The record type to ask for, one of
     /// <see cref="DnsRecordType"/>. Defaults to <see cref="DnsRecordType.A"/>.
     /// Which version carries the query is decided by the server address passed
@@ -75,7 +76,7 @@ public sealed class DnsClient : UdpClient
             ?? throw new InvalidOperationException("No network route to DNS server. Run 'netconfig' or 'dhcp' first.");
         DnsPacketQuery askPacket = new(source, _destination, LocalPort, url, recordType);
         _query = askPacket;
-        _queryUrl = url;
+        _queryUrl = DnsPacketQuery.WithoutFinalDot(url);
         _queryType = recordType;
 
         askPacket.Network.Enqueue();

@@ -135,8 +135,7 @@ internal sealed class NamedHosts
         // The query's identifier and question back (RFC 1035, section 4.1):
         // a response with recursion available, whose code is 0, or 3 for a
         // name that does not exist. The question ends with its type and class
-        // after the zero that closes the name; the stack's query goes on
-        // past it, a byte for each dot of the name.
+        // after the zero that closes the name.
         int questionEnd = Array.IndexOf(data, (byte)0, DnsHeaderLength) + 5;
         List<byte> message =
         [

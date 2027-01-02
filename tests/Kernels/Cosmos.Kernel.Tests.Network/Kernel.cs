@@ -568,7 +568,7 @@ public class Kernel : Sys.Kernel
         // VirtioNetDriver over either transport, PCI on both arches and MMIO on
         // arm64, through the VirtioPciTransportDriver or VirtioMmioTransportDriver
         // node above it.
-        TR.Start("Network Tests", expectedTests: 155);
+        TR.Start("Network Tests", expectedTests: 156);
 
         // Network initialization tests
         TR.Run("Network_DeviceDetected", TestNetworkDeviceDetected);
@@ -833,6 +833,9 @@ public class Kernel : Sys.Kernel
         TR.Run("DNS_LookupsFromTwoThreads", TestDNSLookupsFromTwoThreads);
         TR.Run("DNS_QueriesHardToGuess", TestDNSQueriesHardToGuess);
         TR.Run("DNS_OtherAnswersDropped", TestDNSOtherAnswersDropped);
+
+        // A fully qualified name, with the dot that ends it
+        TR.Run("DNS_NameEndsWithDot", TestDNSNameEndsWithDot);
 
         Log.WriteString("[Network Tests] All tests completed\n");
         TR.Finish();
@@ -9707,6 +9710,39 @@ public class Kernel : Sys.Kernel
         {
             taken.Add(what + ": " + (outcome == "no exception" ? read : outcome));
         }
+    }
+
+    // .NET resolves a name that ends with a dot as it does without the dot,
+    // and gives the host's name without it. One dotted name goes through Dns
+    // here: a lookup that gets no answer takes 5 seconds, and a second one
+    // would reach the 10 after which the engine stops a silent kernel.
+    private static void TestDNSNameEndsWithDot()
+    {
+        RunWithNamedHosts(hosts =>
+        {
+            int queries = 0;
+            hosts.Asked = () => queries++;
+            string both = FirstHost + ", " + SecondHost;
+
+            string resolved = "";
+            string outcome = OutcomeOf(() =>
+            {
+                IPHostEntry entry = DotNetDns.GetHostEntry("dotted.cosmos.test.");
+                resolved = entry.HostName + " at " + string.Join(", ", (object[])entry.AddressList);
+            });
+            Assert.True(resolved == "dotted.cosmos.test at " + both,
+                "Dns should resolve dotted.cosmos.test. to dotted.cosmos.test at " + both + ", got " + (outcome == "no exception" ? resolved : outcome));
+
+            string plain = LookUp("dotted.cosmos.test");
+            Assert.True(plain == both && queries == 1,
+                "The name without its dot should come from the same lookup, got " + plain + " after " + queries + " queries");
+
+            using DnsClient client = new();
+            client.Connect(s_secondGateway);
+            client.SendQuery("client.cosmos.test.");
+            string read = ReadAnswer(client);
+            Assert.True(read == both, "A DnsClient should read " + both + " for a name that ends with a dot, got " + read);
+        });
     }
 
     // ==================== DNS Tests ====================

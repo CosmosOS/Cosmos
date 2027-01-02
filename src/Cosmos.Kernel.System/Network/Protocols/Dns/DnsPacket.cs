@@ -436,7 +436,8 @@ public class DnsPacketQuery : DnsPacket
     /// </summary>
     /// <param name="source">The source address.</param>
     /// <param name="dest">The destination address (the DNS server).</param>
-    /// <param name="url">The domain name to resolve.</param>
+    /// <param name="url">The domain name to resolve, with or without the dot that ends a fully
+    /// qualified name.</param>
     /// <param name="recordType">The record type to ask for, one of <see cref="DnsRecordType"/>.
     /// Defaults to <see cref="DnsRecordType.A"/>. This is independent of the IP version carrying
     /// the query: either version can ask for either address record.</param>
@@ -451,14 +452,18 @@ public class DnsPacketQuery : DnsPacket
     /// <param name="source">The source address.</param>
     /// <param name="dest">The destination address (the DNS server).</param>
     /// <param name="sourcePort">The source port.</param>
-    /// <param name="url">The domain name to resolve.</param>
+    /// <param name="url">The domain name to resolve, with or without the dot that ends a fully
+    /// qualified name.</param>
     /// <param name="recordType">The record type to ask for, one of <see cref="DnsRecordType"/>.</param>
     internal DnsPacketQuery(Address source, Address dest, ushort sourcePort, string url, ushort recordType)
-        : base(source, dest, sourcePort, 1, (ushort)(url.Length + url.Split('.').Length + 1 + 4))
+        : base(source, dest, sourcePort, 1, QuestionLength(url))
     {
+        string name = WithoutFinalDot(url);
         int offset = 0;
 
-        foreach (string label in url.Split('.'))
+        // The root is the one name without a label.
+        string[] labels = name.Length == 0 ? [] : name.Split('.');
+        foreach (string label in labels)
         {
             byte[] labelBytes = Encoding.ASCII.GetBytes(label);
 
@@ -486,6 +491,28 @@ public class DnsPacketQuery : DnsPacket
         // where it means "not computed", but RFC 8200 section 8.1 makes it
         // illegal over IPv6, so an unsettled query would be dropped there.
         WriteChecksum();
+    }
+
+    /// <summary>
+    /// Leaves out the dot that ends a fully qualified name. It stands for the root, which a
+    /// message gives as the zero byte after the last label, and a name parsed from a reply comes
+    /// without it. Only one dot goes: a name that ends with two is not valid.
+    /// </summary>
+    internal static string WithoutFinalDot(string name)
+    {
+        return name.EndsWith('.') ? name[..^1] : name;
+    }
+
+    /// <summary>The bytes the question for <paramref name="url"/> takes: its name, its type and its class.</summary>
+    private static ushort QuestionLength(string url)
+    {
+        int length = WithoutFinalDot(url).Length;
+
+        // The length byte of each label but the first takes the place of a
+        // dot. The first one's comes on top, as does the zero byte that ends
+        // the name, which is all there is of the root.
+        int nameLength = length == 0 ? 1 : length + 2;
+        return (ushort)(nameLength + 4);
     }
 }
 
