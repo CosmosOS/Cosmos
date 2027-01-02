@@ -16,7 +16,7 @@ public class Kernel : Sys.Kernel
     protected override void BeforeRun()
     {
         Log.WriteString("[TypeCasting Tests] Starting test suite\n");
-        TR.Start("TypeCasting Tests", expectedTests: 39);
+        TR.Start("TypeCasting Tests", expectedTests: 39 + NestedThrowTests.TestCount);
 
         // Class hierarchy type checks (RhTypeCast_IsInstanceOfClass)
         TR.Run("IsInstanceOfClass_AnimalIsDog", TestIsInstanceOfClass);
@@ -76,6 +76,9 @@ public class Kernel : Sys.Kernel
         TR.Run("TryCatch_StackTrace_NamesThrowingCatch", TestStackTraceNamesThrowingCatch);
         TR.Run("TryCatch_StackTrace_TextNamesMethods", TestStackTraceTextNamesMethods);
         TR.Run("StackFrame_NativeImageBase_IsKernelStart", TestNativeImageBaseIsKernelStart);
+
+        // Throws from a catch or a finally that is still running
+        NestedThrowTests.RunAll();
 
         Log.WriteString("[TypeCasting Tests] All tests completed\n");
         TR.Finish();

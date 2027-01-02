@@ -107,6 +107,9 @@
     <InternalsVisibleTo Include="Cosmos.Kernel.Plugs" />
     <!-- White-box GC tests drive the CFI unwinder through ExceptionHelper. -->
     <InternalsVisibleTo Include="Cosmos.Kernel.Tests.GarbageCollector" />
+    <!-- The exception cells read the record of a throw (ExInfo) while its catch
+         runs. -->
+    <InternalsVisibleTo Include="Cosmos.Kernel.Tests.TypeCasting" />
     <!-- The aggregator bootstraps the scheduler (Initialize, CreateThread,
          idle-thread setup) from its library initializer. -->
     <InternalsVisibleTo Include="Cosmos.Kernel" />

@@ -47,8 +47,12 @@ internal unsafe struct EHClause
 /// (<see cref="ExceptionDispatchState.ExInfoHead"/>); <c>RhpCallCatchFunclet</c> unlinks those of the
 /// frames it unwinds, once the funclet has returned.
 /// </summary>
-/// <remarks>The offsets are those of <c>CPU/ExceptionHandling.s</c> in both native packages.</remarks>
-[StructLayout(LayoutKind.Explicit, Size = 0x190)]
+/// <remarks>
+/// The offsets are those of <c>CPU/ExceptionHandling.s</c> in both native packages. So is the size,
+/// <c>SIZEOF__ExInfo</c> there, which follows <see cref="Frames"/>: it holds the registers of the
+/// architecture.
+/// </remarks>
+[StructLayout(LayoutKind.Explicit)]
 internal unsafe struct ExInfo
 {
     /// <summary>The throw before this one on the thread, further up the stack.</summary>
@@ -67,18 +71,18 @@ internal unsafe struct ExInfo
     [FieldOffset(0x1c)] public int FuncletClauseIndex;
 
     /// <summary>
-    /// The stack pointer of the frame that funclet runs for. Only the dispatcher uses this slot, and
-    /// it holds nothing while <see cref="FuncletClauseIndex"/> is negative.
+    /// The walk from the throw site, which both passes of the dispatch make. While a funclet runs it
+    /// stays at the frame the funclet runs for. <c>RhpThrowEx</c> leaves it unset: the dispatcher
+    /// starts it.
     /// </summary>
-    [FieldOffset(0x20)] public nuint FuncletFrameSP;
+    [FieldOffset(0x20)] public StackFrameIterator Frames;
 
     /// <summary>
-    /// Records the funclet about to run, so an exception thrown while it does is dispatched past the
-    /// frames and clauses this throw went past.
+    /// Records the funclet about to run for the frame <see cref="Frames"/> is at, so an exception
+    /// thrown while it does is dispatched past the frames and clauses this throw went past.
     /// </summary>
-    public void EnterFunclet(nuint frameSP, int clauseIndex)
+    public void EnterFunclet(int clauseIndex)
     {
-        FuncletFrameSP = frameSP;
         FuncletClauseIndex = clauseIndex;
     }
 
@@ -90,7 +94,7 @@ internal unsafe struct ExInfo
 }
 
 /// <summary>
-/// Stack frame information for the frame-pointer chain walker.
+/// One frame of a stack walk.
 /// </summary>
 internal unsafe struct StackFrame
 {

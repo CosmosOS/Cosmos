@@ -125,7 +125,7 @@ internal static unsafe partial class ExceptionHelper
             WriteThrow(ex, throwAddress, throwRbp, throwRsp);
         }
 
-        DispatchExceptionWithContext(ex, throwAddress, throwRbp, throwRsp, pExInfo);
+        DispatchExceptionWithContext(ex, pExInfo);
 
         // DispatchExceptionWithContext transfers to the handler on success; it only returns here
         // when no handler covered the throw.
@@ -171,21 +171,13 @@ internal static unsafe partial class ExceptionHelper
     /// found; the finally funclets do not run then,
     /// as in NativeAOT, which fails fast on an unhandled exception before its second pass.
     /// </summary>
-    private static void DispatchExceptionWithContext(Exception ex, nuint throwAddress, nuint throwRbp, nuint throwRsp, ExInfo* pExInfo)
+    private static void DispatchExceptionWithContext(Exception ex, ExInfo* pExInfo)
     {
-        PAL_LIMITED_CONTEXT* context = pExInfo == null ? null : pExInfo->ThrowContext;
-
-        StackFrameIterator frames = context != null
-            ? new StackFrameIterator(context)
-            : new StackFrameIterator(new StackFrame
-            {
-                ReturnAddress = throwAddress,
-                FramePointer = throwRbp,
-                StackPointer = throwRsp
-            });
+        ref StackFrameIterator frames = ref pExInfo->Frames;
+        frames.Start(pExInfo->ThrowContext);
 
         int traceFlags = FirstFrame;
-        if (pExInfo != null && (pExInfo->Kind & RethrowFlag) != 0)
+        if ((pExInfo->Kind & RethrowFlag) != 0)
         {
             traceFlags |= FirstRethrowFrame;
         }
@@ -243,19 +235,16 @@ internal static unsafe partial class ExceptionHelper
                 Serial.WriteString("\n");
             }
 
-            if (context != null)
-            {
-                RunFinallyFunclets(context, frame, frames.Index, clauseIndex, pExInfo);
+            RunFinallyFunclets(frame, frames.Index, clauseIndex, pExInfo);
 
-                // Project again from pass 1, undoing the filter's SP override: the native catch
-                // stub resumes the method at the stack pointer of the frame's body.
-                frames.TryGetRegisterDisplay(pRegDisplay);
-                PinFrameRegister(pRegDisplay, frame.FramePointer);
+            // Pass 2 ends at the same frame. Project again, undoing the filter's SP override: the
+            // native catch stub resumes the method at the stack pointer of the frame's body.
+            frames.TryGetRegisterDisplay(pRegDisplay);
+            PinFrameRegister(pRegDisplay, frame.FramePointer);
 
-                // The record lasts as long as the catch: RhpCallCatchFunclet unlinks the ExInfo once
-                // the funclet returns.
-                pExInfo->EnterFunclet(frame.StackPointer, clauseIndex);
-            }
+            // The record lasts as long as the catch: RhpCallCatchFunclet unlinks the ExInfo once
+            // the funclet returns.
+            pExInfo->EnterFunclet(clauseIndex);
 
             InvokeCatchHandler(ex, ref clause, pExInfo, pRegDisplay);
             return;
@@ -263,12 +252,14 @@ internal static unsafe partial class ExceptionHelper
     }
 
     /// <summary>
-    /// Replays the walk through the catching frame. Within that frame only the clauses before
-    /// the selected handler are nested inside its try. A running funclet is skipped in both passes.
+    /// Replays the walk through the catching frame, where it leaves <see cref="ExInfo.Frames"/>.
+    /// Within that frame only the clauses before the selected handler are nested inside its try. A
+    /// running funclet is skipped in both passes.
     /// </summary>
-    private static void RunFinallyFunclets(PAL_LIMITED_CONTEXT* pThrowContext, StackFrame targetFrame, int catchFrameIndex, int catchClauseIndex, ExInfo* pExInfo)
+    private static void RunFinallyFunclets(StackFrame targetFrame, int catchFrameIndex, int catchClauseIndex, ExInfo* pExInfo)
     {
-        StackFrameIterator frames = new(pThrowContext);
+        ref StackFrameIterator frames = ref pExInfo->Frames;
+        frames.Start(pExInfo->ThrowContext);
         RunningFunclets runningFunclets = new(pExInfo);
         REGDISPLAY regDisplay = default;
         while (frames.MoveNext())
@@ -292,7 +283,7 @@ internal static unsafe partial class ExceptionHelper
                 {
                     if (clause.ClauseKind == EHClauseKind.EH_CLAUSE_FAULT)
                     {
-                        InvokeFinallyHandler(clause.HandlerAddress, clauseIndex, frame.StackPointer, &regDisplay, pExInfo);
+                        InvokeFinallyHandler(clause.HandlerAddress, clauseIndex, &regDisplay, pExInfo);
                     }
                 }
             }
@@ -468,7 +459,7 @@ internal static unsafe partial class ExceptionHelper
 
         public RunningFunclets(ExInfo* current)
         {
-            _throw = current == null ? null : current->Previous;
+            _throw = current->Previous;
         }
 
         /// <summary>
@@ -478,7 +469,7 @@ internal static unsafe partial class ExceptionHelper
         /// </summary>
         public bool TryEnterFrame(nuint stackPointer, out int lastPassedClause)
         {
-            while (_throw != null && (_throw->FuncletClauseIndex < 0 || _throw->FuncletFrameSP < stackPointer))
+            while (_throw != null && (_throw->FuncletClauseIndex < 0 || _throw->Frames.Current.StackPointer < stackPointer))
             {
                 _throw = _throw->Previous;
             }
@@ -489,7 +480,7 @@ internal static unsafe partial class ExceptionHelper
                 return true;
             }
 
-            if (stackPointer < _throw->FuncletFrameSP)
+            if (stackPointer < _throw->Frames.Current.StackPointer)
             {
                 return false;
             }
@@ -673,10 +664,10 @@ internal static unsafe partial class ExceptionHelper
     }
 
     /// <summary>
-    /// Runs a finally (or fault) funclet of the frame at <paramref name="stackPointer"/> via
+    /// Runs a finally (or fault) funclet of the frame <see cref="ExInfo.Frames"/> is at via
     /// <see cref="RhpCallFinallyFunclet"/>, which returns once the funclet does.
     /// </summary>
-    private static void InvokeFinallyHandler(byte* handlerAddress, int clauseIndex, nuint stackPointer, REGDISPLAY* pRegDisplay, ExInfo* pExInfo)
+    private static void InvokeFinallyHandler(byte* handlerAddress, int clauseIndex, REGDISPLAY* pRegDisplay, ExInfo* pExInfo)
     {
         if (s_traceThrows)
         {
@@ -689,7 +680,7 @@ internal static unsafe partial class ExceptionHelper
         // is a dispatch of its own rather than a recursive one, and goes past the frames and
         // clauses this dispatch went past.
         ref ExceptionDispatchState state = ref State;
-        pExInfo->EnterFunclet(stackPointer, clauseIndex);
+        pExInfo->EnterFunclet(clauseIndex);
         state.IsHandlingException = false;
         RhpCallFinallyFunclet(handlerAddress, pRegDisplay);
         state.IsHandlingException = true;

@@ -11,15 +11,16 @@
 // Structure offsets
 //=============================================================================
 
-// ExInfo offsets
-.equ SIZEOF__ExInfo,                  0x190
+// ExInfo offsets. The size is that of the managed struct (ExInfo, in ExceptionTypes.cs): with less,
+// its iterator would write over the PAL_LIMITED_CONTEXT above it
+.equ SIZEOF__ExInfo,                  0x250
 .equ OFFSETOF__ExInfo__m_pPrevExInfo, 0x00
 .equ OFFSETOF__ExInfo__m_pExContext,  0x08
 .equ OFFSETOF__ExInfo__m_exception,   0x10
 .equ OFFSETOF__ExInfo__m_kind,        0x18
 .equ OFFSETOF__ExInfo__m_passNumber,  0x19
 .equ OFFSETOF__ExInfo__m_idxCurClause, 0x1c
-// From 0x20 on the fields are the managed dispatcher's (ExInfo, in ExceptionTypes.cs)
+// From 0x20 on the field is the managed dispatcher's (ExInfo.Frames)
 
 // PAL_LIMITED_CONTEXT offsets for ARM64
 .equ SIZEOF__PAL_LIMITED_CONTEXT,     0x70
