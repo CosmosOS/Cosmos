@@ -18,6 +18,16 @@ internal partial class TcpConnection
     /// <summary>Where the dynamic range ends: the first port past the ones handed out.</summary>
     private const ushort DynamicPortEnd = 65535;
 
+    /// <summary>
+    /// How far past the last number of a connection that left the table the
+    /// next one starts. Past the window its peer held for it: a SYN within
+    /// that window gets a reset from some stacks. A window ends within
+    /// 64 KiB, since this end announces no scaling, but QEMU's user network
+    /// tests a SYN against its whole receive buffer, 128 KiB rounded up to
+    /// the next segment.
+    /// </summary>
+    private const uint SequenceMargin = 256 * 1024;
+
     private static ushort s_nextPort = DynamicPortStart;
 
     /// <summary>
@@ -175,18 +185,7 @@ internal partial class TcpConnection
         if (connection is { Status: Status.TIME_WAIT } && packet._syn && !packet._ack
             && !SequenceBefore(packet.SequenceNumber, connection.TCB.RcvNxt))
         {
-            // Past the last number the old connection sent, with the margin
-            // Linux adds (tcp_timewait_state_process): a late segment of the
-            // old connection then falls before the new one's window.
-            uint firstSequence = connection.TCB.SndNxt + ushort.MaxValue + 2;
-            if (SequenceBefore(s_sequenceCounter, firstSequence))
-            {
-                s_sequenceCounter = firstSequence;
-            }
-
-            connection.Status = Status.CLOSED;
-            connection._timerDeadline = 0;
-            RemoveConnection(connection);
+            connection.GiveWay();
             connection = GetConnection(packet.DestinationPort, packet.SourcePort, packet.DestinationIP, packet.SourceIP);
         }
 
@@ -206,6 +205,41 @@ internal partial class TcpConnection
         }
 
         connection.ReceiveData(packet);
+    }
+
+    /// <summary>
+    /// Ends a connection this end closed before its wait is over, in
+    /// FIN_WAIT2 or TIME_WAIT, for a new one between the same ends. Under the
+    /// stack's lock.
+    /// </summary>
+    private void GiveWay()
+    {
+        Status = Status.CLOSED;
+        _timerDeadline = 0;
+        RemoveConnection(this);
+    }
+
+    /// <summary>
+    /// Takes the connection at <paramref name="index"/> out of the table. The
+    /// next one this end opens or accepts starts past the last number this
+    /// one sent, by <see cref="SequenceMargin"/>: a late segment of this one
+    /// then falls before the new one's window, and a peer that closed first,
+    /// and keeps this one in TIME_WAIT, takes a SYN between the same ends
+    /// only past its numbers (RFC 1122, section 4.2.2.13). Under the stack's
+    /// lock.
+    /// </summary>
+    private static void RemoveAt(int index)
+    {
+        TcpConnection connection = Connections[index];
+        uint firstSequence = connection.TCB.SndNxt + SequenceMargin;
+        bool sent = connection.TCB.SndNxt != connection.TCB.ISS;
+        if (sent && SequenceBefore(s_sequenceCounter, firstSequence))
+        {
+            s_sequenceCounter = firstSequence;
+        }
+
+        connection.Dispose();
+        Connections.RemoveAt(index);
     }
 
     /// <summary>
@@ -238,8 +272,7 @@ internal partial class TcpConnection
                 TcpConnection conn = Connections[i];
                 if (conn.Equals(localPort, remotePort, localIp, remoteIp))
                 {
-                    conn.Dispose();
-                    Connections.RemoveAt(i);
+                    RemoveAt(i);
                     return true;
                 }
             }
@@ -265,8 +298,7 @@ internal partial class TcpConnection
                 TcpConnection conn = Connections[i];
                 if (ReferenceEquals(conn, connection))
                 {
-                    conn.Dispose();
-                    Connections.RemoveAt(i);
+                    RemoveAt(i);
                     return true;
                 }
             }

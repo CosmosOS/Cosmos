@@ -8,6 +8,7 @@
 */
 
 using System.Net.Sockets;
+using System.Security.Cryptography;
 
 namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 
@@ -20,8 +21,13 @@ namespace Cosmos.Kernel.System.Network.Protocols.Tcp;
 /// </remarks>
 internal partial class TcpConnection : IDisposable
 {
-    // A plain counter, not the clock-driven initial sequence number generator RFC 793 describes.
-    private static uint s_sequenceCounter = 1000;
+    // A plain counter, not the clock-driven initial sequence number generator
+    // RFC 793 describes. It starts at a random number (DrawFirstSequence),
+    // and each connection that leaves the table moves it past its own numbers
+    // (RemoveAt).
+    private static uint s_sequenceCounter;
+
+    private static bool s_sequenceDrawn;
 
     /// <summary>
     /// String / enum correspondence (used for debugging)
@@ -114,6 +120,83 @@ internal partial class TcpConnection : IDisposable
         }
 
         return tcp;
+    }
+
+    /// <summary>
+    /// Adds the connection of a socket that connects to the table, in
+    /// SYN_SENT, its SYN not sent yet: from <paramref name="localPort"/>,
+    /// or from a free port when that is 0. An open connection between the
+    /// same ends keeps them, since a segment carries nothing else to tell
+    /// two apart. One this end closed, in FIN_WAIT2 or TIME_WAIT, makes
+    /// way, as on Linux for a bound port: no socket reads it any more.
+    /// Looked up and added in one hold of the stack's lock: a new connection
+    /// is in LISTEN until it has its status, and would hold the port
+    /// meanwhile. Any thread.
+    /// </summary>
+    /// <returns>The connection, or <see langword="null"/> when no port is free or an open connection has the same ends.</returns>
+    internal static TcpConnection? TryOpenActive(ushort localPort, ushort remotePort, Address localIp, Address remoteIp)
+    {
+        DrawFirstSequence();
+
+        using (NetworkStackLock.Enter())
+        {
+            if (localPort == 0)
+            {
+                localPort = GetDynamicPort();
+                if (localPort == 0)
+                {
+                    return null;
+                }
+            }
+
+            TcpConnection? held = GetConnection(localPort, remotePort, localIp, remoteIp);
+            if (held is { Status: Status.FIN_WAIT2 or Status.TIME_WAIT })
+            {
+                held.GiveWay();
+            }
+            else if (held is not (null or { Status: Status.LISTEN or Status.CLOSED }))
+            {
+                return null;
+            }
+
+            uint sequenceNumber = s_sequenceCounter++;
+            TcpConnection connection = CreateConnection(localPort, remotePort, localIp, remoteIp);
+            connection.TCB.SndUna = sequenceNumber;
+            connection.TCB.SndNxt = sequenceNumber;
+            connection.TCB.SndWnd = TcpWindowSize;
+            connection.TCB.ISS = sequenceNumber;
+            connection.TCB.RcvWnd = TcpWindowSize;
+            connection.Status = Status.SYN_SENT;
+            return connection;
+        }
+    }
+
+    /// <summary>
+    /// Starts the sequence counter at a random number, once, before the
+    /// kernel's first connection. A kernel that restarted would otherwise
+    /// open again from the same port with the same number. A peer that still
+    /// holds the connection from before, if this end had sent nothing on it,
+    /// answers that SYN with an acknowledgment of the same number: nothing
+    /// resets the old connection, and the connect never ends. Any thread,
+    /// without the stack's lock: the generator's first use seeds it, which
+    /// takes a few milliseconds.
+    /// </summary>
+    private static void DrawFirstSequence()
+    {
+        if (Volatile.Read(ref s_sequenceDrawn))
+        {
+            return;
+        }
+
+        uint first = (uint)RandomNumberGenerator.GetInt32(int.MinValue, int.MaxValue);
+        using (NetworkStackLock.Enter())
+        {
+            if (!s_sequenceDrawn)
+            {
+                s_sequenceCounter = first;
+                Volatile.Write(ref s_sequenceDrawn, true);
+            }
+        }
     }
 
     /// <summary>

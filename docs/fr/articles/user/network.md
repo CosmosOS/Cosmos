@@ -1,5 +1,5 @@
 ---
-source_hash: 4105c3dfea0c385fb3d761640dcfb9ed1ad4c8f7
+source_hash: f8e6392928ff2a4225f52e725d2c25a701f850fb
 ---
 <a id="network"></a>
 
@@ -276,6 +276,10 @@ Les octets envoyés par le serveur attendent dans le tampon de réception de la 
 `Connect` lève une `SocketException` quand le serveur refuse la connexion (`SocketError.ConnectionRefused`) ou ne répond pas dans les 5 secondes (`SocketError.TimedOut`). Un serveur qui envoie sa réponse et ferme aussitôt, comme le fait un serveur HTTP qui répond à `Connection: close`, se lit de la même façon : `Read` renvoie ce qu'il a envoyé, puis 0. Fermez ensuite le client, car la connexion ne prend fin que lorsque votre côté ferme aussi.
 
 `Connect` et le constructeur acceptent aussi un nom d'hôte, comme dans `new TcpClient("example.com", 80)`. Le nom est résolu comme avec `Dns.GetHostAddresses` ([DNS](#dns) ci-dessous) : le noyau a donc besoin d'un serveur de noms. Un nom peut avoir plusieurs adresses : elles sont essayées l'une après l'autre jusqu'à ce qu'une connexion aboutisse et, si aucune n'aboutit, vous recevez l'exception de la dernière. Un nom qui n'existe pas lève lui aussi une `SocketException` (`SocketError.HostNotFound`).
+
+Par défaut, une connexion part d'un port libre. Quand un serveur ou un pare-feu n'accepte qu'un port précis, passez-le au constructeur, comme dans `new TcpClient(new IPEndPoint(IPAddress.Any, 5000))`, puis appelez `Connect`. Le constructeur lève une `SocketException` (`SocketError.AddressAlreadyInUse`) quand un listener occupe le port.
+
+Plusieurs clients peuvent se connecter depuis le même port, à condition que chacun s'adresse à un autre serveur, ou à un autre port du même serveur. Tant que l'un d'eux est connecté, un deuxième `Connect` vers la même destination lève une `SocketException` (`SocketError.AddressNotAvailable`). Après un `Connect` qui a échoué, le client part d'un port libre à l'essai suivant, comme en .NET. Pour réessayer depuis votre port, créez un nouveau client.
 
 Une fois connectée, la connexion échoue quand le serveur la réinitialise, ou cesse d'accuser réception des octets que vous avez écrits pendant une centaine de secondes sur un réseau local (davantage sur un lien lent). Dès lors `Write` lève une `IOException`, et `Read` renvoie ce qui était déjà arrivé, puis en lève une aussi. Une connexion qui n'a rien à envoyer ne remarque pas qu'un serveur a disparu : définissez `ReadTimeout` pour borner un `Read` qui l'attend. Une boucle sur `DataAvailable` comme celle ci-dessus ne se termine jamais sur une connexion qui a échoué, puisque plus rien n'arrive : appelez `Read` pour apprendre l'échec.
 
@@ -641,6 +645,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | Envoyer et recevoir des datagrammes UDP | `System.Net.Sockets.UdpClient` |
 | Se connecter à un serveur TCP | `TcpClient.Connect(address, port)`, `TcpClient.GetStream()` |
 | Se connecter à un serveur TCP par son nom | `TcpClient.Connect(hostname, port)` |
+| Se connecter depuis un port choisi | `new TcpClient(new IPEndPoint(IPAddress.Any, port))`, `TcpClient.Connect(address, port)` |
 | Accepter des connexions TCP | `TcpListener.Start()`, `Pending()`, `AcceptTcpClient()` |
 | Récupérer une page en HTTP ou HTTPS | `HttpClient.Get(requestUri)`, `HttpClient.GetString(requestUri)` |
 | Servir des requêtes HTTP | `new HttpListener("http", port)`, `Start()`, `GetContext()` |

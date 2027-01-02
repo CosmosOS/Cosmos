@@ -258,6 +258,10 @@ The bytes the server sends wait in the connection's receive buffer until `Read` 
 
 `Connect` and the constructor also take a host name, as in `new TcpClient("example.com", 80)`. The name is looked up as `Dns.GetHostAddresses` does ([DNS](#dns) below), so the kernel needs a nameserver. A name can have several addresses: they are tried in turn until one connects, and when none does you get the exception of the last one. A name that does not exist throws a `SocketException` as well (`SocketError.HostNotFound`).
 
+By default, a connection leaves from a free port. When a server or a firewall only accepts a given one, pass it to the constructor, as in `new TcpClient(new IPEndPoint(IPAddress.Any, 5000))`, then call `Connect`. The constructor throws a `SocketException` (`SocketError.AddressAlreadyInUse`) when a listener holds the port.
+
+Several clients can connect from the same port, as long as each one goes to another server, or to another port of the same server. While one of them is connected, a second `Connect` to the same place throws a `SocketException` (`SocketError.AddressNotAvailable`). After a `Connect` that failed, the client leaves from a free port on its next try, as in .NET. To try again from your port, create a new client.
+
 Once connected, the connection fails when the server resets it, or stops acknowledging the bytes you wrote for about 100 seconds on a local network (longer over a slow link). From then on `Write` throws an `IOException`, and `Read` returns what had already arrived, then throws one too. A connection with nothing to send does not notice a server that went away, so set `ReadTimeout` to bound a `Read` that waits on one. A `DataAvailable` loop like the one above never ends on a failed connection, since nothing more arrives: call `Read` to hear of the failure.
 
 <!-- screenshot: console showing the TCP echo received back from the host -->
@@ -612,6 +616,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | Send and receive UDP datagrams | `System.Net.Sockets.UdpClient` |
 | Connect to a TCP server | `TcpClient.Connect(address, port)`, `TcpClient.GetStream()` |
 | Connect to a TCP server by name | `TcpClient.Connect(hostname, port)` |
+| Connect from a port you choose | `new TcpClient(new IPEndPoint(IPAddress.Any, port))`, `TcpClient.Connect(address, port)` |
 | Accept TCP connections | `TcpListener.Start()`, `Pending()`, `AcceptTcpClient()` |
 | Fetch a page over HTTP or HTTPS | `HttpClient.Get(requestUri)`, `HttpClient.GetString(requestUri)` |
 | Serve HTTP requests | `new HttpListener("http", port)`, `Start()`, `GetContext()` |

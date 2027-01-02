@@ -643,38 +643,15 @@ public static class SocketPlug
         Address localAddress = NetworkManager.Primary.IPConfig?.Address
             ?? throw new InvalidOperationException("No IPv4 configuration on the primary network device");
 
-        // Simple sequence number generation
-        uint sequenceNumber = (uint)(1000 + id);
-
-        // Under the stack's lock until the connection has its status: one in
-        // LISTEN, which a new one starts in, would hold a port meanwhile, and
-        // the kit worker may deliver the SYN|ACK as soon as the SYN leaves.
-        TcpConnection sm;
-        using (NetworkStackLock.Enter())
+        // From the port Bind gave, or from a free one.
+        ushort localPort = s_endpoints.TryGetValue(id, out IPEndPoint? bound) ? (ushort)bound.Port : (ushort)0;
+        TcpConnection? sm = TcpConnection.TryOpenActive(localPort, (ushort)port, localAddress, remoteAddress);
+        if (sm is null)
         {
-            ushort localPort = TcpConnection.GetDynamicPort();
-            if (localPort == 0)
-            {
-                throw new SocketException((int)SocketError.AddressNotAvailable);
-            }
-
-            sm = TcpConnection.CreateConnection(localPort, (ushort)port, localAddress, remoteAddress);
-
-            // Fill TCB
-            sm.TCB.SndUna = sequenceNumber;
-            sm.TCB.SndNxt = sequenceNumber;
-            sm.TCB.SndWnd = TcpConnection.TcpWindowSize;
-            sm.TCB.SndUp = 0;
-            sm.TCB.SndWl1 = 0;
-            sm.TCB.SndWl2 = 0;
-            sm.TCB.ISS = sequenceNumber;
-
-            sm.TCB.RcvNxt = 0;
-            sm.TCB.RcvWnd = TcpConnection.TcpWindowSize;
-            sm.TCB.RcvUp = 0;
-            sm.TCB.IRS = 0;
-
-            sm.Status = Status.SYN_SENT;
+            // The socket's next try leaves from a free port, as .NET's does
+            // after any connect that failed.
+            s_endpoints.Remove(id);
+            throw new SocketException((int)SocketError.AddressNotAvailable);
         }
 
         s_tcpStateMachines[id] = sm;

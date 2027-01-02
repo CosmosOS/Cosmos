@@ -1,5 +1,5 @@
 ---
-source_hash: 4105c3dfea0c385fb3d761640dcfb9ed1ad4c8f7
+source_hash: f8e6392928ff2a4225f52e725d2c25a701f850fb
 ---
 <a id="network"></a>
 
@@ -276,6 +276,10 @@ tcpClient.Close();
 服务器拒绝连接（`SocketError.ConnectionRefused`）或 5 秒内没有应答（`SocketError.TimedOut`）时，`Connect` 会抛出 `SocketException`。服务器发送应答后立即关闭（例如 HTTP 服务器响应 `Connection: close` 时）的情况，读取方式相同：`Read` 先返回服务器发送的内容，然后返回 0。之后请关闭客户端，因为只有你这一端也关闭后，连接才会结束。
 
 `Connect` 和构造函数也接受主机名，例如 `new TcpClient("example.com", 80)`。名称的解析方式与 `Dns.GetHostAddresses` 相同（见下文的 [DNS](#dns)），因此内核需要一个域名服务器。一个名称可以有多个地址：内核会依次尝试，直到有一个连接成功；如果全部失败，你会收到最后一个地址的异常。名称不存在时，同样会抛出 `SocketException`（`SocketError.HostNotFound`）。
+
+默认情况下，连接从一个空闲端口发出。如果服务器或防火墙只接受某个特定的端口，可以把它传给构造函数，例如 `new TcpClient(new IPEndPoint(IPAddress.Any, 5000))`，然后调用 `Connect`。该端口被监听器占用时，构造函数会抛出 `SocketException`（`SocketError.AddressAlreadyInUse`）。
+
+多个客户端可以从同一个端口连接，只要每个客户端连接的是不同的服务器，或同一服务器的不同端口。其中一个保持连接期间，再次用 `Connect` 连接同一目标会抛出 `SocketException`（`SocketError.AddressNotAvailable`）。`Connect` 失败后，该客户端下一次尝试会从空闲端口发出，与 .NET 的行为一致。要从你指定的端口重试，请创建新的客户端。
 
 连接建立后，如果服务器重置连接，或者在局域网上约 100 秒内不再确认你写入的字节（链路较慢时更久），连接就会失败。此后 `Write` 会抛出 `IOException`，而 `Read` 会先返回已经到达的数据，然后同样抛出异常。没有数据要发送的连接察觉不到服务器已经消失，因此请设置 `ReadTimeout` 来限定等待它的 `Read`。像上面那样的 `DataAvailable` 循环在失败的连接上永远不会结束，因为不会再有数据到达：请调用 `Read` 来得知失败。
 
@@ -641,6 +645,7 @@ Network device                                          (e1000e, rtl8168 or virt
 | 发送和接收 UDP 数据报 | `System.Net.Sockets.UdpClient` |
 | 连接到 TCP 服务器 | `TcpClient.Connect(address, port)`、`TcpClient.GetStream()` |
 | 按名称连接到 TCP 服务器 | `TcpClient.Connect(hostname, port)` |
+| 从指定的端口发起连接 | `new TcpClient(new IPEndPoint(IPAddress.Any, port))`、`TcpClient.Connect(address, port)` |
 | 接受 TCP 连接 | `TcpListener.Start()`、`Pending()`、`AcceptTcpClient()` |
 | 通过 HTTP 或 HTTPS 获取网页 | `HttpClient.Get(requestUri)`、`HttpClient.GetString(requestUri)` |
 | 处理 HTTP 请求 | `new HttpListener("http", port)`、`Start()`、`GetContext()` |
