@@ -8,11 +8,10 @@ namespace Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 /// <summary>
 /// Walks a live stack from a captured call site towards its callers.
 /// </summary>
-internal unsafe ref struct StackFrameIterator
+internal unsafe struct StackFrameIterator
 {
     private UnwindState _state;
     private StackFrame _frame;
-    private readonly bool _hasRegisters;
     private int _count;
 
     /// <summary>
@@ -38,19 +37,6 @@ internal unsafe ref struct StackFrameIterator
     }
 
     /// <summary>
-    /// Initializes a stack walk from a saved execution context.
-    /// </summary>
-    internal StackFrameIterator(PAL_LIMITED_CONTEXT* context)
-    {
-        if (context != null)
-        {
-            ExceptionHelper.InitUnwindStateFromContext(ref _state, context);
-            _hasRegisters = true;
-            ReadFrame();
-        }
-    }
-
-    /// <summary>
     /// Initializes a stack walk from a register display and a return address.
     /// </summary>
     internal StackFrameIterator(REGDISPLAY* registers, nuint returnAddress)
@@ -58,21 +44,12 @@ internal unsafe ref struct StackFrameIterator
         if (registers != null)
         {
             ExceptionHelper.SeedUnwindStateFromRegDisplay(ref _state, registers, returnAddress);
-            _hasRegisters = true;
             ReadFrame();
         }
     }
 
     /// <summary>
-    /// Initializes a stack walk that follows the frame pointer chain from the supplied frame.
-    /// </summary>
-    internal StackFrameIterator(StackFrame firstFrame)
-    {
-        _frame = firstFrame;
-    }
-
-    /// <summary>
-    /// Zero-based depth, or -1 before the first frame and after the walk ends.
+    /// Frames stepped to before the current one, or -1 before the first frame and after the walk ends.
     /// </summary>
     internal readonly int Index => _count - 1;
 
@@ -88,6 +65,17 @@ internal unsafe ref struct StackFrameIterator
     internal readonly nuint ControlPC => _count > 0 ? _frame.ReturnAddress - 1 : 0;
 
     /// <summary>
+    /// Starts the walk over from a throw site. Writes the iterator in place: a new one assigned over
+    /// it would first take its size on the stack of the dispatcher, for as long as the catch runs.
+    /// </summary>
+    internal void Start(PAL_LIMITED_CONTEXT* context)
+    {
+        this = default;
+        ExceptionHelper.InitUnwindStateFromContext(ref _state, context);
+        ReadFrame();
+    }
+
+    /// <summary>
     /// Advances the iterator to the next stack frame.
     /// </summary>
     /// <returns>
@@ -97,8 +85,7 @@ internal unsafe ref struct StackFrameIterator
     internal bool MoveNext()
     {
         if (_count >= ExceptionHelper.MAX_STACK_FRAMES || (_count != 0 && !StepToCaller())
-            || _frame.ReturnAddress == 0
-            || (_hasRegisters ? _frame.StackPointer == 0 : !IsFrameRecord(_frame.FramePointer)))
+            || _frame.ReturnAddress == 0 || _frame.StackPointer == 0)
         {
             _frame = default;
             _count = 0;
@@ -110,17 +97,27 @@ internal unsafe ref struct StackFrameIterator
     }
 
     /// <summary>
+    /// Takes the place of the current frame for the one <paramref name="other"/> is at, with the
+    /// registers it found there. <see cref="Index"/> stays that of this walk.
+    /// </summary>
+    internal void MoveTo(in StackFrameIterator other)
+    {
+        _state = other._state;
+        _frame = other._frame;
+    }
+
+    /// <summary>
     /// Attempts to retrieve the register state of the current stack frame.
     /// </summary>
     /// <param name="destination">A pointer to the register display to populate.</param>
     /// <returns>
     /// <see langword="true"/> if the register display was populated, or
-    /// <see langword="false"/> if there is no current frame, register data
-    /// is unavailable, or <paramref name="destination"/> is null.
+    /// <see langword="false"/> if there is no current frame or
+    /// <paramref name="destination"/> is null.
     /// </returns>
     internal bool TryGetRegisterDisplay(REGDISPLAY* destination)
     {
-        if (_count == 0 || !_hasRegisters || destination == null)
+        if (_count == 0 || destination == null)
         {
             return false;
         }
@@ -138,11 +135,6 @@ internal unsafe ref struct StackFrameIterator
 
     private bool StepToCaller()
     {
-        if (!_hasRegisters)
-        {
-            return StepFrameChain();
-        }
-
         // Preserve the dispatcher's raw return PC for CFI. Never switch to an FP chain on
         // missing CFI: an intervening frameless method can leave a stale frame register.
         if (!ExceptionHelper.UnwindOneFrameWithCFI(ref _state, _frame.ReturnAddress))
@@ -159,26 +151,6 @@ internal unsafe ref struct StackFrameIterator
         }
 
         ReadFrame();
-        return true;
-    }
-
-    private static bool IsFrameRecord(nuint fp)
-        => fp >= 0x1000 && (fp & (nuint)(sizeof(nuint) - 1)) == 0
-            && fp <= nuint.MaxValue - 2 * (nuint)sizeof(nuint);
-
-    private bool StepFrameChain()
-    {
-        nuint* record = (nuint*)_frame.FramePointer;
-        nuint callerFP = record[0];
-        if (!IsFrameRecord(callerFP) || callerFP < (nuint)(record + 2) || record[1] < 0x1000)
-        {
-            return false;
-        }
-
-        // The caller's SP is just above the record we popped, not above the caller's FP.
-        _frame.StackPointer = (nuint)(record + 2);
-        _frame.FramePointer = callerFP;
-        _frame.ReturnAddress = record[1];
         return true;
     }
 }
