@@ -287,8 +287,9 @@ internal partial class TcpConnection
     /// accordingly. An acknowledgment must be the one of our SYN: a reset
     /// that carries it refuses the connection, one that does not is ignored,
     /// and any other acknowledgment is answered with a reset (RFC 9293,
-    /// section 3.10.7.3). A SYN|ACK establishes the connection; a bare SYN, a
-    /// simultaneous open, closes it.
+    /// section 3.10.7.3), followed the first time by our SYN again. A SYN|ACK
+    /// establishes the connection; a bare SYN, a simultaneous open, closes
+    /// it.
     /// </summary>
     public void ProcessSynSent(TcpPacket packet)
     {
@@ -309,6 +310,22 @@ internal partial class TcpConnection
         {
             SendReset(packet);
             Serial.WriteString("[TCP] Bad ACK received at SYN_SENT.\n");
+
+            // Such a peer still holds a connection between the same ends,
+            // one this end closed or lost in a restart, and the reset ends
+            // it. The SYN goes again behind the reset instead of a second
+            // later at its timeout, as on Linux. The timeout does not
+            // double, since nothing was lost. Only once: a peer that answers
+            // each SYN this way would otherwise exchange segments with this
+            // end without a pause.
+            if (_retransmissions == 0)
+            {
+                _retransmissions++;
+                _timingRoundTrip = false;
+                TransmitControl(TcpFlags.SYN, TCB.ISS);
+                ArmTimer(_retransmitTimeoutMs);
+            }
+
             return;
         }
 
