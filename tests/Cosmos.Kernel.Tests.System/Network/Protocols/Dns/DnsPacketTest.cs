@@ -115,6 +115,34 @@ public class DnsPacketTest
         }
     }
 
+    public class Questions : DnsPacketTest
+    {
+        // The encoded names come from Python too. One that ends with a dot is
+        // the name without it, and "." is the root.
+        [TestCase("localhost", "096c6f63616c686f737400")]
+        [TestCase("example.com", "076578616d706c6503636f6d00")]
+        [TestCase("www.example.com", "03777777076578616d706c6503636f6d00")]
+        [TestCase("a.b.c.d.test", "0161016201630164047465737400")]
+        [TestCase("example.com.", "076578616d706c6503636f6d00")]
+        [TestCase(".", "00")]
+        public void GivenAName_TheQueryEndsWithItsQuestion(string name, string encodedName)
+        {
+            byte[] question = [.. Convert.FromHexString(encodedName), 0x00, 0x01, 0x00, 0x01];
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(MessageAfterHeader(new DnsPacketQuery(s_localV4, s_serverV4, name)), Is.EqualTo(question));
+                Assert.That(MessageAfterHeader(new DnsPacketQuery(s_localV6, s_serverV6, name)), Is.EqualTo(question));
+            });
+        }
+
+        // What follows the 12-byte DNS header, up to the end of the datagram.
+        private static byte[] MessageAfterHeader(DnsPacketQuery packet)
+        {
+            return packet.GetUdpData()[12..];
+        }
+    }
+
     public class Answers : DnsPacketTest
     {
         // A reply from fe80::2 carrying one AAAA record for example.com, with

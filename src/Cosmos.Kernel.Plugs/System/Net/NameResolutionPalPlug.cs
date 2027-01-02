@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using Cosmos.Build.API.Attributes;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Network;
+using Cosmos.Kernel.System.Network.Protocols.Dns;
 using AddressFamily = System.Net.Sockets.AddressFamily;
 
 namespace Cosmos.Kernel.Plugs.System.Net;
@@ -49,7 +50,13 @@ public static class NameResolutionPalPlug
         addresses = [];
 
         // Documented behaviour: an empty name means the local host.
-        hostName = name.Length == 0 ? DnsConfig.HostName : name;
+        string asked = name.Length == 0 ? DnsConfig.HostName : name;
+
+        // The caller gets the name back without the dot that may end it, as
+        // .NET gives it on Linux, and the cache keeps it that way. The client
+        // is given the name as asked and leaves the dot out itself: leaving
+        // one out here too would resolve a name that ends with two.
+        hostName = DnsPacketQuery.WithoutFinalDot(asked);
 
         if (addressFamily is not (AddressFamily.Unspecified or AddressFamily.InterNetwork))
         {
@@ -75,7 +82,7 @@ public static class NameResolutionPalPlug
         List<Address>? resolved;
         try
         {
-            resolved = Resolve(hostName);
+            resolved = Resolve(asked);
         }
         catch (InvalidOperationException)
         {
